@@ -1125,6 +1125,60 @@ mod charts {
         library::source_entity_uri(&fixture.source_id, "track", object_id)
     }
 
+    /// How many artists the Artists view lists for this source.
+    ///
+    /// Home's own blocks carry albums and tracks only — `section_rows` fills
+    /// `artists` from provider sections, which a chart source does not declare
+    /// — so the Artists view is what proves the credits became rows.
+    async fn artists_listed(fixture: &Fixture) -> usize {
+        let source = fixture
+            .catalog
+            .source_key(&fixture.source_id)
+            .expect("source row");
+        let read = library::ListRead::new(
+            library::ListKind::Artists {
+                album_artist: false,
+            },
+            Some(source),
+            library::LibraryField::Title,
+        );
+        fixture
+            .catalog
+            .order(
+                &library::Read::List(read),
+                &library::ReadCancellation::new(),
+            )
+            .await
+            .expect("artists order")
+            .len()
+    }
+
+    /// Whether the browsing views that read only the Catalog have rows to show.
+    ///
+    /// Home's Newly added block is the narrowest of them: its albums come from
+    /// the album rows the charts write beside each track, so a chart that
+    /// stored tracks alone leaves it empty even though the shelf plays.
+    async fn newly_added(fixture: &Fixture) -> library::HomeSectionRows {
+        let source = fixture
+            .catalog
+            .source_key(&fixture.source_id)
+            .expect("source row");
+        fixture
+            .catalog
+            .home_page(
+                source,
+                None,
+                0,
+                0,
+                &[library::HomeBlockKind::NewlyAdded],
+                &[],
+                &library::ReadCancellation::new(),
+            )
+            .await
+            .expect("home")
+            .newly_added
+    }
+
     #[tokio::test]
     async fn a_chart_becomes_a_listed_shelf_with_its_rank() {
         let service = Arc::new(FakeCharts::new(
@@ -1162,6 +1216,20 @@ mod charts {
             .await
             .expect("indexed tracks");
         assert_eq!(tracks.len(), 2, "every charted track materialised");
+
+        // Albums and Artists read the same rows. A chart that wrote tracks
+        // alone would leave both empty while the shelf above still played,
+        // which is the bug this property exists for.
+        let added = newly_added(&fixture).await;
+        assert!(
+            !added.albums.is_empty(),
+            "no album reached Home: the charts wrote tracks without their albums"
+        );
+        // Artists is its own view, and it reads the artist rows the same way.
+        assert!(
+            artists_listed(&fixture).await > 0,
+            "no artist in the Artists view: the charts wrote tracks without their credits"
+        );
     }
 
     #[tokio::test]
