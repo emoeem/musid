@@ -1157,6 +1157,34 @@ mod charts {
         names
     }
 
+    /// The albums the Albums view lists for this source, as their titles.
+    ///
+    /// Home's rows and the Albums view read the same album records through
+    /// different reads, so a record that reaches one can still miss the other
+    /// — a folder or filter that Home does not apply can drop it.
+    async fn albums_listed(fixture: &Fixture) -> Vec<String> {
+        let source = fixture
+            .catalog
+            .source_key(&fixture.source_id)
+            .expect("source row");
+        let read = library::ListRead::new(
+            library::ListKind::Albums,
+            Some(source),
+            library::LibraryField::Title,
+        );
+        let mut titles: Vec<String> =
+            crate::listed(&fixture.catalog, library::Read::List(read))
+                .await
+                .into_iter()
+                .filter_map(|row| match row {
+                    library::Row::Album(row) => Some(row.title),
+                    _ => None,
+                })
+                .collect();
+        titles.sort();
+        titles
+    }
+
     /// Whether the browsing views that read only the Catalog have rows to show.
     ///
     /// Home's Newly added block is the narrowest of them: its albums come from
@@ -1236,6 +1264,11 @@ mod charts {
             albums,
             vec!["Album"],
             "Home's newest albums lost the chart's album: the charts wrote tracks without their album"
+        );
+        assert_eq!(
+            albums_listed(&fixture).await,
+            vec!["Album"],
+            "the Albums view does not show the chart's album under the name the chart gave it"
         );
         // Artists is its own view, and it reads the artist rows the same way.
         assert_eq!(
