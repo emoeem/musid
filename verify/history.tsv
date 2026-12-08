@@ -1,0 +1,4 @@
+ts	id	event	commit	hash	note	result
+2026-12-08T11:08:34Z	musid-charts	add	3cba7276	2200ad0377adac4e	After a Musid refresh whose provider answers, every chart it lists exists as a source playlist whose entries are numbered in the order the service ranked them, and a provider that errors leaves its shelves listed while a provider that answers with nothing retires them.	unchecked
+2026-12-08T11:08:40Z	musid-charts	run	3cba7276	2200ad0377adac4e	exit 0, 1 s	holds
+2026-12-08T11:12:56Z	musid-charts	run	3cba7276	2200ad0377adac4e	exit 0, 80.7 s	holds

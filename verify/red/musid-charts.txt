@@ -1,0 +1,32 @@
+# Captured by hand: 100x verify mutate cannot plant edits in Rust, so the
+# defect was planted in a copy of the working tree, the check run there, and
+# the output below copied back verbatim.
+# command: cargo test -p sources --lib musid::charts
+# defect: crates/sources/src/musid.rs:362 `return (Vec::new(), false)` -> `return (Vec::new(), true)`, so a provider that errors is counted as having answered and its shelf is retired by the completion
+# exit: 101
+
+FAIL musid::charts::a_service_that_fails_does_not_retire_its_shelf
+
+     Running unittests src/lib.rs (target/debug/deps/sources-4f680ceca07b0880)
+
+running 3 tests
+test musid::charts::a_chart_becomes_a_listed_shelf_with_its_rank ... ok
+test musid::charts::a_service_that_fails_does_not_retire_its_shelf ... FAILED
+test musid::charts::a_chart_the_service_stops_listing_is_retired ... ok
+
+failures:
+
+---- musid::charts::a_service_that_fails_does_not_retire_its_shelf stdout ----
+
+thread 'musid::charts::a_service_that_fails_does_not_retire_its_shelf' (17121) panicked at crates/sources/src/musid.rs:1192:9:
+assertion `left == right` failed: a failed chart list is not evidence the shelf was retired
+  left: ["Chart:keeps:top"]
+ right: ["Chart:flaky:top", "Chart:keeps:top"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+failures:
+    musid::charts::a_service_that_fails_does_not_retire_its_shelf
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 212 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `-p sources --lib`

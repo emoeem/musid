@@ -1555,8 +1555,28 @@ impl Source {
                 // Home. The charts are the whole of what musid publishes, so collecting
                 // them is a completed listing and earns the sync time that follows.
                 Implementation::Musid(source) => {
-                    let batch = source.charts(source_id, &report, &cancelled_fn).await?;
-                    changes.apply_catalog(&batch, true).await?;
+                    let charts = source.charts(source_id, &report, &cancelled_fn).await?;
+                    changes.apply_catalog(&charts.batch, true).await?;
+                    // A chart is the service's own ranked shelf, so each one is
+                    // held as a playlist the source owns: its tracks arrive in
+                    // the batch above, and its order arrives here. A chart the
+                    // service stops publishing falls out of the listing and is
+                    // hidden by the completion below.
+                    for shelf in &charts.shelves {
+                        changes
+                            .write_source_playlist_page(&shelf.object_id, 0, &shelf.entries, true)
+                            .await?;
+                    }
+                    // A chart the services no longer publish is a shelf that
+                    // should go, and only a completion over the playlist kind
+                    // hides it. It is skipped when this sync heard from no
+                    // service at all: an outage is not a reason to empty the
+                    // playlists the listener can still play from cache.
+                    if charts.listed {
+                        changes
+                            .complete_source_observation(&["playlist"], None, None)
+                            .await?;
+                    }
                     true
                 }
             };

@@ -60,6 +60,34 @@ const CHARTS_PER_PROVIDER: usize = 2;
 /// charts anyway.
 const TRACKS_PER_CHART: usize = 30;
 
+/// One chart as a shelf the Catalog can hold: the header Rufin lists it by,
+/// and the ranked entries a playlist page writes.
+///
+/// A chart is the only thing musid publishes that is *ordered*, so it is the
+/// only thing worth showing as a playlist: Albums and Artists lose the rank
+/// the service put on it.
+pub(crate) struct ChartShelf {
+    pub(crate) object_id: String,
+    pub(crate) name: String,
+    pub(crate) entries: Vec<library::PlaylistEntryObservation>,
+}
+
+/// What one service answered: the tracks its charts named (so the caller can
+/// admit them as library rows) and the charts themselves as shelves.
+pub(crate) struct ChartChunk {
+    tracks: Vec<Track>,
+    shelf: ChartShelf,
+}
+
+/// One sync's charts: the batch to admit, the shelves to write, and whether
+/// the services actually listed everything (so a shelf that is missing can be
+/// told apart from a service that was merely down).
+pub(crate) struct Charts {
+    pub(crate) batch: library::CatalogBatch,
+    pub(crate) shelves: Vec<ChartShelf>,
+    pub(crate) listed: bool,
+}
+
 /// Builds the registry a musid source searches with: every service this build
 /// compiled in, each in the search and stream-resolve slots it fills.
 ///
@@ -186,7 +214,7 @@ impl MusidSource {
         source_id: &str,
         progress: &(dyn Fn(SourceProgress) + Send + Sync),
         cancelled: &(dyn Fn() -> bool + Send + Sync),
-    ) -> SourceResult<library::CatalogBatch> {
+    ) -> SourceResult<Charts> {
         let providers: Vec<Arc<dyn ChartProvider>> = self
             .registry
             .provider_ids()
@@ -200,15 +228,31 @@ impl MusidSource {
         });
         let mut jobs = FuturesUnordered::new();
         for provider in providers {
-            jobs.push(chart_tracks_of(provider));
+            jobs.push(chart_shelves_of(provider));
         }
         let mut tracks = Vec::new();
+        let mut shelves = Vec::new();
+        // A listing is only whole when every service answered every chart it
+        // listed: a service that failed is not evidence its chart was retired,
+        // and a completion that believed it would hide a shelf still playable.
+        let mut listed = true;
+        let mut answered = 0usize;
         let mut done = 0;
         while let Some(found) = jobs.next().await {
             if cancelled() {
                 return Err(SourceError::Cancelled);
             }
-            tracks.extend(found);
+            let (chunks, whole) = found;
+            listed &= whole;
+            if !chunks.is_empty() {
+                answered += 1;
+            }
+            for chunk in chunks {
+                // The tracks go through the same batch as any other hit, so an
+                // entry's track is a real row before its playlist points at it.
+                tracks.extend(chunk.tracks);
+                shelves.push(chunk.shelf);
+            }
             done += 1;
             progress(SourceProgress {
                 stage: SourceProgressStage::Tracks,
@@ -221,7 +265,27 @@ impl MusidSource {
             completed: 1,
             total: Some(1),
         });
-        Ok(batch_of(source_id, tracks))
+        let mut batch = batch_of(source_id, tracks);
+        batch.playlists = shelves
+            .iter()
+            .map(|shelf| library::PlaylistObservation {
+                object_id: shelf.object_id.clone(),
+                name: shelf.name.clone(),
+                sort_text: shelf.name.to_lowercase(),
+                // A chart is the service's, not the listener's: nothing here
+                // can add to it or rename it, and saying so keeps the menus
+                // from offering edits that would go nowhere.
+                writable: Some(false),
+                metadata_writable: Some(false),
+                artwork_binding: None,
+            })
+            .collect();
+        Ok(Charts {
+            batch,
+            shelves,
+            // Nothing answered at all is an outage, not an empty chart list.
+            listed: listed && answered > 0,
+        })
     }
 
     /// What a musid track resolves to, as a stream playback can open.
@@ -278,14 +342,15 @@ impl MusidSource {
     }
 }
 
-/// One service's charts, flattened to their top entries.
+/// One service's charts, each kept apart as its own shelf.
 ///
 /// A chart list is one request and a chart is another, so a service costs one
 /// plus as many as are taken. A service that fails either one is logged and
 /// skipped rather than failing the sync, the same way one dead provider does
 /// not fail a search.
-async fn chart_tracks_of(provider: Arc<dyn ChartProvider>) -> Vec<Track> {
+async fn chart_shelves_of(provider: Arc<dyn ChartProvider>) -> (Vec<ChartChunk>, bool) {
     let name = provider.id().to_owned();
+    let display = provider.name().to_owned();
     let charts = match provider.charts().await {
         Ok(charts) => charts,
         Err(error) => {
@@ -294,19 +359,57 @@ async fn chart_tracks_of(provider: Arc<dyn ChartProvider>) -> Vec<Track> {
                 %error,
                 "a musid provider answered a chart list with an error"
             );
-            return Vec::new();
+            return (Vec::new(), false);
         }
     };
-    let mut tracks = Vec::new();
+    let mut chunks = Vec::new();
+    // Whether every chart the service listed answered. One that did not is not
+    // evidence its chart is gone: a completion sees no page for it otherwise.
+    let mut whole = true;
     for chart in charts.into_iter().take(CHARTS_PER_PROVIDER) {
         match provider.chart_tracks(&chart.id.id).await {
-            Ok(entries) => tracks.extend(
-                entries
+            Ok(entries) => {
+                let entries = entries
                     .into_iter()
                     .take(TRACKS_PER_CHART)
-                    .map(|entry| entry.track),
-            ),
+                    .collect::<Vec<_>>();
+                if entries.is_empty() {
+                    continue;
+                }
+                // Two services can publish a chart of the same name ("飙升榜"
+                // is not unique), so the id carries both the service and the
+                // chart's own id. An entry's object id is its rank's track, so
+                // a chart that reorders next day edits ranks instead of
+                // replacing every row.
+                let object_id = format!("Chart:{name}:{}", chart.id.id);
+                let mut seen = HashSet::new();
+                let mut shelf_entries = Vec::with_capacity(entries.len());
+                let mut tracks = Vec::with_capacity(entries.len());
+                for entry in entries {
+                    let track_object_id = object_id_of(&entry.track.id);
+                    if !seen.insert(track_object_id.clone()) {
+                        continue;
+                    }
+                    shelf_entries.push(library::PlaylistEntryObservation {
+                        object_id: track_object_id.clone(),
+                        track_id: track_object_id,
+                    });
+                    tracks.push(entry.track);
+                }
+                if shelf_entries.is_empty() {
+                    continue;
+                }
+                chunks.push(ChartChunk {
+                    tracks,
+                    shelf: ChartShelf {
+                        object_id,
+                        name: format!("{display} · {}", chart.title),
+                        entries: shelf_entries,
+                    },
+                });
+            }
             Err(error) => {
+                whole = false;
                 tracing::debug!(
                     provider = %name,
                     chart = %chart.title,
@@ -316,7 +419,7 @@ async fn chart_tracks_of(provider: Arc<dyn ChartProvider>) -> Vec<Track> {
             }
         }
     }
-    tracks
+    (chunks, whole)
 }
 
 /// One list of musid tracks as the Catalog takes it: the tracks themselves,
@@ -813,6 +916,314 @@ mod live {
             stream.uri().starts_with("http"),
             "resolved {}",
             stream.uri()
+        );
+    }
+}
+
+#[cfg(test)]
+mod charts {
+    //! Offline proof of the one thing a musid source can store: the charts.
+    //!
+    //! These tests never reach a service — a fake `ChartProvider` stands in for
+    //! one — so they run in a build gate. What they pin is the wiring between
+    //! musid's chart model and the Catalog: a chart becomes a listed source
+    //! playlist whose entries keep the service's rank, the tracks behind those
+    //! entries materialise as rows with their albums, and a shelf is only
+    //! retired when the service that published it actually answered.
+
+    use super::*;
+
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use musid_dli::provider::MusicProvider;
+    use musid_dli::{Chart, ChartEntry, StreamQuality};
+
+    /// What a fake service does this sync.
+    ///
+    /// The three states are the three things a real service does: publishes its
+    /// charts, fails the chart list (a service that is down), or answers with
+    /// no charts at all (a service that retired them).
+    const PUBLISHES: usize = 0;
+    const FAILS: usize = 1;
+    const RETIRED: usize = 2;
+
+    struct FakeCharts {
+        id: String,
+        name: String,
+        mode: Arc<AtomicUsize>,
+        /// (chart title, [(track id, track title, album)])
+        charts: Vec<(
+            &'static str,
+            Vec<(&'static str, &'static str, &'static str)>,
+        )>,
+    }
+
+    impl FakeCharts {
+        fn new(
+            id: &str,
+            name: &str,
+            charts: Vec<(
+                &'static str,
+                Vec<(&'static str, &'static str, &'static str)>,
+            )>,
+        ) -> Self {
+            Self {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                mode: Arc::new(AtomicUsize::new(PUBLISHES)),
+                charts,
+            }
+        }
+
+        fn mode(&self) -> Arc<AtomicUsize> {
+            self.mode.clone()
+        }
+    }
+
+    impl MusicProvider for FakeCharts {
+        fn id(&self) -> &str {
+            &self.id
+        }
+
+        fn name(&self) -> &str {
+            &self.name
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ChartProvider for FakeCharts {
+        async fn charts(&self) -> Result<Vec<Chart>, musid_dli::Error> {
+            match self.mode.load(Ordering::SeqCst) {
+                FAILS => Err(musid_dli::Error::Timeout),
+                RETIRED => Ok(Vec::new()),
+                _ => Ok(self
+                    .charts
+                    .iter()
+                    .map(|(title, _)| Chart {
+                        id: TrackId::new(&self.id, *title),
+                        title: (*title).to_owned(),
+                        description: None,
+                        updated_description: None,
+                    })
+                    .collect()),
+            }
+        }
+
+        async fn chart_tracks(&self, id: &str) -> Result<Vec<ChartEntry>, musid_dli::Error> {
+            let Some((_, entries)) = self.charts.iter().find(|(title, _)| *title == id) else {
+                return Err(musid_dli::Error::NotFound);
+            };
+            Ok(entries
+                .iter()
+                .enumerate()
+                .map(|(rank, (track_id, title, album))| ChartEntry {
+                    rank: rank as u32,
+                    track: Track {
+                        id: TrackId::new(&self.id, *track_id),
+                        title: (*title).to_owned(),
+                        artists: vec![format!("{} band", self.name)],
+                        album: Some((*album).to_owned()),
+                        album_id: None,
+                        duration: Some(Duration::from_secs(200)),
+                        artwork_url: None,
+                        isrc: None,
+                        available_qualities: Vec::<StreamQuality>::new(),
+                        audio: None,
+                        extra: BTreeMap::new(),
+                    },
+                })
+                .collect())
+        }
+    }
+
+    struct Fixture {
+        _directory: tempfile::TempDir,
+        catalog: library::Catalog,
+        source_id: library::SourceId,
+        source: crate::Source,
+    }
+
+    async fn fixture(providers: Vec<Arc<dyn ChartProvider>>) -> Fixture {
+        let mut registry = ProviderRegistry::new();
+        for provider in providers {
+            registry
+                .try_register_chart(provider)
+                .expect("a fake service registers in the chart slot");
+        }
+        let source_id = library::SourceId::new("musid:test:charts");
+        let source = crate::Source::new(
+            crate::SourceId::new(source_id.as_str()),
+            crate::Implementation::Musid(MusidSource::new(Arc::new(registry))),
+        );
+        let directory = tempfile::tempdir().expect("tempdir");
+        let catalog = library::Catalog::open(directory.path().join("library.sqlite3"))
+            .await
+            .expect("catalog");
+        catalog
+            .reconcile_source(&source_id, KIND, "musid")
+            .await
+            .expect("reconcile");
+        Fixture {
+            _directory: directory,
+            catalog,
+            source_id,
+            source,
+        }
+    }
+
+    async fn sync(fixture: &Fixture) {
+        fixture
+            .source
+            .acquire_catalog(
+                &fixture.catalog,
+                &|_| {},
+                Arc::new(AtomicBool::new(false)),
+                crate::Refresh::Resync,
+            )
+            .await
+            .expect("charts sync");
+    }
+
+    /// The object ids of the shelves the Catalog lists, by name.
+    async fn shelves(fixture: &Fixture) -> Vec<String> {
+        let source = fixture
+            .catalog
+            .source_key(&fixture.source_id)
+            .expect("source row");
+        fixture
+            .catalog
+            .source_playlist_object_ids(source, &library::ReadCancellation::new())
+            .await
+            .expect("listed playlists")
+    }
+
+    /// One shelf's entries as media URIs, in the order it plays.
+    ///
+    /// A media URI is the address the reader hands playback, and it carries the
+    /// track's object id percent-encoded, so an expected entry is built the
+    /// same way rather than compared by eye.
+    async fn shelf_entries(fixture: &Fixture, object_id: &str) -> Vec<String> {
+        let source = fixture
+            .catalog
+            .source_key(&fixture.source_id)
+            .expect("source row");
+        let key = crate::playlist_key(&fixture.catalog, source, object_id)
+            .await
+            .expect("the shelf has a key");
+        fixture
+            .catalog
+            .playlist_entry_uri_page(key, 0)
+            .await
+            .expect("entries")
+            .into_iter()
+            .map(|(_, uri)| uri)
+            .collect()
+    }
+
+    fn uri_of(fixture: &Fixture, object_id: &str) -> String {
+        library::source_entity_uri(&fixture.source_id, "track", object_id)
+    }
+
+    #[tokio::test]
+    async fn a_chart_becomes_a_listed_shelf_with_its_rank() {
+        let service = Arc::new(FakeCharts::new(
+            "fake",
+            "Fake",
+            vec![(
+                "top",
+                vec![("t1", "First", "Album"), ("t2", "Second", "Album")],
+            )],
+        ));
+        let fixture = fixture(vec![service]).await;
+        sync(&fixture).await;
+
+        // The object id carries the service as well as the chart: two services
+        // can publish a chart of the same name.
+        assert_eq!(shelves(&fixture).await, vec!["Chart:fake:top"]);
+        // The order is the rank the service gave, not insertion order.
+        assert_eq!(
+            shelf_entries(&fixture, "Chart:fake:top").await,
+            vec![uri_of(&fixture, "fake:t1"), uri_of(&fixture, "fake:t2")]
+        );
+        assert!(
+            fixture
+                .catalog
+                .cached_source(fixture.source_id.as_str())
+                .expect("source row")
+                .catalog_complete,
+            "a whole chart listing is a completed sync"
+        );
+        // The tracks behind the entries are rows, not dangling ids: a shelf of
+        // ids with no tracks plays nothing.
+        let tracks = fixture
+            .catalog
+            .source_track_ids(&fixture.source_id)
+            .await
+            .expect("indexed tracks");
+        assert_eq!(tracks.len(), 2, "every charted track materialised");
+    }
+
+    #[tokio::test]
+    async fn a_service_that_fails_does_not_retire_its_shelf() {
+        let keeps = Arc::new(FakeCharts::new(
+            "keeps",
+            "Keeps",
+            vec![("top", vec![("k1", "Kept", "Album")])],
+        ));
+        let flaky = Arc::new(FakeCharts::new(
+            "flaky",
+            "Flaky",
+            vec![("top", vec![("f1", "Fragile", "Album")])],
+        ));
+        let flaky_mode = flaky.mode();
+        let fixture = fixture(vec![keeps, flaky]).await;
+        sync(&fixture).await;
+        assert_eq!(
+            shelves(&fixture).await,
+            vec!["Chart:flaky:top", "Chart:keeps:top"]
+        );
+
+        // The service is down, not its chart: the shelf it published is still
+        // playable and must not be hidden by a completion that believed the
+        // silence.
+        flaky_mode.store(FAILS, Ordering::SeqCst);
+        sync(&fixture).await;
+        assert_eq!(
+            shelves(&fixture).await,
+            vec!["Chart:flaky:top", "Chart:keeps:top"],
+            "a failed chart list is not evidence the shelf was retired"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chart_the_service_stops_listing_is_retired() {
+        let keeps = Arc::new(FakeCharts::new(
+            "keeps",
+            "Keeps",
+            vec![("top", vec![("k1", "Kept", "Album")])],
+        ));
+        let retiring = Arc::new(FakeCharts::new(
+            "retiring",
+            "Retiring",
+            vec![("top", vec![("r1", "Leaving", "Album")])],
+        ));
+        let retiring_mode = retiring.mode();
+        let fixture = fixture(vec![keeps, retiring]).await;
+        sync(&fixture).await;
+        assert_eq!(
+            shelves(&fixture).await,
+            vec!["Chart:keeps:top", "Chart:retiring:top"]
+        );
+
+        // The service answered — with nothing. That is a retired chart, and the
+        // completion over the playlist kind is what hides it.
+        retiring_mode.store(RETIRED, Ordering::SeqCst);
+        sync(&fixture).await;
+        assert_eq!(
+            shelves(&fixture).await,
+            vec!["Chart:keeps:top"],
+            "a chart the service stopped publishing is hidden"
         );
     }
 }
