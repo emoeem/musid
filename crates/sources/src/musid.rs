@@ -1125,12 +1125,14 @@ mod charts {
         library::source_entity_uri(&fixture.source_id, "track", object_id)
     }
 
-    /// How many artists the Artists view lists for this source.
+    /// The artists the Artists view lists for this source, as their names.
     ///
     /// Home's own blocks carry albums and tracks only — `section_rows` fills
     /// `artists` from provider sections, which a chart source does not declare
-    /// — so the Artists view is what proves the credits became rows.
-    async fn artists_listed(fixture: &Fixture) -> usize {
+    /// — so the Artists view is what proves the credits became rows. The rows
+    /// are read the way a client reads them, so a row that lists but cannot be
+    /// built into a row fails here too.
+    async fn artists_listed(fixture: &Fixture) -> Vec<String> {
         let source = fixture
             .catalog
             .source_key(&fixture.source_id)
@@ -1142,15 +1144,17 @@ mod charts {
             Some(source),
             library::LibraryField::Title,
         );
-        fixture
-            .catalog
-            .order(
-                &library::Read::List(read),
-                &library::ReadCancellation::new(),
-            )
-            .await
-            .expect("artists order")
-            .len()
+        let mut names: Vec<String> =
+            crate::listed(&fixture.catalog, library::Read::List(read))
+                .await
+                .into_iter()
+                .filter_map(|row| match row {
+                    library::Row::Artist(row) => Some(row.name),
+                    _ => None,
+                })
+                .collect();
+        names.sort();
+        names
     }
 
     /// Whether the browsing views that read only the Catalog have rows to show.
@@ -1219,16 +1223,25 @@ mod charts {
 
         // Albums and Artists read the same rows. A chart that wrote tracks
         // alone would leave both empty while the shelf above still played,
-        // which is the bug this property exists for.
+        // which is the bug this property exists for. The names are checked, not
+        // the counts: a row with the wrong album or a blank credit is a row
+        // nobody can browse, and it would still be a number.
         let added = newly_added(&fixture).await;
-        assert!(
-            !added.albums.is_empty(),
-            "no album reached Home: the charts wrote tracks without their albums"
+        let albums: Vec<&str> = added
+            .albums
+            .iter()
+            .map(|album| album.album.title.as_str())
+            .collect();
+        assert_eq!(
+            albums,
+            vec!["Album"],
+            "Home's newest albums lost the chart's album: the charts wrote tracks without their album"
         );
         // Artists is its own view, and it reads the artist rows the same way.
-        assert!(
-            artists_listed(&fixture).await > 0,
-            "no artist in the Artists view: the charts wrote tracks without their credits"
+        assert_eq!(
+            artists_listed(&fixture).await,
+            vec!["Fake band".to_owned()],
+            "the Artists view lost the chart's credit: the charts wrote tracks without their artist"
         );
     }
 
