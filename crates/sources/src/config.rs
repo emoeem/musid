@@ -85,6 +85,13 @@ pub enum SourceSetup {
     Local {
         roots: Vec<PathBuf>,
     },
+    /// A musid source: one aggregated search across every service the build
+    /// compiled in. It carries nothing — no address, no credential — because
+    /// musid asks the services themselves and none of them signs in here.
+    Musid {
+        /// The name the user gave the source; `None` takes musid's own.
+        name: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
@@ -147,6 +154,9 @@ pub enum SourceSettingsChange {
     },
     /// Another device's Local source takes only a name, kept on this device.
     Peer { source_id: SourceId, name: String },
+    /// A musid source edits only its name: the rest of it is the services
+    /// this build compiled in.
+    Musid { source_id: SourceId, name: String },
 }
 
 impl SourceSettingsChange {
@@ -160,7 +170,8 @@ impl SourceSettingsChange {
             | Self::Files { source_id, .. }
             | Self::JellyfinEmby { source_id, .. }
             | Self::OpenSubsonic { source_id, .. }
-            | Self::Peer { source_id, .. } => source_id,
+            | Self::Peer { source_id, .. }
+            | Self::Musid { source_id, .. } => source_id,
         }
     }
 }
@@ -192,6 +203,8 @@ pub enum EditableSource {
     },
     /// Another device's Local source: only its name is edited here.
     Peer { source_id: SourceId },
+    /// A musid source: only its name is edited here; the registry is the build's.
+    Musid { source_id: SourceId },
 }
 
 impl SourceConfiguration {
@@ -417,6 +430,9 @@ impl SourceConfiguration {
                 })
             }
             "peer" => Ok(EditableSource::Peer {
+                source_id: self.source_id.clone(),
+            }),
+            "musid" => Ok(EditableSource::Musid {
                 source_id: self.source_id.clone(),
             }),
             kind => Err(SourceError::InvalidConfig(format!(

@@ -87,8 +87,21 @@ static PLEX: SourcePresentation = SourcePresentation {
     setup_flow: plex::setup_flow,
     settings_group: Some(plex::settings_group),
 };
-static SOURCE_PRESENTATIONS: [&SourcePresentation; 8] = [
-    &LOCAL, &JELLYFIN, &EMBY, &PLEX, &NAVIDROME, &SUBSONIC, &WEBDAV, &SMB,
+/// Connect's own source has no presentation of its own — it appears as the
+/// peer entries the phone link brings in, never in the "add a server" list —
+/// so this one only carries the kind its settings row needs.
+static PEER_PRESENTATION: SourcePresentation = SourcePresentation {
+    kind: "peer",
+    setup_flow: local_setup_flow,
+    settings_group: None,
+};
+static MUSID: SourcePresentation = SourcePresentation {
+    kind: "musid",
+    setup_flow: musid_setup_flow,
+    settings_group: Some(musid_settings_group),
+};
+static SOURCE_PRESENTATIONS: [&SourcePresentation; 9] = [
+    &LOCAL, &JELLYFIN, &EMBY, &PLEX, &NAVIDROME, &SUBSONIC, &WEBDAV, &SMB, &MUSID,
 ];
 
 fn source_presentations() -> &'static [&'static SourcePresentation] {
@@ -605,6 +618,54 @@ impl Shell {
     }
 }
 
+/// musid asks for nothing: its registry is what this build compiled in, so
+/// the "form" is a single button that connects the source.
+struct MusidSetupFlow {
+    presentation: &'static SourcePresentation,
+}
+
+impl SourceSetupFlow for MusidSetupFlow {
+    fn view(&self, shell: &Rc<Shell>, _context: &SetupViewContext) -> gtk::Widget {
+        let resource = "preferences/source/credential_host.ui";
+        let builder = crate::ui_resource::builder(resource);
+        crate::objects!(builder, resource, {
+            section: gtk::Box,
+            fields_group: adw::PreferencesGroup,
+            rows: adw::PreferencesGroup,
+            name: adw::EntryRow,
+            save: gtk::Button,
+        });
+        rows.set_visible(false);
+        fields_group.set_title(&tr(self.presentation.kind));
+        name.set_text(&tr("musid"));
+        fields_group.add(&name);
+        save.set_label(&tr("Connect"));
+        save.set_visible(true);
+        let source = shell.products.source.clone();
+        let save_button = save.clone();
+        save.connect_clicked(move |button| {
+            button.set_sensitive(false);
+            let source = source.clone();
+            let button = save_button.clone();
+            let name = name.text().trim().to_string();
+            gtk::glib::spawn_future_local(async move {
+                let _ = source
+                    .add_musid(Some(name).filter(|name| !name.is_empty()))
+                    .await;
+                button.set_sensitive(true);
+            });
+        });
+        section.upcast()
+    }
+}
+
+fn musid_setup_flow(
+    _shell: &Rc<Shell>,
+    presentation: &'static SourcePresentation,
+) -> Rc<dyn SourceSetupFlow> {
+    Rc::new(MusidSetupFlow { presentation })
+}
+
 fn local_setup_flow(
     _shell: &Rc<Shell>,
     presentation: &'static SourcePresentation,
@@ -742,7 +803,54 @@ fn subsonic_settings_group(
 }
 
 /// Another device's Local source has only its name, kept on this device.
+/// A musid source's settings: its name. Everything else about it — which
+/// services it searches — is what this build compiled in, so there is nothing
+/// else to show.
+fn musid_settings_group(
+    shell: &Rc<Shell>,
+    saved: &EditableSource,
+    presentation: &'static SourcePresentation,
+) -> Result<gtk::Widget, String> {
+    Ok(named_source_settings_group(
+        shell,
+        saved,
+        presentation,
+        |source, id, name| async move {
+            source
+                .save_musid(id, name)
+                .await
+                .map_err(|error| error.to_string())
+        },
+    ))
+}
+
 fn peer_settings_group(shell: &Rc<Shell>, saved: &EditableSource) -> gtk::Widget {
+    named_source_settings_group(
+        shell,
+        saved,
+        &PEER_PRESENTATION,
+        |source, id, name| async move {
+            source
+                .save_peer(id, name)
+                .await
+                .map_err(|error| error.to_string())
+        },
+    )
+}
+
+/// The settings a source that is nothing but a name has: one row, and Save.
+/// A peer source and a musid source are both that shape; each saves through
+/// its own call, which is the only thing that differs.
+fn named_source_settings_group<S, Fut>(
+    shell: &Rc<Shell>,
+    saved: &EditableSource,
+    _presentation: &'static SourcePresentation,
+    save_source: S,
+) -> gtk::Widget
+where
+    S: Fn(SourceHandle, sources::SourceId, String) -> Fut + 'static,
+    Fut: std::future::Future<Output = Result<(), String>> + 'static,
+{
     let resource = "preferences/source/credential_host.ui";
     let builder = crate::ui_resource::builder(resource);
     crate::objects!(builder, resource, {
@@ -765,12 +873,8 @@ fn peer_settings_group(shell: &Rc<Shell>, saved: &EditableSource) -> gtk::Widget
         let source_id = source_id.clone();
         let name = name.text().trim().to_string();
         if let Some(shell) = weak_shell.upgrade() {
-            complete_source_save(&shell, button, async move {
-                source
-                    .save_peer(source_id, name)
-                    .await
-                    .map_err(|error| error.to_string())
-            });
+            let saved = save_source(source, source_id, name);
+            complete_source_save(&shell, button, saved);
         }
     });
     section.upcast()

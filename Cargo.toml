@@ -26,6 +26,18 @@ audio-processing = { path = "crates/audio-processing" }
 desktop-integration = { path = "crates/desktop-integration" }
 library = { path = "crates/library" }
 localization = { path = "crates/localization" }
+# Registry, not a path: musid-dli 0.2.2 is published, and the path form only
+# worked on a machine that happened to have ../musid-dli checked out next to
+# this one. `=0.2.2` is exact on purpose — musid's provider models are the
+# wire shape this crate maps into `Track`, so a minor bump is a compile break
+# to review, not a silent upgrade.
+musid-dli = { version = "=0.2.2", default-features = false, features = [
+    "local", "local-cover", "local-watch", "lyrics", "lyrics-cache",
+    "download", "stream-semantics", "artwork",
+    "source-netease", "source-qqmusic", "source-kugou", "source-kuwo",
+    "source-migu", "source-bilibili", "source-youtube-music",
+    "source-jamendo", "source-apple", "source-fivesing", "source-qianqian", "source-joox",
+] }
 lyrics = { path = "crates/lyrics" }
 metadata-lookup = { path = "crates/metadata-lookup" }
 names = { path = "crates/names" }
@@ -194,7 +206,18 @@ codegen-units = 1
 panic = "abort"
 
 [profile.dev]
-debug = "line-tables-only"
+# 体积与热重载基线：3649 文件 / 23 crates / 986 依赖
+# 实测（clean 后全量 cargo build -p rufin，16 核）：
+#   line-tables-only + incremental=true  : 6m10s / 8.5G / 762MB
+#   debug=0 + incremental=false          : 5m23s / 3.8G / 330MB
+#   debug=0 + deps opt-level=0           : 3m21s / 4.3G / 444MB（更慢更大，禁止）
+debug = 0
+incremental = false
+# 自己的 23 个 crate 轻优化：GTK 布局/图像解码都在自身代码里，
+# opt-level=0 下拖动列表与滚动专辑墙会掉帧。
+opt-level = 1
+# 去掉残留符号表，产物再减一档
+strip = "debuginfo"
 
 [profile.dev.package."*"]
 opt-level = 2

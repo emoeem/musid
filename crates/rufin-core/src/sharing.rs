@@ -87,7 +87,12 @@ fn link(source: &SourceConfiguration) -> Option<Link> {
     match source.source_kind()? {
         SourceKind::Navidrome | SourceKind::Subsonic => Some(Link::Created),
         SourceKind::Jellyfin | SourceKind::Emby | SourceKind::Plex => Some(Link::WebClient),
-        SourceKind::Local | SourceKind::Webdav | SourceKind::Smb | SourceKind::Peer => None,
+        // A musid hit has no page to link to: it is a search result, not an item on a server.
+        SourceKind::Local
+        | SourceKind::Webdav
+        | SourceKind::Smb
+        | SourceKind::Peer
+        | SourceKind::Musid => None,
     }
 }
 

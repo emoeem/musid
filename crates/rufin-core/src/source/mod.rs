@@ -2130,6 +2130,17 @@ impl SourceOwner {
         receiver
     }
 
+    /// Adds a musid source. musid needs no server and no credential — the
+    /// registry it searches is what this build compiled in — so adding one is
+    /// the same walk as any other source with the setup form left empty.
+    pub async fn add_musid(&self, name: Option<String>) -> Result<(), String> {
+        self.configure_source(SourceSetup::Musid { name })
+            .recv()
+            .await
+            .map_err(|error| error.to_string())?
+            .map(|_library| ())
+    }
+
     pub fn update_source(&self, input: SourceSettingsChange) -> Receiver<Result<(), String>> {
         let (sender, receiver) = async_channel::bounded(1);
         let owner = self.clone();
@@ -3687,7 +3698,9 @@ fn editable_source(
             editable.credentials.trust_invalid_cert = settings.trust_invalid_certificate;
             editable.file_settings = Some(settings);
         }
-        sources::EditableSource::Local { .. } | sources::EditableSource::Peer { .. } => {}
+        sources::EditableSource::Local { .. }
+        | sources::EditableSource::Peer { .. }
+        | sources::EditableSource::Musid { .. } => {}
     }
     Ok(editable)
 }
@@ -4799,6 +4812,16 @@ impl SourceOwner {
         .map_err(SourceError::Other)
     }
     /// Renames another device's Local source on this device.
+    /// Renames a musid source. Its registry is the build's, so the name is the
+    /// only thing an edit can carry.
+    pub async fn save_musid(&self, source_id: SourceId, name: String) -> sources::SourceResult<()> {
+        self.update_source(SourceSettingsChange::Musid { source_id, name })
+            .recv()
+            .await
+            .map_err(|error| SourceError::Other(error.to_string()))?
+            .map_err(SourceError::Other)
+    }
+
     pub async fn save_peer(&self, source_id: SourceId, name: String) -> sources::SourceResult<()> {
         self.update_source(SourceSettingsChange::Peer { source_id, name })
             .recv()

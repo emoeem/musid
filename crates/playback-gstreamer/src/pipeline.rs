@@ -113,6 +113,10 @@ pub(super) struct PlayerPipeline {
     picture_state: Arc<Mutex<PictureState>>,
     /// What plays of the stream the player holds.
     played: Arc<Mutex<Played>>,
+    /// The request headers of the stream being handed to playbin. `source-setup` runs when
+    /// playbin builds the source and reads them here, so they must be stored before the
+    /// URI is set.
+    source_headers: Arc<Mutex<Vec<(String, String)>>>,
     /// The tracks and chapters of the file that plays, and that file's address.
     tracks: MediaTracks,
     tracks_of: String,
@@ -189,6 +193,7 @@ impl PlayerPipeline {
             video_sink: None,
             picture_state: Arc::default(),
             played: Arc::default(),
+            source_headers: Arc::default(),
             tracks: MediaTracks::default(),
             tracks_of: String::new(),
             queued_tracks: MediaTracks::default(),
@@ -752,8 +757,12 @@ impl PlayerPipeline {
             });
         });
 
-        pipeline.connect("source-setup", false, |values| {
+        let source_headers = Arc::clone(&self.source_headers);
+        pipeline.connect("source-setup", false, move |values| {
             let pipeline = values[0].get::<gst::Bin>().expect("playbin source owner");
+            if let Some(source) = values[1].get::<gst::Element>().ok() {
+                apply_source_headers(&source, &source_headers);
+            }
             if let Some(decoder) = pipeline.iterate_recurse().find(|element| {
                 element
                     .factory()
@@ -1028,6 +1037,7 @@ impl PlayerPipeline {
         let gapless = Arc::clone(&self.gapless);
         let certificate_policy = Arc::clone(&self.trust_invalid_certificate);
         let played = Arc::clone(&self.played);
+        let source_headers = Arc::clone(&self.source_headers);
         let inputs = self.inputs.clone();
         self.about_to_finish_id = Some(element.connect("about-to-finish", false, move |_| {
             let pipeline = pipeline.upgrade()?;
@@ -1037,6 +1047,7 @@ impl PlayerPipeline {
                     &queued_loudness,
                     &certificate_policy,
                     &played,
+                    &source_headers,
                     &next,
                 );
             }
@@ -1363,6 +1374,7 @@ impl PlayerPipeline {
             &self.queued_loudness,
             &self.trust_invalid_certificate,
             &self.played,
+            &self.source_headers,
             stream,
         );
         Ok(())
@@ -1940,11 +1952,14 @@ fn queue_stream(
     loudness: &SharedQueuedLoudness,
     trust_invalid_certificate: &AtomicBool,
     played: &Mutex<Played>,
+    source_headers: &Mutex<Vec<(String, String)>>,
     stream: &PreparedStream,
 ) {
     *lock_recover(loudness) = stream.loudness.clone();
     trust_invalid_certificate.store(stream.trust_invalid_certificate(), Ordering::SeqCst);
     lock_recover(played).tracks = stream.tracks.clone();
+    // Before the URI is set, so the source playbin builds already has them.
+    *lock_recover(source_headers) = stream.stream.headers().to_vec();
     set_playbin_stream(pipeline, stream);
 }
 
@@ -1978,6 +1993,28 @@ fn set_playbin_stream(pipeline: &gst::Element, stream: &PreparedStream) {
     pipeline.set_property("buffer-size", bytes);
     pipeline.set_property("buffer-duration", nanoseconds);
     pipeline.set_property("uri", stream.uri());
+}
+
+/// Hands the source element the request headers the stream's endpoint wants.
+///
+/// Only an HTTP source takes them, and only as a `GstStructure` of string fields: one
+/// field per header, named exactly as the source spelled it.
+fn apply_source_headers(source: &gst::Element, headers: &Mutex<Vec<(String, String)>>) {
+    if !source
+        .factory()
+        .is_some_and(|factory| factory.name() == "souphttpsrc")
+    {
+        return;
+    }
+    let headers = lock_recover(headers);
+    if headers.is_empty() {
+        return;
+    }
+    let mut structure = gst::Structure::new_empty("extra-headers");
+    for (name, value) in headers.iter() {
+        structure.set(name.as_str(), value.as_str());
+    }
+    source.set_property("extra-headers", structure);
 }
 
 /// The streams of a file that play: the chosen audio track or else its first and, while a
@@ -2444,6 +2481,135 @@ mod tests {
         assert!(
             remaining.is_empty(),
             "after player shutdown: retained {remaining:?}"
+        );
+    }
+
+    /// A stream whose endpoint asks for headers must send them: the source is built from
+    /// the `source-setup` signal, so this also pins that the headers are in place before
+    /// playbin is given the URI.
+    #[test]
+    fn the_source_sends_the_headers_the_stream_asks_for() {
+        use std::io::{BufRead, Write};
+        ensure_gstreamer_initialized().unwrap();
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tone.wav");
+        let producer = gst::parse::launch(
+            "audiotestsrc num-buffers=300 ! audio/x-raw,format=S16LE,rate=44100,channels=2 \
+             ! wavenc ! filesink name=output",
+        )
+        .unwrap();
+        producer
+            .downcast_ref::<gst::Bin>()
+            .unwrap()
+            .by_name("output")
+            .unwrap()
+            .set_property("location", &path);
+        producer.set_state(gst::State::Playing).unwrap();
+        producer
+            .bus()
+            .unwrap()
+            .timed_pop_filtered(
+                gst::ClockTime::from_seconds(10),
+                &[gst::MessageType::Eos, gst::MessageType::Error],
+            )
+            .expect("the tone did not finish encoding");
+        producer.set_state(gst::State::Null).unwrap();
+        let body = std::fs::read(&path).unwrap();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let recorded = Arc::clone(&seen);
+        let served = body.clone();
+        let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::clone(&stopping);
+        listener.set_nonblocking(true).unwrap();
+        let server = thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                let mut connection = match listener.accept() {
+                    Ok((connection, _)) => connection,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                connection.set_nonblocking(false).unwrap();
+                let mut reader = std::io::BufReader::new(connection.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                loop {
+                    let mut header = String::new();
+                    match reader.read_line(&mut header) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) if header == "\r\n" => break,
+                        Ok(_) => lock_recover(&recorded).push(header.trim_end().to_owned()),
+                    }
+                }
+                // Every request gets the whole file under a 200: a range the client asked
+                // for in full is the same answer, and this keeps the server trivial.
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: audio/x-wav\r\nContent-Length: {}\r\n\
+                     Accept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                    served.len()
+                );
+                let _ = connection.write_all(response.as_bytes());
+                let _ = connection.write_all(&served);
+                let _ = connection.flush();
+            }
+        });
+
+        let shared = Arc::new(Mutex::new(SharedBackendState::new()));
+        let mut player =
+            PlayerPipeline::new("headers-check", Slot::Primary, shared, channel().0, None);
+        let item = PreparedRun {
+            run: RunId::new(1),
+            stream: ResolvedStream::new(format!("http://{address}/tone.wav"))
+                .with_headers(vec![
+                    ("Referer".to_owned(), "https://example.test/".to_owned()),
+                    ("X-Probe".to_owned(), "rufin-headers".to_owned()),
+                ])
+                .into(),
+        };
+        let settings = BackendAudioSettings {
+            audio_output: Some("fakesink".to_string()),
+            ..BackendAudioSettings::default()
+        };
+        player
+            .play_item(
+                PipelineId(1),
+                Slot::Primary,
+                &item,
+                &settings,
+                1.0,
+                false,
+                1.0,
+                gst::State::Paused,
+                None,
+                None,
+            )
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while lock_recover(&seen).is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        player.stop();
+        drop(player);
+        stopping.store(true, Ordering::SeqCst);
+        let _ = server.join();
+
+        let recorded = lock_recover(&seen).clone();
+        assert!(!recorded.is_empty(), "the endpoint saw no request at all");
+        let headers = recorded.join("\n").to_lowercase();
+        assert!(
+            headers.contains("referer: https://example.test/"),
+            "the Referer the stream asked for did not reach the endpoint; it saw {recorded:?}"
+        );
+        assert!(
+            headers.contains("x-probe: rufin-headers"),
+            "a custom header the stream asked for did not reach the endpoint; it saw {recorded:?}"
         );
     }
 }
