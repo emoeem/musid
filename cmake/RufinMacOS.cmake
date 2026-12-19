@@ -62,21 +62,16 @@ execute_process(
   COMMAND_ERROR_IS_FATAL ANY
 )
 
+set(RUFIN_MACOS_SIGN_IDENTITY "$ENV{RUFIN_MACOS_SIGN_IDENTITY}")
 if(RUFIN_BUILD_IDENTITY STREQUAL "development")
-  set(RUFIN_MACOS_DISPLAY_NAME "Musid (Development)")
-  set(RUFIN_MACOS_SIGN_IDENTITY "$ENV{RUFIN_MACOS_SIGN_IDENTITY}")
   if(RUFIN_MACOS_SIGN_IDENTITY STREQUAL "")
     set(RUFIN_MACOS_SIGN_IDENTITY "Rufin Development")
   endif()
-else()
-  set(RUFIN_MACOS_DISPLAY_NAME Musid)
-  set(RUFIN_MACOS_SIGN_IDENTITY "$ENV{RUFIN_MACOS_SIGN_IDENTITY}")
-  if(RUFIN_MACOS_SIGN_IDENTITY STREQUAL "" OR RUFIN_MACOS_SIGN_IDENTITY STREQUAL "-")
-    # Musid has no Developer ID. Without one the package is signed ad-hoc, and macOS asks
-    # for the app's quarantine attribute to be cleared before it starts the first time.
-    set(RUFIN_MACOS_SIGN_IDENTITY "-")
-    message(STATUS "Stable macOS package is signed ad-hoc: set RUFIN_MACOS_SIGN_IDENTITY to sign it")
-  endif()
+elseif(RUFIN_MACOS_SIGN_IDENTITY STREQUAL "" OR RUFIN_MACOS_SIGN_IDENTITY STREQUAL "-")
+  # Musid has no Developer ID. Without one the package is signed ad-hoc, and macOS asks
+  # for the app's quarantine attribute to be cleared before it starts the first time.
+  set(RUFIN_MACOS_SIGN_IDENTITY "-")
+  message(STATUS "Released macOS packages are signed ad-hoc: set RUFIN_MACOS_SIGN_IDENTITY to sign them")
 endif()
 set(RUFIN_MACOS_SIGN_KEYCHAIN "$ENV{RUFIN_MACOS_SIGN_KEYCHAIN}")
 
@@ -84,7 +79,7 @@ set(VERSION "${RUFIN_VERSION}")
 set(MINIMUM_SYSTEM_VERSION "${RUFIN_MACOS_DEPLOYMENT_TARGET}")
 set(BUNDLE_IDENTIFIER "${RUFIN_APP_ID}")
 set(BUNDLE_NAME "${RUFIN_BUNDLE_NAME}")
-set(DISPLAY_NAME "${RUFIN_MACOS_DISPLAY_NAME}")
+set(DISPLAY_NAME "${RUFIN_DISPLAY_NAME}")
 configure_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/Info.plist.in"
   "${CMAKE_CURRENT_BINARY_DIR}/Info.plist"
@@ -126,8 +121,6 @@ install(FILES "${RUFIN_MACOS_ICON}"
 install(FILES LICENSE DESTINATION "${RUFIN_MACOS_CONTENTS}/Resources")
 install(FILES "${RUFIN_BS2B_PREFIX}/COPYING"
   DESTINATION "${RUFIN_MACOS_CONTENTS}/Resources/licenses/libbs2b")
-install(FILES "${RUFIN_CHROMAPRINT_PREFIX}/LICENSE.md"
-  DESTINATION "${RUFIN_MACOS_CONTENTS}/Resources/licenses/chromaprint")
 find_library(RUFIN_MACOS_SOUP_LIBRARY NAMES soup-3.0
   PATHS ${RUFIN_SOUP_LIBRARY_DIRS} NO_DEFAULT_PATH REQUIRED)
 # GStreamer's Soup plugin loads libsoup dynamically, so fixup_bundle cannot discover it.
@@ -158,8 +151,7 @@ foreach(RUFIN_MACOS_RUNTIME_DIRECTORY
     "${RUFIN_BREW_PREFIX}/${RUFIN_MACOS_RUNTIME_DIRECTORY}"
     "${RUFIN_MACOS_CONTENTS}/Resources/${RUFIN_MACOS_RUNTIME_DIRECTORY}")
 endforeach()
-foreach(RUFIN_PO_FILE IN LISTS RUFIN_PO_FILES)
-  get_filename_component(RUFIN_LOCALE "${RUFIN_PO_FILE}" NAME_WE)
+foreach(RUFIN_LOCALE IN LISTS RUFIN_INSTALLED_LOCALES)
   rufin_macos_install_directory(
     "${RUFIN_BREW_PREFIX}/share/locale/${RUFIN_LOCALE}"
     "${RUFIN_MACOS_CONTENTS}/Resources/share/locale/${RUFIN_LOCALE}")

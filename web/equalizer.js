@@ -1,6 +1,7 @@
 import { api } from "./connection.js";
 import { tr, notice, openPopup, setIcon } from "./ui.js";
-import { setSensitive } from "./preferences.js";
+import { set, setSensitive } from "./preferences.js";
+import { showBitPerfect } from "./bit-perfect.js";
 const $ = (id) => document.getElementById(`eq-${id}`);
 let view, stream, sending, response, deferredView, clipTimer, nameAction, responseSending, signature = "", latestProfile = "", selected = 0;
 const pending = new Map();
@@ -33,17 +34,11 @@ async function operation(name, extra) { const output = view.output; await flush(
 const tones = [["preamp", "Preamp"], ["bass", "Bass"], ["treble", "Treble"], ["balance", "Balance"]];
 function showResets() { for (const [id] of tones.slice(1)) $(`${id}-reset`).style.visibility = Number($(id).value) === 0 ? "hidden" : ""; }
 function action(fn) { return () => Promise.resolve().then(fn).catch(report); }
-// The one equalizer body sits in its dialog (Preferences), on the playback settings popover's page,
-// or in the fullscreen player as one of its views.
+// The one equalizer body sits in its dialog (Preferences) or on the playback settings popover's page.
 function shown() {
-  const body = $("body"), player = document.getElementById("fullscreen-player");
-  return body.closest("dialog")?.open || (body.closest("[popover]")?.matches(":popover-open") && !body.parentElement.hidden) ||
-    (!!body.closest("#fullscreen-equalizer") && !player.hidden && player.dataset.view === "equalizer");
+  const body = $("body");
+  return body.closest("dialog")?.open || (body.closest("[popover]")?.matches(":popover-open") && !body.parentElement.hidden);
 }
-let enter = () => {}, exit = () => {};
-// Shows the equalizer in `node`, the fullscreen player's view, and lets go of it again.
-export function host(node) { if ($("body").parentElement !== node) node.append($("body")); enter(); }
-export function leave(node) { if ($("body").parentElement === node) exit(); }
 function watch() {
   stream?.close();
   if (!shown()) return;
@@ -59,7 +54,8 @@ async function showEqualizerState() {
 }
 // A host that lists no devices, as Android whose system routes the sound, shows no picker.
 export async function showOutputs() {
-  const { devices, selected, casting } = await api("/playback/outputs");
+  const outputs = await api("/playback/outputs");
+  const { devices, selected, casting, processing_off } = outputs;
   const choice = devices.length > 0 || selected !== null;
   const options = [[null, tr("System default")], ...devices.map(device => [device.id, device.name])];
   if (!options.some(([id]) => id === selected)) options.push([selected, tr("Unavailable output")]);
@@ -71,8 +67,20 @@ export async function showOutputs() {
   const output = document.querySelector("#playback-settings-main select.audio-output").parentElement;
   output.hidden = !choice;
   setSensitive(output, !casting);
-  setSensitive(document.getElementById("playback-processing"), !casting);
-  document.getElementById("playback-casting").hidden = !casting;
+  showBitPerfect(outputs);
+  // A cast receiver plays each track itself: the crossfade rows are off while casting.
+  setSensitive(document.getElementById("playback-transition"), !casting);
+  // Casting or a bit-perfect output leaves speed and pitch off and says why; the equalizer
+  // applies to a receiver too.
+  const bypassed = casting ? null : processing_off;
+  const note = document.getElementById("playback-processing-off");
+  const off = bypassed ?? (casting ? note.dataset.casting : null);
+  note.hidden = !off;
+  note.textContent = off ?? "";
+  setSensitive(document.getElementById("playback-processing"), !off);
+  const equalizer = document.getElementById("playback-equalizer");
+  equalizer.classList.toggle("insensitive", !!bypassed);
+  equalizer.disabled = !!bypassed;
   $("output").hidden = !!casting || !choice; $("output-name").hidden = !casting; $("output-name").textContent = casting ?? "";
 }
 // Custom first, then the presets, as GTK's Saved preset row; a changed preset's name ends in " *".
@@ -87,7 +95,7 @@ function showPresets() {
 function render(next) {
   if (!shown()) return;
   const busy = document.activeElement?.closest("#eq-body") && (pending.size || sending);
-  if (busy && view && view.output === next.output) { deferredView = next; view.peak_db = next.peak_db; view.spectrum_db = next.spectrum_db; showPeak(); draw(); return; }
+  if (busy && view && view.output === next.output) { deferredView = next; view.peak_db = next.peak_db; view.clipped_db = next.clipped_db; view.spectrum_db = next.spectrum_db; showPeak(); draw(); return; }
   const previous = view;
   view = next;
   if (previous && previous.cast !== view.cast) void showOutputs().catch(report);
@@ -101,13 +109,15 @@ function render(next) {
   showResets();
   $("headroom").textContent = signed(view.enabled && profile.automatic_preamp ? view.preamp_db : 0);
   $("output-gain").textContent = signed(view.enabled ? view.preamp_db : 0);
-  $("unavailable").hidden = view.available;
-  for (const control of document.querySelectorAll("#eq-body :is(input, select, .eq-actions button, #eq-editor button, #eq-cast button)")) control.disabled = !view.available;
+  const available = !view.unavailable;
+  $("unavailable").hidden = available; $("unavailable").textContent = view.unavailable ?? "";
+  // The output stays choosable, as GTK's.
+  for (const control of document.querySelectorAll("#eq-body :is(input, select:not(.audio-output), .eq-actions button, #eq-editor button, #eq-cast button)")) control.disabled = !available;
   const saved = !!view.preset_id && !view.preset_builtin;
   $("save").disabled ||= !(view.modified || !view.preset_id);
   $("cast").hidden = !view.cast; value("cast-format", view.cast_format); $("apply").disabled ||= !view.pending;
-  $("spectrum").disabled = view.cast || !view.available;
-  $("add").disabled = !view.available || profile.bands.length >= 64;
+  $("spectrum").disabled = view.cast || !available;
+  $("add").disabled = !available || profile.bands.length >= 64;
   $("error").hidden = !view.error; $("error").textContent = view.error || "";
   $("autoeq-offer").hidden = !view.autoeq_offer; $("autoeq-device").textContent = view.autoeq_offer ? tr("For {device}", { device: view.autoeq_offer }) : "";
   showPeak();
@@ -115,7 +125,7 @@ function render(next) {
   const nextSignature = `${mode()}:${JSON.stringify(profile.bands.map(b => [b.frequency_hz, b.kind, Object.keys(b.width)[0]]))}`;
   if (signature !== nextSignature) { signature = nextSignature; buildBands(); }
   // Pass, notch and all-pass filters have no gain.
-  for (const gain of document.querySelectorAll('#eq-filters input[data-field="gain"]')) gain.disabled = !view.available || !["Peak", "LowShelf", "HighShelf"].includes(profile.bands[gain.dataset.eqBand]?.kind);
+  for (const gain of document.querySelectorAll('#eq-filters input[data-field="gain"]')) gain.disabled = !available || !["Peak", "LowShelf", "HighShelf"].includes(profile.bands[gain.dataset.eqBand]?.kind);
   selected = Math.min(selected, Math.max(0, profile.bands.length - 1));
   value("band-picker", selected); value("band-gain", profile.bands[selected]?.gain_db ?? 0);
   for (const input of document.querySelectorAll("[data-eq-band]")) {
@@ -137,6 +147,9 @@ function showPeak() {
   const title = $("peak-title");
   title.dataset.local ??= title.textContent;
   title.textContent = view.cast ? title.dataset.cast : title.dataset.local;
+  const clipped = view.clipped_db;
+  $("clipped").hidden = $("lower-preamp").hidden = clipped == null;
+  $("clipped").textContent = clipped == null ? "" : tr("Clipped by {amount} dB", { amount: clipped.toFixed(1) });
   $("peak").textContent = view.peak_db.map(db => `${db.toFixed(1)} dBFS`).join(" / ");
   if (view.peak_db.some(db => db >= 0)) {
     $("clip").hidden = false; clearTimeout(clipTimer);
@@ -318,6 +331,12 @@ async function searchAutoEq() {
   }));
   $("autoeq-results").hidden = !found.length;
 }
+// A preset file's text as core's preset_file_text reads it: UTF-8, or Latin-1 when it is not.
+async function fileText(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+  catch { return Array.from(bytes, byte => String.fromCharCode(byte)).join(""); }
+}
 function setImportText(text) {
   $("import-text").value = text;
   document.querySelector(`input[name="eq-import-format"][value="${text.trimStart().startsWith("{") ? "Json" : "Apo"}"]`).checked = true;
@@ -358,8 +377,6 @@ export function init() {
   const start = action(async () => { signature = ""; view = null; await refreshPresets(); render(await api("/equalizer")); watch(); await showOutputs(); });
   const stop = () => { clearTimeout(clipTimer); $("clip").hidden = true; stream?.close(); stream = null; void flush().then(() => view && request("commit")).catch(report); };
   // The popover keeps the page it was closed on, and shows the equalizer again when it opens there.
-  enter = () => void start();
-  exit = stop;
   const place = () => openPopup(popup, document.getElementById("playback-settings-button"), "center");
   const turn = (equalizer) => { main.hidden = equalizer; page.hidden = !equalizer; };
   const mount = () => { page.append($("body")); place(); void start().then(() => { if (popup.matches(":popover-open")) place(); }); };
@@ -383,13 +400,18 @@ export function init() {
     for (const field of fields.filter(field => !field.endsWith("scale"))) bindNumber($(field), type, value => ({ value }), reflect);
     if (id !== "preamp") $(`${id}-reset`).addEventListener("click", action(async () => { reflect(0); queue(type, { value: 0 }); await commit(); }));
   }
+  $("lower-preamp").addEventListener("click", action(async () => { queue("LowerPreamp", null); await commit(); }));
   $("reset").addEventListener("click", action(async () => {
     if (!confirm(`${tr("Reset to defaults?")}\n${tr("The settings in this section go back to their defaults.")}`)) return;
     queue("Flatten", null);
     await commit();
   }));
   document.getElementById("playback-settings-button").addEventListener("click", action(() => Promise.all([showOutputs(), showEqualizerState()])));
-  for (const select of document.querySelectorAll("select.audio-output")) select.addEventListener("change", () => { select.title = select.selectedOptions[0]?.textContent ?? ""; });
+  for (const select of document.querySelectorAll("select.audio-output")) select.addEventListener("change", action(async () => {
+    select.title = select.selectedOptions[0]?.textContent ?? "";
+    await set("/playback/audio_output", JSON.parse(select.value));
+    await showOutputs();
+  }));
   $("assigned").addEventListener("change", action(() => operation("assign", { assigned: $("assigned").checked })));
   $("cast-format").addEventListener("change", action(async () => { queue("CastFormat", { value: $("cast-format").value }); await commit(); }));
   $("response").addEventListener("change", action(async () => { await loadResponse(); draw(); }));
@@ -409,7 +431,7 @@ export function init() {
   $("presets-import").addEventListener("click", action(async () => { await flush(); resetFormat("import"); $("import-text").value = ""; importChanged(); $("import-dialog").showModal(); $("import-text").focus(); }));
   $("import-text").addEventListener("input", importChanged);
   $("import-open").addEventListener("click", () => $("file").click());
-  $("file").addEventListener("change", action(async () => { const file = $("file").files[0]; if (file) setImportText(await file.text()); $("file").value = ""; }));
+  $("file").addEventListener("change", action(async () => { const file = $("file").files[0]; if (file) setImportText(await fileText(file)); $("file").value = ""; }));
   $("import-paste").addEventListener("click", async () => { try { setImportText(await navigator.clipboard.readText()); } catch { $("import-text").focus(); } });
   $("import-accept").addEventListener("click", async () => {
     $("import-accept").disabled = true;

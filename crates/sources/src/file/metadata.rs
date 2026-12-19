@@ -11,6 +11,7 @@ use ::lofty::prelude::TagExt;
 use ::lofty::tag::{ItemKey, Tag, TagType};
 
 use super::lofty::{MetadataWriter, read_lofty_for_edit};
+use super::tags::{RawTags, Tags};
 use crate::{MetadataDraft, MetadataEdit, MetadataField, SourceEntityKind, SourceMetadataError};
 
 mod fields;
@@ -49,9 +50,12 @@ pub(crate) enum TagUpdate {
     /// The rating in half stars; none clears it.
     Rating(Option<u8>),
     Lyrics(String),
-    R128 {
-        track: Option<f64>,
-        album: Option<f64>,
+    /// What analysis measured, each value where the file's tags take it: loudness as R128
+    /// gains, and a tempo only where the file states none.
+    Measured {
+        track_lufs: Option<f64>,
+        album_lufs: Option<f64>,
+        bpm: Option<f64>,
     },
 }
 
@@ -99,47 +103,73 @@ pub(crate) fn edit_copy(
     } else {
         None
     };
-    edit_tag(path, writer, tag_type, replaces_lyrics, |tag, writer| {
-        let mut rating = None;
-        match update {
-            TagUpdate::Metadata(edits) => {
-                for (edit, artist) in edits {
-                    rating = edited_rating(edit)?.or(rating);
-                    apply_metadata(tag, writer, edit, artist, mp4_image)?;
+    edit_tag(
+        path,
+        writer,
+        tag_type,
+        replaces_lyrics,
+        |tag, writer, tags| {
+            let mut rating = None;
+            let mut stale = Vec::new();
+            match update {
+                TagUpdate::Metadata(edits) => {
+                    for (edit, artist) in edits {
+                        rating = edited_rating(edit)?.or(rating);
+                        stale.extend(apply_metadata(tag, writer, edit, artist, mp4_image, tags)?);
+                    }
                 }
-            }
-            TagUpdate::Rating(value) => rating = Some(value.filter(|rating| *rating > 0)),
-            TagUpdate::Lyrics(lyrics) => {
-                let (_, key) = writer
-                    .lyrics_target()
-                    .ok_or(SourceMetadataError::Unavailable)?;
-                set_embedded_lyrics(tag, key, lyrics);
-            }
-            TagUpdate::R128 { track, album } => {
-                for (value, key) in [
-                    (track, ItemKey::R128TrackGain),
-                    (album, ItemKey::R128AlbumGain),
-                ] {
-                    if let Some(value) = value {
-                        if !writer.metadata_key_is_writable(key) {
-                            return Err(SourceMetadataError::Unavailable);
+                TagUpdate::Rating(value) => rating = Some(value.filter(|rating| *rating > 0)),
+                TagUpdate::Lyrics(lyrics) => {
+                    let (_, key) = writer
+                        .lyrics_target()
+                        .ok_or(SourceMetadataError::Unavailable)?;
+                    set_embedded_lyrics(tag, key, lyrics);
+                }
+                TagUpdate::Measured {
+                    track_lufs,
+                    album_lufs,
+                    bpm,
+                } => {
+                    let mut texts = Vec::new();
+                    for (value, item) in [
+                        (track_lufs, ItemKey::R128TrackGain),
+                        (album_lufs, ItemKey::R128AlbumGain),
+                    ] {
+                        if let Some(value) = value
+                            && writer.metadata_key_is_writable(item)
+                        {
+                            texts.push((item, r128_gain_text(*value)));
                         }
-                        set_text(tag, key, Some(&r128_gain_text(*value)));
+                    }
+                    if let Some(bpm) = bpm
+                        && let Some(item) = super::lofty::bpm_key(tag.tag_type())
+                        && tags.first("bpm").is_none()
+                    {
+                        texts.push((item, format!("{bpm:.0}")));
+                    }
+                    if texts.is_empty() {
+                        return Err(SourceMetadataError::Unavailable);
+                    }
+                    for (item, text) in texts {
+                        set_text(tag, item, Some(&text));
                     }
                 }
             }
-        }
-        Ok(rating)
-    })
+            Ok((rating, stale))
+        },
+    )
 }
 
+/// Applies one edit to `tag`, of a file whose tags a scan reads as `tags`. Answers the file's
+/// keys that would be read in place of what it wrote.
 fn apply_metadata(
     tag: &mut Tag,
     writer: MetadataWriter,
     edit: &crate::MetadataEdit,
     previous_artist: &str,
     mp4_image: &mut MetadataImageCache,
-) -> Result<(), SourceMetadataError> {
+    tags: &Tags,
+) -> Result<Vec<String>, SourceMetadataError> {
     let picture = embedded_picture(
         edit.artwork.as_ref(),
         tag,
@@ -160,10 +190,13 @@ fn apply_metadata(
             previous_artist,
         );
     }
-    if edit.kind == SourceEntityKind::Artist {
-        apply_artist_edit(tag, previous_artist, &edit.changes);
-    }
-    fields::apply(tag, writer, edit)
+    let mut stale = if edit.kind == SourceEntityKind::Artist {
+        apply_artist_edit(tag, tags, previous_artist, &edit.changes)
+    } else {
+        Vec::new()
+    };
+    stale.extend(fields::apply(tag, writer, edit, tags)?);
+    Ok(stale)
 }
 
 pub(crate) fn artist_image_needs_rename(
@@ -187,7 +220,16 @@ pub(crate) fn artist_name<'a>(edit: &'a MetadataEdit, previous: &'a str) -> Opti
         .then(|| edit.changes.get("title").map_or(previous, String::as_str))
 }
 
-fn apply_artist_edit(tag: &mut Tag, previous_name: &str, changes: &crate::MetadataChanges) {
+/// Renames an artist and sets its sort name and id where the file's `tags` credit it. Answers
+/// the file's keys that would be read in place of what it wrote.
+fn apply_artist_edit(
+    tag: &mut Tag,
+    tags: &Tags,
+    previous_name: &str,
+    changes: &crate::MetadataChanges,
+) -> Vec<String> {
+    let tag_type = tag.tag_type();
+    let mut stale = Vec::new();
     if let Some(name) = changes.get("title") {
         let previous = format!("Artist: {}", previous_name.trim());
         let current = format!("Artist: {}", name.trim());
@@ -208,25 +250,31 @@ fn apply_artist_edit(tag: &mut Tag, previous_name: &str, changes: &crate::Metada
     }
     for (names, sort, id) in [
         (
-            &[ItemKey::TrackArtist, ItemKey::TrackArtists][..],
-            ItemKey::TrackArtistSortOrder,
-            ItemKey::MusicBrainzArtistId,
+            &[
+                ("artist", ItemKey::TrackArtist),
+                ("artists", ItemKey::TrackArtists),
+            ][..],
+            ("artistsort", ItemKey::TrackArtistSortOrder),
+            ("musicbrainz_artistid", ItemKey::MusicBrainzArtistId),
         ),
         (
-            &[ItemKey::AlbumArtist][..],
-            ItemKey::AlbumArtistSortOrder,
-            ItemKey::MusicBrainzReleaseArtistId,
+            &[("albumartist", ItemKey::AlbumArtist)][..],
+            ("albumartistsort", ItemKey::AlbumArtistSortOrder),
+            (
+                "musicbrainz_albumartistid",
+                ItemKey::MusicBrainzReleaseArtistId,
+            ),
         ),
     ] {
-        let names_for = |key| {
-            tag.get_strings(key)
-                .flat_map(super::media::split_names)
-                .collect::<Vec<_>>()
-        };
         let role_names = names
             .iter()
             .rev()
-            .map(|key| names_for(*key))
+            .map(|(name, _)| {
+                tags.all(name)
+                    .iter()
+                    .flat_map(|value| super::media::split_names(value))
+                    .collect::<Vec<_>>()
+            })
             .find(|values| !values.is_empty())
             .unwrap_or_default();
         let matches = role_names
@@ -236,39 +284,34 @@ fn apply_artist_edit(tag: &mut Tag, previous_name: &str, changes: &crate::Metada
             continue;
         }
         if let Some(name) = changes.get("title") {
-            for key in names {
-                let names = tag
-                    .get_strings(*key)
-                    .map(|value| replace_name(value, previous_name, name))
-                    .collect::<Vec<_>>();
+            for (credit, key) in names {
+                if tags.all(credit).is_empty() {
+                    continue;
+                }
                 tag.remove_key(*key);
-                for name in names {
+                for value in tags.all(credit) {
                     tag.push(::lofty::tag::TagItem::new(
                         *key,
-                        ::lofty::tag::ItemValue::Text(name),
+                        ::lofty::tag::ItemValue::Text(replace_name(value, previous_name, name)),
                     ));
                 }
+                stale.extend(fields::shadows(tag_type, *key));
             }
         }
-        if let Some(value) = changes.get("sort_title") {
-            set_artist_value(
-                tag,
-                sort,
-                &role_names,
-                previous_name,
-                (!value.is_empty()).then_some(value.as_str()),
-            );
-        }
-        if let Some(value) = changes.get("musicbrainz_artist_id") {
-            set_artist_value(
-                tag,
-                id,
-                &role_names,
-                previous_name,
-                (!value.is_empty()).then_some(value.as_str()),
-            );
+        for (change, (credit, key)) in [("sort_title", sort), ("musicbrainz_artist_id", id)] {
+            if let Some(value) = changes.get(change) {
+                let next = artist_values(
+                    &tags.all(credit).join("; "),
+                    &role_names,
+                    previous_name,
+                    (!value.is_empty()).then_some(value.as_str()),
+                );
+                set_text(tag, key, (!next.is_empty()).then_some(next.as_str()));
+                stale.extend(fields::shadows(tag_type, key));
+            }
         }
     }
+    stale
 }
 
 pub fn read_embedded_lyrics(path: &Path) -> Result<Option<String>, SourceMetadataError> {
@@ -526,13 +569,19 @@ pub(crate) fn folder_artwork_filename(
     }
 }
 
-/// Edits the file's tag. `mutate` answers the rating to write beside its edit, if it sets one.
+/// Edits the file's tag. `mutate` is given the tags a scan reads from the file, and answers the
+/// rating to write beside its edit, if it sets one, and the file's keys to drop: those that
+/// would be read in place of what it wrote.
 fn edit_tag(
     path: &Path,
     writer: MetadataWriter,
     tag_type: Option<TagType>,
     replaces_lyrics: bool,
-    mutate: impl FnOnce(&mut Tag, MetadataWriter) -> Result<Option<Option<u8>>, SourceMetadataError>,
+    mutate: impl FnOnce(
+        &mut Tag,
+        MetadataWriter,
+        &Tags,
+    ) -> Result<(Option<Option<u8>>, Vec<String>), SourceMetadataError>,
 ) -> Result<(), SourceMetadataError> {
     // The file's own values, read before the edit's read sets Lofty to keep every item.
     let file = super::lofty::read_lofty_scan(
@@ -557,7 +606,7 @@ fn edit_tag(
                 .unwrap_or_else(|| Tag::new(tag_type))
         })
         .unwrap_or_else(|| writable_tag(&tagged));
-    let rating = mutate(&mut tag, writer)?;
+    let (rating, stale) = mutate(&mut tag, writer, &Tags::clean(&file))?;
     if tag.tag_type() == TagType::Id3v2
         && matches!(
             writer.file_type(),
@@ -576,7 +625,7 @@ fn edit_tag(
             .remove_from(&mut file, WriteOptions::new())
             .map_err(write_error)?;
     }
-    save_tag(tag, path, rating, replaces_lyrics, &file)
+    save_tag(tag, path, rating, replaces_lyrics, &file, &stale)
 }
 
 fn writable_tag(tagged: &::lofty::file::TaggedFile) -> Tag {
@@ -606,12 +655,14 @@ fn named_rating(value: &str) -> bool {
 /// Saves the tag as its format's own, which keeps the items of the file that Lofty's shared
 /// tag has no key for and holds every value of an item together. The shared tag's writer
 /// drops the former from Vorbis comments and APE tags, and keeps one value of an APE item.
+/// The items a scan names by a `stale` key are left out.
 fn save_tag(
     mut tag: Tag,
     path: &Path,
     rating: Option<Option<u8>>,
     replaces_lyrics: bool,
-    file: &super::tags::RawTags,
+    file: &RawTags,
+    stale: &[String],
 ) -> Result<(), SourceMetadataError> {
     let options = WriteOptions::new().remove_others(false);
     match tag.tag_type() {
@@ -637,6 +688,13 @@ fn save_tag(
             if replaces_lyrics {
                 // A timed SYLT frame would be read before edited plain lyrics.
                 id3.retain(|frame| frame.id_str() != "SYLT");
+            }
+            if !stale.is_empty() {
+                id3.retain(|frame| {
+                    let mut named = RawTags::new();
+                    super::lofty::id3v2_frame(frame, &mut named);
+                    !named.keys().any(|key| stale.contains(key))
+                });
             }
             if !work.is_empty() {
                 id3.insert_user_text("WORK".into(), work);
@@ -664,13 +722,14 @@ fn save_tag(
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
             let mut comments = ::lofty::ogg::tag::VorbisComments::from(tag);
-            if replaces_lyrics {
+            if replaces_lyrics || !stale.is_empty() {
                 let items = comments.take_items().collect::<Vec<_>>();
                 for (key, value) in items {
-                    if !UNMAPPED_LYRICS_KEYS
-                        .iter()
-                        .any(|lyrics| lyrics.eq_ignore_ascii_case(&key))
-                    {
+                    let lyrics = replaces_lyrics
+                        && UNMAPPED_LYRICS_KEYS
+                            .iter()
+                            .any(|lyrics| lyrics.eq_ignore_ascii_case(&key));
+                    if !lyrics && !stale.contains(&key.to_lowercase()) {
                         comments.push(key, value);
                     }
                 }
@@ -691,6 +750,9 @@ fn save_tag(
                     ape.remove(key);
                 }
             }
+            for key in stale {
+                ape.remove(key);
+            }
             if let Some(rating) = rating {
                 super::rating::write_ape(&mut ape, rating);
             }
@@ -700,7 +762,9 @@ fn save_tag(
             // Lofty's conversion writes an atom per value; other readers take the first atom.
             let mut ilst = ::lofty::mp4::Ilst::default();
             for atom in ::lofty::mp4::Ilst::from(tag) {
-                ilst.insert(atom);
+                if !stale.contains(&super::lofty::ilst_key(&atom).to_lowercase()) {
+                    ilst.insert(atom);
+                }
             }
             match rating {
                 Some(rating) => super::rating::write_ilst(&mut ilst, rating),
@@ -905,18 +969,6 @@ pub(crate) fn scope_values(
     values
 }
 
-fn set_artist_value(
-    tag: &mut Tag,
-    key: ItemKey,
-    names: &[String],
-    selected: &str,
-    value: Option<&str>,
-) {
-    let current = tag.get_strings(key).collect::<Vec<_>>().join("; ");
-    let next = artist_values(&current, names, selected, value);
-    set_text(tag, key, (!next.is_empty()).then_some(next.as_str()));
-}
-
 fn artist_values(current: &str, names: &[String], selected: &str, value: Option<&str>) -> String {
     if names.len() == 1 {
         return value.unwrap_or_default().to_string();
@@ -1068,6 +1120,33 @@ mod tests {
                 .collect(),
             artwork: None,
         }
+    }
+
+    #[test]
+    fn a_measured_tempo_fills_a_file_that_states_none() {
+        let directory = tempfile::tempdir().expect("metadata directory");
+        let path = directory.path().join("track.wav");
+        fs::write(&path, silent_wav()).expect("write WAV");
+        let measured = |bpm| TagUpdate::Measured {
+            track_lufs: None,
+            album_lufs: None,
+            bpm: Some(bpm),
+        };
+        let stated = || {
+            let fields = super::read_track_metadata(&path, Some("wav"))
+                .expect("read metadata")
+                .fields;
+            let field = fields.iter().find(|field| field.key == "bpm");
+            field.map(|field| field.value.clone()).unwrap_or_default()
+        };
+        edit_copy(&path, Some("wav"), &measured(127.6), &mut None).expect("write tags");
+        assert_eq!(stated(), "128");
+        // What the file states is its own: nothing is left to write.
+        assert_eq!(
+            edit_copy(&path, Some("wav"), &measured(90.0), &mut None),
+            Err(SourceMetadataError::Unavailable)
+        );
+        assert_eq!(stated(), "128");
     }
 
     #[test]
@@ -1335,7 +1414,7 @@ mod tests {
             "sidecars are searchable after scanning"
         );
         source
-            .write_lyrics(&catalog, uri.as_str(), "[00:02.000]Replacement", true)
+            .write_lyrics(&catalog, uri.as_str(), "[00:02.000]Replacement", true, None)
             .await
             .unwrap();
         assert_eq!(
@@ -1409,6 +1488,95 @@ mod tests {
             1
         );
         assert_eq!(fs::read(&path).unwrap(), audio);
+    }
+
+    #[tokio::test]
+    async fn a_measured_tempo_reaches_a_local_file_and_its_track() {
+        let directory = tempfile::tempdir().unwrap();
+        let music = directory.path().join("music");
+        fs::create_dir(&music).unwrap();
+        let music = music.canonicalize().unwrap();
+        let path = music.join("track.wav");
+        fs::write(&path, silent_wav()).unwrap();
+        let catalog = library::Catalog::open(directory.path().join("library.db"))
+            .await
+            .unwrap();
+        let connected = crate::Source::connect(
+            crate::SourceId::new("measured-tags"),
+            crate::SourceSetup::Local { roots: vec![music] },
+            "",
+        )
+        .await
+        .unwrap();
+        let (configuration, source, _) = connected.into_parts();
+        catalog
+            .reconcile_source(
+                &configuration.source_id,
+                &configuration.kind,
+                &configuration.name,
+            )
+            .await
+            .unwrap();
+        let source = std::sync::Arc::new(source);
+        source
+            .acquire_catalog(
+                &catalog,
+                &|_| {},
+                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                crate::Refresh::Changed,
+            )
+            .await
+            .unwrap();
+        let uri = url::Url::from_file_path(&path).unwrap();
+        let cancel = library::ReadCancellation::new();
+        let track = catalog.track(uri.as_str(), &cancel).await.unwrap().unwrap();
+        let playable = catalog.playable(track.track_key).await.unwrap().unwrap();
+        let hash = [7; 32];
+        catalog
+            .put_audio_hash(track.track_key, playable.audio_revision.unwrap(), hash)
+            .await
+            .unwrap();
+        catalog
+            .put_analysis_copies(&[library::AnalysisCopy {
+                hash,
+                decoded: Some(library::Decoded {
+                    pass: 1,
+                    outcome: library::DecodeOutcome::Complete,
+                    length_micros: Some(1_000_000),
+                    audible_micros: None,
+                    bpm: Some(127.6),
+                    cues: None,
+                }),
+                ..Default::default()
+            }])
+            .await
+            .unwrap();
+        let measured = catalog.measured_tags(&[track.track_key]).await.unwrap();
+        assert_eq!(
+            measured.iter().map(|row| row.bpm).collect::<Vec<_>>(),
+            [Some(127.6)]
+        );
+        let source_key = catalog.source_key(&configuration.source_id).unwrap();
+        source
+            .write_measured_tags(&catalog, source_key, &measured)
+            .await
+            .unwrap();
+
+        let fields = super::read_track_metadata(&path, Some("wav"))
+            .expect("read metadata")
+            .fields;
+        let stated = fields.iter().find(|field| field.key == "bpm");
+        assert_eq!(stated.map(|field| field.value.as_str()), Some("128"));
+        // The track now has the tempo as its file's, and nothing is left to write.
+        let track = catalog.track(uri.as_str(), &cancel).await.unwrap().unwrap();
+        assert_eq!(track.metadata.bpm, Some(128));
+        assert!(
+            catalog
+                .measured_tags(&[track.track_key])
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -2512,18 +2680,26 @@ pub(crate) fn read_metadata_input(
     input: impl std::io::Read + std::io::Seek,
     path: &Path,
 ) -> Result<MetadataDraft, SourceMetadataError> {
-    let tagged = super::lofty::read_lofty_file(
+    // The values are the scan's, read from the keys it reads them from.
+    let (tagged, raw) = super::lofty::read_lofty_scan(
         input,
         ::lofty::config::ParseOptions::new().read_cover_art(false),
     )
-    .map_err(write_error)?;
+    .map_err(write_error)?
+    .unzip();
     let writer = tagged
         .as_ref()
         .and_then(|file| MetadataWriter::for_file_type(file.file_type()));
-    let tag = tagged
-        .as_ref()
-        .and_then(|file| file.primary_tag().or_else(|| file.first_tag()));
-    let mut values = fields::read(tag, writer, 1);
+    // A field shows the tag a save would write it to: the format's own, else the file's.
+    let tag_type = writer
+        .map(|writer| writer.file_type().primary_tag_type())
+        .or_else(|| {
+            tagged
+                .as_ref()
+                .and_then(|file| file.primary_tag().or_else(|| file.first_tag()))
+                .map(Tag::tag_type)
+        });
+    let mut values = fields::read(&Tags::clean(&raw.unwrap_or_default()), tag_type, writer, 1);
     if writer.is_none() {
         if let Some(title) = values
             .iter_mut()

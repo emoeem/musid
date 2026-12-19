@@ -49,9 +49,15 @@ impl PlayerUi {
                     KEY,
                     Notice::message(localization::tr("Couldn’t download Japanese dictionary"))
                         .action(localization::tr("Retry"), move || {
-                            lyrics.japanese_dictionary(true);
+                            lyrics.japanese_dictionary();
                         }),
                 );
+            }
+            JapaneseDictionaryStatus::Private => {
+                shell.control_feedback.clear_sticky(KEY);
+                shell.control_feedback.show_feedback_toast(localization::tr(
+                    "Private mode is on, so Rufin does not download the Japanese dictionary",
+                ));
             }
             JapaneseDictionaryStatus::Ready(_) => {
                 shell.control_feedback.clear_sticky(KEY);

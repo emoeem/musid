@@ -151,6 +151,9 @@ pub enum EqEdit {
     AutomaticPreamp {
         value: bool,
     },
+    /// A manual preamp low enough that what went over full scale since the equalizer last
+    /// changed stays under it.
+    LowerPreamp,
     Bass {
         value: f64,
     },
@@ -242,12 +245,16 @@ pub struct EqView {
     pub balance: f64,
     pub mono: bool,
     pub cast: bool,
-    pub available: bool,
+    /// Why the equalizer and effects can't change the output's sound; None while they can.
+    pub unavailable: Option<String>,
     pub pending: bool,
     pub cast_format: EqCastFormat,
     pub sample_rate: Option<u32>,
     pub preamp_db: f64,
     pub peak_db: Vec<f64>,
+    /// How far the processed audio went over full scale since the equalizer last changed,
+    /// while the equalizer plays and a lower preamp can take that back.
+    pub clipped_db: Option<f64>,
     pub spectrum_db: Vec<f64>,
     pub error: Option<String>,
     /// The output device's name, while AutoEQ has headphones named like it and the output
@@ -260,6 +267,8 @@ struct ExecutionFacts {
     sample_rate: Option<u32>,
     preamp_db: f64,
     peak_db: Vec<f64>,
+    /// The highest peak over 0 dBFS since the applied processing last changed.
+    clipped_db: f64,
     spectrum_db: Vec<f64>,
     error: Option<String>,
 }
@@ -432,7 +441,13 @@ impl EqualizerState {
             balance: entry.balance,
             mono: entry.mono,
             cast,
-            available: output_available(&output),
+            unavailable: if !output_available(&output) {
+                Some(localization::tr("Equalizer is controlled by the receiver"))
+            } else {
+                let playback = &settings.load().ui.playback;
+                (playback.bit_perfect() && output == local_id(playback.audio_output.as_deref()))
+                    .then(|| localization::tr(crate::settings::BIT_PERFECT_PROCESSING_OFF))
+            },
             pending,
             cast_format: entry.cast_format,
             sample_rate: facts.and_then(|f| f.sample_rate),
@@ -442,6 +457,9 @@ impl EqualizerState {
                 profile.manual_preamp_db
             },
             peak_db: facts.map(|f| f.peak_db.clone()).unwrap_or_default(),
+            clipped_db: facts
+                .map(|f| f.clipped_db)
+                .filter(|clipped| *clipped > 0. && entry.enabled && output_available(&output)),
             spectrum_db: facts.map(|f| f.spectrum_db.clone()).unwrap_or_default(),
             error: self
                 .write_error
@@ -498,6 +516,8 @@ fn local_id(device: Option<&str>) -> String {
 fn output_id(output: &PlaybackOutput, device: Option<&str>) -> String {
     match output {
         PlaybackOutput::Local => local_id(device),
+        // Each stream keeps its own equalizer, as a device of this host does.
+        PlaybackOutput::Stream(stream) => local_id(Some(&stream.id)),
         PlaybackOutput::Remote(remote) => format!("remote:{:?}:{}", remote.protocol, remote.id),
     }
 }
@@ -573,7 +593,6 @@ pub fn template(layout: BandLayout) -> EqProfile {
 fn builtin(id: &str) -> Option<SavedPreset> {
     let (id, name, gains) = BUILTINS.iter().find(|(key, _, _)| *key == id)?;
     let mut profile = template(BandLayout::Classic10);
-    profile.automatic_preamp = false;
     for (filter, gain) in profile.bands.iter_mut().zip(gains) {
         filter.gain_db = *gain;
     }
@@ -722,7 +741,7 @@ impl EqSubscription {
     }
     pub fn set_measurement(&self, meter: bool, spectrum: bool) {
         if let Some(owner) = self.owner.upgrade() {
-            let mut state = owner.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = owner.equalizer.lock();
             if let Some(o) = state.observers.iter_mut().find(|o| o.id == self.id) {
                 o.meter = meter;
                 o.spectrum = spectrum;
@@ -734,7 +753,7 @@ impl EqSubscription {
 impl Drop for EqSubscription {
     fn drop(&mut self) {
         if let Some(owner) = self.owner.upgrade() {
-            let mut state = owner.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = owner.equalizer.lock();
             state.observers.retain(|o| o.id != self.id);
             state.refresh_measurement();
         }
@@ -745,8 +764,8 @@ impl Drop for EqSubscription {
 impl PlaybackOwner {
     /// `name` is the route's device name, which AutoEQ offers are matched on.
     pub fn observe_local_output(&self, route: Option<String>, name: Option<String>) {
-        let selection = self.output.lock().unwrap_or_else(|e| e.into_inner());
-        let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+        let selection = self.output.lock();
+        let mut state = self.equalizer.lock();
         state.observed_name = name;
         if state.observed_route == route {
             return;
@@ -764,13 +783,10 @@ impl PlaybackOwner {
         self.look_up_autoeq_offer();
     }
     pub fn equalizer_view(&self, output: String) -> EqView {
-        self.equalizer
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .view(&output, &self.settings)
+        self.equalizer.lock().view(&output, &self.settings)
     }
     pub fn subscribe_equalizer(self: Arc<Self>, output: String) -> Arc<EqSubscription> {
-        let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.equalizer.lock();
         let view = state.view(&output, &self.settings);
         let (sender, receiver) = watch::channel(view);
         let id = state.next_observer;
@@ -803,7 +819,7 @@ impl PlaybackOwner {
         )
     }
     pub fn equalizer_presets(&self) -> Vec<EqPresetSummary> {
-        let state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.equalizer.lock();
         BUILTINS
             .iter()
             .map(|(id, name, _)| EqPresetSummary {
@@ -819,7 +835,7 @@ impl PlaybackOwner {
             .collect()
     }
     pub fn preview_equalizer(&self, output: String, edit: EqEdit) -> Result<(), PlaybackError> {
-        let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.equalizer.lock();
         let output = state.resolve(&output);
         if !output_available(&output) {
             return Err(error("Equalizer is controlled by the receiver"));
@@ -846,11 +862,13 @@ impl PlaybackOwner {
             };
             entry.selection = None;
         }
-        let rate = state
-            .facts
-            .get(&output)
-            .and_then(|facts| facts.sample_rate)
-            .unwrap_or(48_000);
+        let facts = state.facts.get(&output);
+        let rate = facts.and_then(|facts| facts.sample_rate).unwrap_or(48_000);
+        let (applied_preamp_db, clipped_db) =
+            facts.map_or((0., 0.), |facts| (facts.preamp_db, facts.clipped_db));
+        if matches!(edit, EqEdit::LowerPreamp) && clipped_db <= 0. {
+            return Ok(());
+        }
         let profile = &mut entry.draft.profile;
         if matches!(
             edit,
@@ -938,6 +956,17 @@ impl PlaybackOwner {
                 profile.automatic_preamp = false;
             }
             EqEdit::AutomaticPreamp { value } => profile.automatic_preamp = value,
+            EqEdit::LowerPreamp => {
+                let preamp = if profile.automatic_preamp {
+                    applied_preamp_db
+                } else {
+                    profile.manual_preamp_db
+                };
+                // Half a decibel under, on the preamp's 0.1 dB steps.
+                profile.manual_preamp_db =
+                    ((preamp - clipped_db - 0.5) * 10.).floor().max(-360.) / 10.;
+                profile.automatic_preamp = false;
+            }
             EqEdit::Bass { value } => profile.bass_db = value,
             EqEdit::Treble { value } => profile.treble_db = value,
         }
@@ -959,7 +988,7 @@ impl PlaybackOwner {
     }
     pub async fn commit_equalizer(&self, output: String) -> Result<(), PlaybackError> {
         let receiver = {
-            let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.equalizer.lock();
             let _ = state.resolve(&output);
             self.queue_equalizer_write(&mut state)?
         };
@@ -974,7 +1003,7 @@ impl PlaybackOwner {
         preset: Option<String>,
     ) -> Result<(), PlaybackError> {
         let done = {
-            let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.equalizer.lock();
             let output = state.resolve(&output);
             if let Some(id) = &preset
                 && state.preferences.preset(id).is_none()
@@ -995,7 +1024,7 @@ impl PlaybackOwner {
     ) -> Result<String, PlaybackError> {
         let name = name.map(|name| checked_name(&name)).transpose()?;
         let (id, done) = {
-            let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.equalizer.lock();
             let output = state.resolve(&output);
             let active = state.current_output.clone();
             let previous_processing = state.preferences.config(&active);
@@ -1048,7 +1077,7 @@ impl PlaybackOwner {
     ) -> Result<String, PlaybackError> {
         let name = checked_name(&name)?;
         let (id, done) = {
-            let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.equalizer.lock();
             let output = state.resolve(&output);
             let (_, profile) = state
                 .preset_profile(&output, &id)
@@ -1074,7 +1103,7 @@ impl PlaybackOwner {
     ) -> Result<(), PlaybackError> {
         let name = checked_name(&name)?;
         let done = {
-            let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.equalizer.lock();
             state
                 .preferences
                 .presets
@@ -1089,7 +1118,7 @@ impl PlaybackOwner {
     }
     pub async fn delete_equalizer_preset(&self, id: String) -> Result<(), PlaybackError> {
         let done = {
-            let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.equalizer.lock();
             let preset = state
                 .preferences
                 .presets
@@ -1122,7 +1151,7 @@ impl PlaybackOwner {
         assigned: bool,
     ) -> Result<(), PlaybackError> {
         let done = {
-            let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.equalizer.lock();
             let output = state.resolve(&output);
             if assigned {
                 let entry = state.preferences.default_output.clone();
@@ -1141,7 +1170,7 @@ impl PlaybackOwner {
         await_write(done).await
     }
     pub fn apply_equalizer(&self, output: String) -> Result<(), PlaybackError> {
-        let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.equalizer.lock();
         let output = state.resolve(&output);
         if let Some(f) = state.facts.get_mut(&output) {
             f.error = None;
@@ -1163,7 +1192,9 @@ impl PlaybackOwner {
         &self,
         query: String,
     ) -> Result<Vec<AutoEqHeadphone>, PlaybackError> {
-        autoeq::search(&query).await.map_err(error)
+        autoeq::search(&query, self.settings.load().ui.private())
+            .await
+            .map_err(error)
     }
     /// Saves the headphone's AutoEQ profile as a preset and turns it on for `output`, which
     /// keeps it from then on.
@@ -1172,14 +1203,16 @@ impl PlaybackOwner {
         output: String,
         headphone: AutoEqHeadphone,
     ) -> Result<String, PlaybackError> {
-        let text = autoeq::profile(&headphone).await.map_err(error)?;
+        let text = autoeq::profile(&headphone, self.settings.load().ui.private())
+            .await
+            .map_err(error)?;
         let (_, profile) = parse_preset(&text, EqPresetFormat::Apo).map_err(error)?;
         self.add_imported(output, headphone.name, profile, true)
             .await
     }
     pub async fn dismiss_autoeq(&self, output: String) -> Result<(), PlaybackError> {
         let done = {
-            let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.equalizer.lock();
             let output = state.resolve(&output);
             state.preferences.autoeq_dismissed.insert(output);
             state.publish(&self.settings);
@@ -1196,7 +1229,7 @@ impl PlaybackOwner {
     ) -> Result<String, PlaybackError> {
         let view = self.equalizer_view(output);
         let (name, profile) = {
-            let state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+            let state = self.equalizer.lock();
             state
                 .preset_profile(&view.output, &id)
                 .ok_or_else(|| error("Choose a preset"))?
@@ -1225,7 +1258,7 @@ impl PlaybackOwner {
     ) -> Result<String, PlaybackError> {
         profile.validate().map_err(error)?;
         let (id, done) = {
-            let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.equalizer.lock();
             let output = state.resolve(&output);
             let id = identity();
             state.preferences.presets.push(SavedPreset {
@@ -1267,7 +1300,7 @@ impl PlaybackOwner {
     ) -> Result<(), PlaybackError> {
         preferences.validate().map_err(error)?;
         let done = {
-            let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.equalizer.lock();
             state.preferences = preferences;
             let output = state.current_output.clone();
             state.submit(&output, false);
@@ -1281,7 +1314,7 @@ impl PlaybackOwner {
         output: &PlaybackOutput,
     ) -> watch::Receiver<ProcessingRequest> {
         let device = self.settings.load().ui.playback.audio_output.clone();
-        let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.equalizer.lock();
         state.local_device = device;
         let id = output_id(output, state.device());
         let (tx, rx) = watch::channel(state.request(&id));
@@ -1290,8 +1323,8 @@ impl PlaybackOwner {
         rx
     }
     pub(super) fn equalizer_output_changed(&self, local: Option<&str>) {
-        let selection = self.output.lock().unwrap_or_else(|e| e.into_inner());
-        let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+        let selection = self.output.lock();
+        let mut state = self.equalizer.lock();
         let changed_device = state.local_device.as_deref() != local;
         state.local_device = local.map(str::to_string);
         let id = output_id(&selection, state.device());
@@ -1307,7 +1340,7 @@ impl PlaybackOwner {
     }
     pub(super) fn default_output_changed(&self, device: Option<String>) {
         {
-            let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.equalizer.lock();
             state.default_device = device.clone();
             // The equalizer the default output had before it followed its device goes to the
             // device it plays to now.
@@ -1325,7 +1358,7 @@ impl PlaybackOwner {
     /// output names a device.
     fn look_up_autoeq_offer(&self) {
         let (output, device) = {
-            let state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+            let state = self.equalizer.lock();
             let output = state.current_output.clone();
             if state.observers.is_empty()
                 || !state.offers_autoeq(&output)
@@ -1354,9 +1387,10 @@ impl PlaybackOwner {
                 .map(|o| o.name),
         };
         let Some(name) = name else { return };
+        let private = self.settings.load().ui.private();
         let owner = self.this.clone();
         self.runtime.spawn(async move {
-            let known = match autoeq::knows(&name).await {
+            let known = match autoeq::knows(&name, private).await {
                 Ok(known) => known,
                 Err(error) => {
                     tracing::debug!(%error, "AutoEQ list unavailable");
@@ -1364,7 +1398,7 @@ impl PlaybackOwner {
                 }
             };
             let Some(owner) = owner.upgrade() else { return };
-            let mut state = owner.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = owner.equalizer.lock();
             if state.current_output == output {
                 state.autoeq_offer = Some((output, known.then_some(name)));
                 state.publish(&owner.settings);
@@ -1378,12 +1412,15 @@ impl PlaybackOwner {
         sample_rate: Option<u32>,
         preamp_db: f64,
     ) {
-        let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.equalizer.lock();
         let matches_request = state
             .processing
             .get(&backend_key(&output))
             .is_some_and(|sender| sender.borrow().config == config);
         let facts = state.facts.entry(output).or_default();
+        if facts.config.as_ref() != Some(&config) || facts.preamp_db != preamp_db {
+            facts.clipped_db = 0.;
+        }
         facts.config = Some(config);
         facts.sample_rate = sample_rate;
         facts.preamp_db = preamp_db;
@@ -1393,14 +1430,15 @@ impl PlaybackOwner {
         state.publish(&self.settings);
     }
     pub(super) fn equalizer_failed(&self, output: String, message: String) {
-        let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.equalizer.lock();
         state.facts.entry(output).or_default().error = Some(message);
         state.publish(&self.settings);
     }
     pub(super) fn equalizer_meter(&self, output: String, peak_db: Vec<f64>, spectrum_db: Vec<f64>) {
-        let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.equalizer.lock();
         let facts = state.facts.entry(output).or_default();
         if !peak_db.is_empty() {
+            facts.clipped_db = peak_db.iter().copied().fold(facts.clipped_db, f64::max);
             facts.peak_db = peak_db;
         }
         if !spectrum_db.is_empty() {
@@ -1409,7 +1447,7 @@ impl PlaybackOwner {
         state.publish(&self.settings);
     }
     pub(super) fn equalizer_write_finished(&self, result: &Result<(), String>) {
-        let mut state = self.equalizer.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.equalizer.lock();
         state.write_error = result.as_ref().err().cloned();
         state.publish(&self.settings);
     }
@@ -1432,7 +1470,14 @@ struct PresetDocument {
     name: String,
     profile: EqProfile,
 }
+/// A preset file's text: UTF-8, or Latin-1 when its bytes are not UTF-8.
+#[cfg_attr(feature = "bindings", uniffi::export)]
+pub fn preset_file_text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .unwrap_or_else(|error| error.as_bytes().iter().copied().map(char::from).collect())
+}
 fn parse_preset(text: &str, format: EqPresetFormat) -> Result<(String, EqProfile), String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     match format {
         EqPresetFormat::Json => {
             let doc: PresetDocument = serde_json::from_str(text).map_err(|e| e.to_string())?;
@@ -1469,7 +1514,8 @@ fn parse_preset(text: &str, format: EqPresetFormat) -> Result<(String, EqProfile
                             .strip_suffix("dB")
                             .or_else(|| value.strip_suffix("db"))
                             .ok_or_else(fail)?;
-                        let value: f64 = value.trim().parse().map_err(|_| fail())?;
+                        let value: f64 =
+                            value.trim().replace(',', ".").parse().map_err(|_| fail())?;
                         // Several preamps add up.
                         profile.manual_preamp_db += value;
                         preamp = true;
@@ -1477,6 +1523,12 @@ fn parse_preset(text: &str, format: EqPresetFormat) -> Result<(String, EqProfile
                     "graphiceq" => {
                         if !curve.is_empty() || !profile.bands.is_empty() {
                             return Err(fail());
+                        }
+                        // Equalizer APO takes a curve's commas for decimal marks when it
+                        // has no point.
+                        let mut parameters = parameters.to_string();
+                        if !parameters.contains('.') {
+                            parameters = parameters.replace(',', ".");
                         }
                         for point in parameters.split(';') {
                             let values: Vec<_> = point.split_whitespace().collect();
@@ -1559,9 +1611,15 @@ fn parse_preset(text: &str, format: EqPresetFormat) -> Result<(String, EqProfile
         }
     }
 }
-/// One Equalizer APO `Filter:` line after its colon. A width left out is Q 0.7071; shelf
-/// slopes in dB per octave become the cookbook's shelf slope (12 dB is 1).
+/// One Equalizer APO `Filter:` line after its colon, with the meanings Equalizer APO gives
+/// it. A comma is a decimal mark. A width left out is Q 0.7071, Q 30 for a notch and, for a
+/// shelf, the cookbook's shelf slope 0.9; a slope in dB per octave is 12 times the shelf slope.
+///
+/// This equalizer's shelves take their centre, where the shelf has half its gain, and so do
+/// `LSC`, `HSC` and an `LS` or `HS` without a width. An `LS` or `HS` with a slope or a Q
+/// takes its corner, where a line through the centre at that slope reaches the full gain.
 fn apo_filter(parameters: &str) -> Option<Filter> {
+    let parameters = parameters.replace(',', ".");
     let words: Vec<_> = parameters.split_whitespace().collect();
     let enabled = match words.first()?.to_ascii_uppercase().as_str() {
         "ON" => true,
@@ -1580,8 +1638,9 @@ fn apo_filter(parameters: &str) -> Option<Filter> {
         "HS" | "HSC" => (FilterKind::HighShelf, &words[2..]),
         _ => return None,
     };
+    let shelf = matches!(kind, FilterKind::LowShelf | FilterKind::HighShelf);
     let mut slope = None;
-    if matches!(kind, FilterKind::LowShelf | FilterKind::HighShelf) {
+    if shelf {
         let first = rest.first()?.to_ascii_lowercase();
         if let Some(value) = first.strip_suffix("db").filter(|v| !v.is_empty()) {
             slope = Some(value.parse::<f64>().ok()?);
@@ -1598,10 +1657,14 @@ fn apo_filter(parameters: &str) -> Option<Filter> {
         let value = |at: usize| rest.get(at)?.parse::<f64>().ok().filter(|v| v.is_finite());
         match rest[i].to_ascii_lowercase().as_str() {
             "fc" => {
-                frequency = Some(value(i + 1)?);
-                rest.get(i + 2)
-                    .filter(|unit| unit.eq_ignore_ascii_case("Hz"))?;
-                i += 3;
+                // The words up to `Hz` are one number: Room EQ Wizard groups thousands, in
+                // some locales with a no-break space.
+                let unit = rest[i..]
+                    .iter()
+                    .position(|word| word.eq_ignore_ascii_case("Hz"))?
+                    + i;
+                frequency = Some(apo_frequency(&rest[i + 1..unit].concat())?);
+                i = unit + 1;
             }
             "gain" => {
                 gain = Some(value(i + 1)?);
@@ -1617,7 +1680,10 @@ fn apo_filter(parameters: &str) -> Option<Filter> {
                 rest.get(i + 1)
                     .filter(|unit| unit.eq_ignore_ascii_case("Oct"))?;
                 let octaves = 2_f64.powf(value(i + 2)?);
-                q = Some(octaves.sqrt() / (octaves - 1.0));
+                // Equalizer APO ignores a shelf's bandwidth.
+                if !shelf {
+                    q = Some(octaves.sqrt() / (octaves - 1.0));
+                }
                 i += 3;
             }
             // A modal filter's decay target does not change its response.
@@ -1629,23 +1695,55 @@ fn apo_filter(parameters: &str) -> Option<Filter> {
         return None;
     }
     let gain_db = gain.unwrap_or(0.);
-    if let Some(slope) = slope {
-        if q.is_some() {
-            return None;
-        }
+    let mut frequency_hz = frequency?;
+    if shelf {
         let a = 10_f64.powf(gain_db / 40.);
-        let inverse = ((a + 1. / a) * (12. / slope - 1.) + 2.).sqrt();
-        q = Some(1. / inverse).filter(|q| q.is_finite() && *q > 0.);
-        q?;
+        let corner = !kind_word.ends_with('C') && (slope.is_some() || q.is_some());
+        let shelf_slope = match (slope, q) {
+            (Some(_), Some(_)) => return None,
+            (Some(db_per_octave), None) => db_per_octave / 12.,
+            (None, Some(q)) => 1. / ((1. / (q * q) - 2.) / (a + 1. / a) + 1.),
+            (None, None) => 0.9,
+        };
+        if q.is_none() {
+            let inverse = ((a + 1. / a) * (1. / shelf_slope - 1.) + 2.).sqrt();
+            q = Some(1. / inverse).filter(|q| q.is_finite() && *q > 0.);
+            q?;
+        }
+        if corner {
+            // The line climbs 40 dB per decade at shelf slope 1 and covers half the gain
+            // between the centre and the corner, which lies on the side of the full gain.
+            let to_centre = 10_f64.powf(gain_db.abs() / 2. / (40. * shelf_slope));
+            frequency_hz = match kind {
+                FilterKind::LowShelf => frequency_hz * to_centre,
+                _ => frequency_hz / to_centre,
+            };
+        }
     }
+    let default_q = match kind {
+        FilterKind::Notch => 30.,
+        _ => std::f64::consts::FRAC_1_SQRT_2,
+    };
     Some(Filter {
         kind,
-        frequency_hz: frequency?,
+        frequency_hz,
         gain_db,
         width: FilterWidth::Q {
-            value: q.unwrap_or(std::f64::consts::FRAC_1_SQRT_2),
+            value: q.unwrap_or(default_q),
         },
         enabled,
+    })
+}
+/// A frequency as Equalizer APO reads one: a mark before exactly three last digits groups
+/// thousands, as Room EQ Wizard writes them.
+fn apo_frequency(word: &str) -> Option<f64> {
+    let value = word.parse::<f64>().ok().filter(|v| v.is_finite())?;
+    let grouped =
+        word.len() >= 5 && !word.contains(['e', 'E']) && word.as_bytes()[word.len() - 4] == b'.';
+    Some(if grouped {
+        (value * 1000.).round()
+    } else {
+        value
     })
 }
 fn export_apo(profile: &EqProfile, rate: u32) -> Result<String, String> {
@@ -1741,8 +1839,127 @@ mod tests {
         assert!((q(1) - std::f64::consts::SQRT_2).abs() < 1e-12);
         assert!(!profile.bands[2].enabled);
         assert!((q(3) - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
+        assert_eq!(q(4), 30.0);
         assert!((q(6) - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
         assert!(q(7) < q(6));
+    }
+
+    /// Equalizer APO's shelf in dB at `hz` and 48 kHz: the biquad of its `BiQuad.cpp` at shelf
+    /// slope `s`, around the centre its `BiQuadFilter.cpp` moves a corner to.
+    fn apo_shelf_db(low: bool, corner: bool, fc: f64, gain_db: f64, s: f64, hz: f64) -> f64 {
+        use std::f64::consts::PI;
+        let a = 10_f64.powf(gain_db / 40.);
+        let to_centre = if corner {
+            10_f64.powf(gain_db.abs() / 80. / s)
+        } else {
+            1.
+        };
+        let centre = if low { fc * to_centre } else { fc / to_centre };
+        // A high shelf is the low shelf mirrored about a quarter of the sample rate.
+        let mirror = |w: f64| if low { w } else { PI - w };
+        let w0 = mirror(2. * PI * centre / 48_000.);
+        let w = mirror(2. * PI * hz / 48_000.);
+        let beta = a.sqrt() * w0.sin() * ((a + 1. / a) * (1. / s - 1.) + 2.).sqrt();
+        let (p, m, c) = (a + 1., a - 1., w0.cos());
+        let power = |v: [f64; 3]| {
+            let re = v[0] + v[1] * w.cos() + v[2] * (2. * w).cos();
+            let im = v[1] * w.sin() + v[2] * (2. * w).sin();
+            re * re + im * im
+        };
+        let num = [
+            a * (p - m * c + beta),
+            2. * a * (m - p * c),
+            a * (p - m * c - beta),
+        ];
+        let den = [p + m * c + beta, -2. * (m + p * c), p + m * c - beta];
+        10. * (power(num) / power(den)).log10()
+    }
+
+    /// A slope or a Q makes `LS` and `HS` take a corner; without a width every shelf is shelf
+    /// slope 0.9 around its centre.
+    #[test]
+    fn shelves_sound_as_equalizer_apo_plays_them() {
+        for (line, corner, fc, gain, s) in [
+            ("LS 12dB Fc 2000 Hz Gain -5.0 dB", true, 2000., -5., 1.),
+            ("LS 6dB Fc 50.0 Hz Gain 7.2 dB", true, 50., 7.2, 0.5),
+            ("HS 6dB Fc 12000 Hz Gain 10 dB", true, 12000., 10., 0.5),
+            ("HS 12dB Fc 500 Hz Gain 5.0 dB", true, 500., 5., 1.),
+            ("HS Fc 500 Hz Gain 5 dB Q 0.7071068", true, 500., 5., 1.),
+            ("LS Fc 300 Hz Gain 5.0 dB", false, 300., 5., 0.9),
+            ("HS Fc 1000 Hz Gain -3.0 dB", false, 1000., -3., 0.9),
+            ("LSC Fc 300 Hz Gain 5.0 dB", false, 300., 5., 0.9),
+            ("LSC 6 dB Fc 300 Hz Gain 5.0 dB", false, 300., 5., 0.5),
+            ("HSC 12 dB Fc 100 Hz Gain -6.0 dB", false, 100., -6., 1.),
+        ] {
+            let profile = import(&format!("Filter 1: ON {line}\n")).unwrap();
+            let points = [30., 200., 1000., 2500., 9000., 18000.];
+            let ours = audio_processing::effects::response_curve_db(&profile, 48_000, &points);
+            for (hz, ours) in points.into_iter().zip(ours) {
+                let theirs = apo_shelf_db(line.starts_with('L'), corner, fc, gain, s, hz);
+                assert!(
+                    (ours - theirs).abs() < 1e-6,
+                    "{line} at {hz} Hz: {ours} dB, Equalizer APO {theirs} dB"
+                );
+            }
+        }
+    }
+
+    /// Room EQ Wizard writes numbers in its locale: decimal commas and grouped thousands.
+    #[test]
+    fn reads_decimal_commas_and_grouped_thousands() {
+        let profile = import(
+            "Preamp: -6,5 dB\n\
+             Filter  1: ON  PK       Fc   42,20 Hz  Gain  -8,70 dB  Q  4,836\n\
+             Filter  2: ON  PK       Fc   1.246 Hz  Gain   -3,0 dB  Q  3,000\n\
+             Filter  3: ON  PK       Fc   2,516 Hz  Gain    1.5 dB  Q  1.000\n\
+             Filter  4: ON  PK       Fc   3\u{a0}150 Hz  Gain    1,5 dB  Q  2\n",
+        )
+        .unwrap();
+        assert_eq!(profile.manual_preamp_db, -6.5);
+        let bands: Vec<_> = profile
+            .bands
+            .iter()
+            .map(|band| (band.frequency_hz, band.gain_db, band.width))
+            .collect();
+        let q = |value| FilterWidth::Q { value };
+        assert_eq!(
+            bands,
+            [
+                (42.2, -8.7, q(4.836)),
+                (1246., -3., q(3.)),
+                (2516., 1.5, q(1.)),
+                (3150., 1.5, q(2.)),
+            ]
+        );
+        let curve = import("GraphicEQ: 25 6,5; 40 4,5; 16000 -3,5\n").unwrap();
+        assert_eq!(
+            (curve.bands[1].frequency_hz, curve.bands[1].gain_db),
+            (25., 6.5)
+        );
+    }
+
+    /// A file opens with or without a byte order mark, and as Latin-1 when it is not UTF-8.
+    #[test]
+    fn reads_files_as_other_tools_save_them() {
+        let file = |bytes: &[u8]| import(&preset_file_text(bytes.to_vec())).unwrap();
+        let marked = file(b"\xEF\xBB\xBFPreamp: -3 dB\nFilter 1: ON PK Fc 100 Hz Gain 3 dB Q 1\n");
+        assert_eq!((marked.manual_preamp_db, marked.bands.len()), (-3., 1));
+        let json = serde_json::to_string(&PresetDocument {
+            version: 1,
+            name: "Mine".into(),
+            profile: marked,
+        })
+        .unwrap();
+        let (name, _) = parse_preset(&format!("\u{feff}{json}"), EqPresetFormat::Json).unwrap();
+        assert_eq!(name, "Mine");
+
+        assert_eq!(preset_file_text(b"# Kopfh\xF6rer".to_vec()), "# Kopfhörer");
+        let latin = file(
+            b"# Kopfh\xF6rer\nPreamp: -6,5 dB\n\
+              Filter 1: ON PK Fc 1\xA0246 Hz Gain -8,70 dB Q 4,836\n",
+        );
+        assert_eq!(latin.manual_preamp_db, -6.5);
+        assert_eq!(latin.bands[0].frequency_hz, 1246.);
     }
 
     #[test]

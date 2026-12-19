@@ -135,7 +135,8 @@ pub enum BottomPlayerActions {
 pub struct PlayerControls {
     pub root: AllocationOwner,
     pub width: Cell<i32>,
-    bar: gtk::Box,
+    /// The bar's own controls, over the backdrop: what the fullscreen player's idle fade dims.
+    pub bar: gtk::Box,
     /// The fullscreen player's background behind the bar.
     pub backdrop: crate::player::fullscreen_background::FullscreenBackground,
     edge: gtk::Overlay,
@@ -143,10 +144,9 @@ pub struct PlayerControls {
     pub cover: ArtworkTile,
     pub title: gtk::Label,
     pub menu_button: gtk::Button,
-    /// Plays a paired track's video in its place, and shows or hides a video's picture.
-    pub video_button: gtk::ToggleButton,
     pub artist: gtk::Label,
     pub artist_links: RefCell<Option<DetailLinkBinding>>,
+    artist_fade: crate::widgets::edge_fade::TextFade,
     pub album: gtk::Label,
     pub album_links: RefCell<Option<DetailLinkBinding>>,
     album_fade: crate::widgets::edge_fade::TextFade,
@@ -159,7 +159,7 @@ pub struct PlayerControls {
     pub now_playing_wall: gtk::Box,
     /// What is playing: the cover and its text.
     now_playing: gtk::Box,
-    /// Holds the fullscreen player's view toggles, in the place of what is playing.
+    /// Holds the fullscreen player's Close and Lyrics, in the place of what is playing.
     view_seat: gtk::Box,
     pub left_slot: gtk::Overlay,
     pub right_slot: gtk::Overlay,
@@ -209,8 +209,8 @@ pub struct NowPlayingControls {
     pub cover: ArtworkTile,
     pub title: gtk::Label,
     pub menu_button: gtk::Button,
-    pub video_button: gtk::ToggleButton,
     pub artist: gtk::Label,
+    artist_fade: crate::widgets::edge_fade::TextFade,
     pub album: gtk::Label,
     album_fade: crate::widgets::edge_fade::TextFade,
     album_slide: gtk::ScrolledWindow,
@@ -263,7 +263,7 @@ pub struct PlayerActionControls {
 #[derive(Clone)]
 pub struct WaveformSeekBar {
     pub area: gtk::DrawingArea,
-    pub peaks: Rc<RefCell<Vec<(f64, f64)>>>,
+    pub peaks: Rc<RefCell<Vec<f64>>>,
     pub position: Rc<Cell<f64>>,
 }
 
@@ -332,8 +332,8 @@ impl WaveformSeekBar {
         &self.area
     }
 
-    pub fn set_peaks(&self, peaks: Option<&[(f64, f64)]>) {
-        let next = peaks.map(normalize_waveform_peaks).unwrap_or_default();
+    pub fn set_peaks(&self, peaks: Option<&[f64]>) {
+        let next = peaks.map(<[f64]>::to_vec).unwrap_or_default();
         *self.peaks.borrow_mut() = next;
         self.area.queue_draw();
     }
@@ -412,28 +412,12 @@ pub fn waveform_fraction_for_x(area: &gtk::DrawingArea, x: f64) -> f64 {
     }
 }
 
-pub fn normalize_waveform_peaks(peaks: &[(f64, f64)]) -> Vec<(f64, f64)> {
-    let max = peaks
-        .iter()
-        .flat_map(|(left, right)| [*left, *right])
-        .filter(|value| value.is_finite())
-        .fold(0.0_f64, f64::max);
-    if max <= f64::EPSILON {
-        return Vec::new();
-    }
-    peaks
-        .iter()
-        .filter(|(left, right)| left.is_finite() && right.is_finite())
-        .map(|(left, right)| ((left / max).clamp(0.0, 1.0), (right / max).clamp(0.0, 1.0)))
-        .collect()
-}
-
 pub fn draw_waveform_seekbar(
     area: &gtk::DrawingArea,
     context: &gtk::cairo::Context,
     width: i32,
     height: i32,
-    peaks: &[(f64, f64)],
+    peaks: &[f64],
     position: f64,
     hover_position: Option<f64>,
 ) {
@@ -454,25 +438,16 @@ pub fn draw_waveform_seekbar(
     let block = bar_width + gap;
     let bar_count = ((width + gap) / block).floor().max(1.0) as usize;
 
-    if peaks.is_empty() {
+    // Core says how tall each bar is; silence has none.
+    let bars = rufin_core::runtime::waveform_bars(peaks.to_vec(), bar_count as u32);
+    if bars.is_empty() {
         set_waveform_source(context, &color, 0.32);
         context.rectangle(0.0, center_y - 1.0, width, 2.0);
         let _ = context.fill();
         return;
     }
 
-    for index in 0..bar_count {
-        let start = index * peaks.len() / bar_count;
-        let end = ((index + 1) * peaks.len() / bar_count)
-            .max(start + 1)
-            .min(peaks.len());
-        let samples = &peaks[start..end];
-        let amplitude = samples
-            .iter()
-            .map(|(left, right)| (left + right) / 2.0)
-            .sum::<f64>()
-            / samples.len() as f64;
-        let amplitude = amplitude.powf(0.72);
+    for (index, amplitude) in bars.into_iter().enumerate() {
         let bar_height = (amplitude * height * 0.86).clamp(2.0, height);
         let x = index as f64 * block;
         let center_x = x + bar_width / 2.0;
@@ -517,7 +492,7 @@ pub fn set_waveform_source(context: &gtk::cairo::Context, color: &gtk::gdk::RGBA
     );
 }
 
-pub fn build_bottom_player() -> PlayerControls {
+pub fn build_bottom_player(visualizer: &crate::player::visualizer::Visualizer) -> PlayerControls {
     let resource = "player/bottom.ui";
     let builder = crate::ui_resource::builder(resource);
     crate::objects!(builder, resource, {
@@ -535,8 +510,8 @@ pub fn build_bottom_player() -> PlayerControls {
         cover,
         title,
         menu_button,
-        video_button,
         artist,
+        artist_fade,
         album,
         album_fade,
         album_slide,
@@ -614,6 +589,9 @@ pub fn build_bottom_player() -> PlayerControls {
     backdrop.set_visible(false);
     let layers = gtk::Overlay::new();
     layers.set_child(Some(&backdrop));
+    // The fullscreen player's visualizer, its part behind the bar's controls.
+    layers.add_overlay(visualizer);
+    layers.set_measure_overlay(visualizer, false);
     layers.add_overlay(&root);
     layers.set_measure_overlay(&root, true);
     edge.set_child(Some(&layers));
@@ -629,9 +607,9 @@ pub fn build_bottom_player() -> PlayerControls {
         cover,
         title,
         menu_button,
-        video_button,
         artist,
         artist_links: RefCell::new(None),
+        artist_fade,
         album,
         album_links: RefCell::new(None),
         album_fade,
@@ -693,11 +671,11 @@ pub fn build_now_playing_controls(builder: &gtk::Builder, resource: &str) -> Now
         title_row: gtk::Box,
         title_slide: gtk::ScrolledWindow, title_viewport: gtk::Viewport,
         artist_slide: gtk::ScrolledWindow, artist_viewport: gtk::Viewport,
+        artist_fade: crate::widgets::edge_fade::TextFade,
         album_slide: gtk::ScrolledWindow, album_viewport: gtk::Viewport,
         album_fade: crate::widgets::edge_fade::TextFade,
         title: gtk::Label,
         menu_button: gtk::Button,
-        video_button: gtk::ToggleButton,
         artist: gtk::Label,
         album: gtk::Label,
         live: gtk::Label,
@@ -707,6 +685,7 @@ pub fn build_now_playing_controls(builder: &gtk::Builder, resource: &str) -> Now
     now_playing.set_margin_start(BOTTOM_PLAYER_HORIZONTAL_PADDING);
 
     let cover = ArtworkTile::new(BOTTOM_PLAYER_COVER_SIZE);
+    cover.set_widest(rufin_core::settings::presentation::BAR_VIDEO_WIDEST);
     cover.widget().set_valign(gtk::Align::Center);
     cover.area.set_cursor_from_name(Some("pointer"));
     let cover_label = tr("Open fullscreen player");
@@ -717,15 +696,10 @@ pub fn build_now_playing_controls(builder: &gtk::Builder, resource: &str) -> Now
     now_playing.append(&cover.widget());
 
     bind_widget_accessible_label(&menu_button, "More actions");
-    for button in [
-        menu_button.upcast_ref::<gtk::Widget>(),
-        video_button.upcast_ref(),
-    ] {
-        button.set_size_request(
-            BOTTOM_PLAYER_TITLE_MENU_BUTTON_SIZE,
-            BOTTOM_PLAYER_TITLE_MENU_BUTTON_SIZE,
-        );
-    }
+    menu_button.set_size_request(
+        BOTTOM_PLAYER_TITLE_MENU_BUTTON_SIZE,
+        BOTTOM_PLAYER_TITLE_MENU_BUTTON_SIZE,
+    );
     title_row.set_height_request(BOTTOM_PLAYER_TITLE_ROW_HEIGHT);
     crate::widgets::text_slide::install(&title_slide, &title_viewport, &title);
     crate::widgets::text_slide::install(&artist_slide, &artist_viewport, &artist);
@@ -740,8 +714,8 @@ pub fn build_now_playing_controls(builder: &gtk::Builder, resource: &str) -> Now
         cover,
         title,
         menu_button,
-        video_button,
         artist,
+        artist_fade,
         album,
         album_fade,
         album_slide,
@@ -750,8 +724,8 @@ pub fn build_now_playing_controls(builder: &gtk::Builder, resource: &str) -> Now
     }
 }
 
-/// Takes a bar button out of the box or button row that holds it.
-fn remove_from_parent(widget: &impl IsA<gtk::Widget>) {
+/// Takes a widget out of the box or button row that holds it.
+pub(crate) fn remove_from_parent(widget: &impl IsA<gtk::Widget>) {
     let Some(parent) = widget.parent() else {
         return;
     };
@@ -1463,11 +1437,19 @@ impl crate::player::PlayerUi {
             set_volume_icon(&controls.volume_button_icon, volume_icon);
         }
         controls.volume.set_value(volume);
+        // A held output with no level of its own plays at its fixed level; mute still silences it.
+        let fixed_volume = current
+            .and_then(|current| current.stream.as_ref())
+            .is_some_and(|stream| stream.fixed_volume);
+        controls.volume.set_sensitive(!fixed_volume);
+        controls
+            .volume_slot
+            .set_tooltip_text(fixed_volume.then(|| tr("Fixed level")).as_deref());
         let output = player
             .map(|player| &player.controls.playback_output)
             .cloned()
             .unwrap_or_default();
-        set_output_icon_active(&controls.output_icon, !output.is_local());
+        set_output_icon_active(&controls.output_icon, output != PlaybackOutput::Local);
         controls
             .output_button
             .set_tooltip_text(Some(&playback_output_label(&output)));
@@ -1515,9 +1497,13 @@ impl crate::player::PlayerUi {
         controls
             .album_slide
             .set_propagate_natural_width(beside_station);
+        // A track on no album or by no one shows no line for them.
+        controls
+            .artist_fade
+            .set_visible(!controls.artist.text().is_empty());
         controls
             .album_fade
-            .set_visible(!beside_station || !controls.album.text().is_empty());
+            .set_visible(!controls.album.text().is_empty());
     }
 
     fn apply_bottom_now_playing(self: &Rc<Self>, presentation: &NowPlayingPresentation) {
@@ -1562,6 +1548,7 @@ impl crate::player::PlayerUi {
             .chrome
             .topbar
             .set_now_playing(&presentation.title, &presentation.artist);
+        self.show_bottom_player_live();
         self.sync_bottom_player_rating();
         self.refresh_current_controls();
     }
@@ -1641,7 +1628,7 @@ fn progress_value(live: bool, displayed_seconds: u32, duration_seconds: u32) -> 
     }
 }
 
-fn playback_state_label(state: TransportStatus) -> String {
+pub(super) fn playback_state_label(state: TransportStatus) -> String {
     match state {
         TransportStatus::Stopped | TransportStatus::Failed => tr("Play"),
         TransportStatus::Paused => tr("Resume"),
@@ -1651,7 +1638,7 @@ fn playback_state_label(state: TransportStatus) -> String {
     }
 }
 
-fn repeat_label(repeat_mode: QueueRepeatMode) -> String {
+pub(super) fn repeat_label(repeat_mode: QueueRepeatMode) -> String {
     match repeat_mode {
         QueueRepeatMode::Off => tr("Repeat off"),
         QueueRepeatMode::One => tr("Repeat one"),
@@ -1660,10 +1647,7 @@ fn repeat_label(repeat_mode: QueueRepeatMode) -> String {
 }
 
 fn playback_output_label(output: &PlaybackOutput) -> String {
-    match output {
-        PlaybackOutput::Local => tr("This device"),
-        PlaybackOutput::Remote(output) => output.name.clone(),
-    }
+    rufin_core::settings::presentation::playback_output_title(output, None)
 }
 
 fn set_output_icon_active(icon: &gtk::Image, active: bool) {
@@ -1779,6 +1763,18 @@ pub fn present_output_popover(anchor: &gtk::Button, shell: &Rc<crate::player::Pl
         &status,
         shell,
     );
+    // The browser pages of the controller that have played, and the one that plays now.
+    let mut streams = playback::streams()
+        .list()
+        .into_iter()
+        .map(PlaybackOutput::Stream)
+        .collect::<Vec<_>>();
+    if matches!(selected, PlaybackOutput::Stream(_)) && !streams.contains(&selected) {
+        streams.push(selected.clone());
+    }
+    for stream in streams {
+        add_output_row(&outputs, stream, &selected, &popover, &status, shell);
+    }
     content.append(&outputs);
 
     let mut shown = shell.controls.remote_output_options.borrow().clone();
@@ -1791,16 +1787,43 @@ pub fn present_output_popover(anchor: &gtk::Button, shell: &Rc<crate::player::Pl
     }
     let mut remote_rows = Vec::new();
     for output in &shown {
-        let row = add_output_row(
+        remote_rows.extend(add_output_row(
             &outputs,
             PlaybackOutput::Remote(output.clone()),
             &selected,
             &popover,
             &status,
             shell,
-        );
-        remote_rows.push(row);
+        ));
     }
+    // Renderers added by address that this device can't reach: shown, not chosen.
+    let texts = rufin_core::settings::presentation::added_renderer_texts();
+    for added in app.products.playback.added_renderers() {
+        if added.error.is_none() {
+            continue;
+        }
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(&added.entry))
+            .subtitle(glib::markup_escape_text(&texts.unreachable))
+            .sensitive(false)
+            .build();
+        row.add_css_class("playback-output-row");
+        outputs.add(&row);
+    }
+    let add_renderer = adw::ButtonRow::builder()
+        .title(&texts.add_by_address)
+        .start_icon_name("rufin-list-add-symbolic")
+        .build();
+    let (add_shell, add_popover) = (Rc::downgrade(shell), popover.downgrade());
+    add_renderer.connect_activated(move |_| {
+        if let Some(popover) = add_popover.upgrade() {
+            popover.popdown();
+        }
+        if let Some(app) = add_shell.upgrade().and_then(|shell| shell.shell()) {
+            crate::preferences::preferences::renderers::add_renderer(&app);
+        }
+    });
+    outputs.add(&add_renderer);
     let transport = app.products.playback.clone();
     let runtime = app.products.runtime.clone();
     let weak_popover = popover.downgrade();
@@ -1830,7 +1853,7 @@ pub fn present_output_popover(anchor: &gtk::Button, shell: &Rc<crate::player::Pl
                                 outputs.remove(&row);
                             }
                             for output in &shown {
-                                remote_rows.push(add_output_row(
+                                remote_rows.extend(add_output_row(
                                     &outputs,
                                     PlaybackOutput::Remote(output.clone()),
                                     &selected,
@@ -1839,6 +1862,9 @@ pub fn present_output_popover(anchor: &gtk::Button, shell: &Rc<crate::player::Pl
                                     &shell,
                                 ));
                             }
+                            // Add renderer by address stays last.
+                            outputs.remove(&add_renderer);
+                            outputs.add(&add_renderer);
                             shell.controls.remote_output_options.replace(shown.clone());
                         }
                     }
@@ -1871,19 +1897,14 @@ fn add_output_row(
     popover: &gtk::Popover,
     status: &OutputPopoverStatus,
     shell: &Rc<crate::player::PlayerUi>,
-) -> adw::ActionRow {
-    let title = match &output {
-        PlaybackOutput::Local => glib::markup_escape_text(&playback_output_label(&output)),
-        PlaybackOutput::Remote(remote) => {
-            let name = glib::markup_escape_text(&remote.name);
-            let protocol = glib::markup_escape_text(&match remote.protocol {
-                RemoteOutputProtocol::Upnp => tr("UPnP"),
-                RemoteOutputProtocol::GoogleCast => tr("Google Cast"),
-                RemoteOutputProtocol::PlexCompanion => "Plex Companion".into(),
-                RemoteOutputProtocol::RufinConnect => tr("Rufin Connect"),
-            });
-            format!("{name}  <span size=\"small\" alpha=\"55%\">{protocol}</span>").into()
-        }
+) -> Vec<gtk::Widget> {
+    let name = glib::markup_escape_text(&playback_output_label(&output));
+    let title = match rufin_core::settings::presentation::playback_output_kind(&output) {
+        Some(kind) => format!(
+            "{name}  <span size=\"small\" alpha=\"55%\">{}</span>",
+            glib::markup_escape_text(&kind)
+        ),
+        None => name.to_string(),
     };
     let row = adw::ActionRow::builder()
         .title(title)
@@ -1896,7 +1917,7 @@ fn add_output_row(
     {
         row.add_prefix(&gtk::Image::from_icon_name("rufin-phonelink-symbolic"));
     }
-    if &output == selected {
+    if selected.shows_as(&output) {
         row.add_css_class("selected-output");
         row.add_suffix(&gtk::Image::from_icon_name("rufin-object-select-symbolic"));
     }
@@ -1924,7 +1945,45 @@ fn add_output_row(
         );
     });
     group.add(&row);
-    row
+    let mut added = vec![row.upcast::<gtk::Widget>()];
+    // The selected UPnP renderer's route: Play through Rufin, as a switch under it.
+    if selected.shows_as(&output)
+        && let PlaybackOutput::Remote(remote) = &output
+        && remote.protocol == RemoteOutputProtocol::Upnp
+        && let Some(app) = shell.shell()
+    {
+        let live = adw::SwitchRow::builder()
+            .title(rufin_core::settings::presentation::live_route_title())
+            .subtitle(rufin_core::settings::presentation::live_route_subtitle())
+            .active(app.products.playback.plays_live_route(remote.clone()))
+            .build();
+        live.add_css_class("playback-output-live");
+        let remote = remote.clone();
+        let playback = app.products.playback.clone();
+        let runtime = app.products.runtime.clone();
+        // A switch put back after a failed change asks for nothing.
+        let reverting = Rc::new(Cell::new(false));
+        live.connect_active_notify(move |live| {
+            if reverting.replace(false) {
+                return;
+            }
+            let (playback, remote, on) = (playback.clone(), remote.clone(), live.is_active());
+            let (row, reverting) = (live.downgrade(), Rc::clone(&reverting));
+            let chosen = runtime.spawn(playback.choose_live_route(remote, on));
+            glib::spawn_future_local(async move {
+                if let Ok(Err(error)) = chosen.await {
+                    tracing::warn!(%error, "the renderer's route did not change");
+                    if let Some(row) = row.upgrade() {
+                        reverting.set(true);
+                        row.set_active(!on);
+                    }
+                }
+            });
+        });
+        group.add(&live);
+        added.push(live.upcast());
+    }
+    added
 }
 
 fn select_output_async(
@@ -2001,7 +2060,7 @@ fn select_output_async(
                 }
                 set_output_icon_active(
                     &shell.views.player_controls.output_icon,
-                    !output.is_local(),
+                    output != PlaybackOutput::Local,
                 );
                 shell
                     .views
@@ -2010,9 +2069,10 @@ fn select_output_async(
                     .set_tooltip_text(Some(&playback_output_label(&output)));
                 let message = match &output {
                     PlaybackOutput::Local => tr("Playing on this device"),
-                    PlaybackOutput::Remote(output) => {
-                        tr_with("Playing on {device}", &[("device", output.name.as_str())])
-                    }
+                    _ => tr_with(
+                        "Playing on {device}",
+                        &[("device", playback_output_label(&output).as_str())],
+                    ),
                 };
                 shell.control_feedback.show_feedback_toast(message.clone());
                 if let Some(spinner) = spinner.upgrade() {
@@ -2148,6 +2208,13 @@ pub fn connect_bottom_player_scale(shell: &Rc<crate::player::PlayerUi>) {
     }
 }
 
+impl PlayerControls {
+    /// Close and Lyrics stand in the place of what is playing.
+    pub(crate) fn view_seat_shown(&self) -> bool {
+        self.view_seat.is_visible()
+    }
+}
+
 impl crate::player::PlayerUi {
     /// Arranges the bar for its size, the fullscreen player and the mini player.
     pub fn apply_bottom_player_layout(&self) {
@@ -2169,25 +2236,36 @@ impl crate::player::PlayerUi {
         // Only the desktop row and the compact layout show what is playing; the fullscreen player
         // and the mini players show it themselves.
         player.left_slot.set_visible(desktop || compact);
-        // An open fullscreen player shows what is playing itself; its view toggles take that
-        // seat in the desktop row, and a row of their own above the narrow bars.
-        let fullscreen = &self.views.fullscreen_player;
+        // An open fullscreen player shows what is playing itself: Close and Lyrics take that
+        // seat in the desktop row, and a row of their own above the narrow bar.
         let player_open =
             self.fullscreen_player_visible() && self.mini.get() == super::MiniPlayer::Off;
         let seat = desktop && player_open;
         player.now_playing.set_visible(!seat);
         player.view_seat.set_visible(seat);
-        if seat {
-            fullscreen.host_view_switcher(&player.view_seat, false);
-        } else {
-            fullscreen.host_view_switcher(&fullscreen.tabs_host, true);
-        }
-        fullscreen.tabs_host.set_visible(player_open && !desktop);
+        self.views
+            .fullscreen_player
+            .host_toggles(seat.then_some(&player.view_seat));
+        // The player's end keeps Favorite and Queue: where it cannot hold them beside the
+        // volume slider, the slider folds into the volume button's popover.
+        let tight = seat
+            && bottom_player_side_width(width)
+                < bottom_player_action_min_width(BottomPlayerActions::Queue);
         // The controls layout and the strip keep volume and favorite next to their controls, and
         // the compact layout leaves them to the fullscreen player, so only the desktop row keeps
         // the action surface.
         player.right_slot.set_visible(desktop);
-        if desktop {
+        if seat {
+            self.apply_bottom_player_actions(BottomPlayerActions::Queue);
+            if tight {
+                // The folded slider leaves its room to the sleep timer.
+                player.sleep_timer.set_spare_width(
+                    bottom_player_side_width(width)
+                        - bottom_player_action_min_width(BottomPlayerActions::Queue)
+                        + BOTTOM_PLAYER_VOLUME_SLOT_LAYOUT_WIDTH,
+                );
+            }
+        } else if desktop {
             self.apply_bottom_player_actions(bottom_player_actions(width));
         } else {
             player.favorite_button.set_visible(matches!(
@@ -2197,7 +2275,8 @@ impl crate::player::PlayerUi {
             player.queue_button.set_visible(false);
             player.sleep_timer.set_spare_width(0);
         }
-        self.apply_bottom_player_volume_popover(!desktop);
+        self.place_bottom_player_volume(!desktop || tight);
+        self.update_right_panel_button();
         self.sync_bottom_player_rating();
 
         let transport_width = match layout {
@@ -2426,6 +2505,11 @@ impl crate::player::PlayerUi {
         let transport_buttons = player.transport_buttons.upcast_ref::<gtk::Widget>();
         let extras = self.controls_extras();
         let [dj, mix, sleep, settings, volume, favorite] = &extras;
+        // The fullscreen player's desktop row whose volume slider folded into its popover:
+        // Favorite and Queue leave the volume group for the row, and volume ends it.
+        let tight = layout == BottomPlayerLayout::Desktop
+            && player.volume_group.parent().as_ref()
+                == Some(player.volume_popover_box.upcast_ref());
         for (index, button) in extras.iter().enumerate() {
             let host: &gtk::Widget = if controls && index < up {
                 transport_buttons
@@ -2437,7 +2521,7 @@ impl crate::player::PlayerUi {
                 || (button == volume || button == favorite) && layout == BottomPlayerLayout::Compact
             {
                 transport_buttons
-            } else if button == favorite {
+            } else if button == favorite && !tight {
                 player.volume_group.upcast_ref()
             } else {
                 player.action_buttons.upcast_ref()
@@ -2452,8 +2536,11 @@ impl crate::player::PlayerUi {
             } else if controls {
                 player.progress_row.append(button);
                 BOTTOM_PLAYER_SEEK_BUTTON_SIZE
-            } else if button == favorite {
+            } else if button == favorite && !tight {
                 player.volume_group.prepend(button);
+                -1
+            } else if button == favorite {
+                player.action_buttons.append(button);
                 -1
             } else if button == volume {
                 player.action_buttons.prepend(button);
@@ -2466,6 +2553,33 @@ impl crate::player::PlayerUi {
                 -1
             };
             button.set_size_request(size, size);
+        }
+        if layout == BottomPlayerLayout::Desktop {
+            let queue = player.queue_button.upcast_ref::<gtk::Widget>();
+            if tight {
+                // Sleep timer, Playback settings, Favorite, Queue, then volume.
+                let row = &player.action_buttons;
+                let mut previous = Some(settings);
+                for button in [favorite, queue, volume] {
+                    if button.parent().as_ref() == Some(row.upcast_ref()) {
+                        row.reorder_child_after(button, previous);
+                    } else {
+                        remove_from_parent(button);
+                        row.insert_child_after(button, previous);
+                    }
+                    previous = Some(button);
+                }
+            } else {
+                if queue.parent().as_ref() != Some(player.volume_group.upcast_ref()) {
+                    remove_from_parent(queue);
+                    player
+                        .volume_group
+                        .insert_child_after(queue, Some(favorite));
+                }
+                player
+                    .action_buttons
+                    .reorder_child_after(volume, None::<&gtk::Widget>);
+            }
         }
         if !controls {
             return;
@@ -2539,13 +2653,16 @@ impl crate::player::PlayerUi {
         }
     }
 
-    /// Outside the desktop row the volume button opens the slider, standing upright above the mute
-    /// button, in a popover.
-    fn apply_bottom_player_volume_popover(&self, popover: bool) {
+    /// Outside the desktop row, and in the fullscreen player's desktop row short of room, the
+    /// volume button opens the slider, standing upright above the mute button, in a popover.
+    fn place_bottom_player_volume(&self, popover: bool) {
         let player = &self.views.player_controls;
-        let in_popover =
-            player.volume_group.parent().as_ref() == Some(player.volume_popover_box.upcast_ref());
-        if in_popover == popover {
+        let host = if popover {
+            &player.volume_popover_box
+        } else {
+            &player.action_buttons
+        };
+        if player.volume_group.parent().as_ref() == Some(host.upcast_ref()) {
             return;
         }
         if let Some(parent) = player.volume_group.parent().and_downcast::<gtk::Box>() {
@@ -2583,7 +2700,7 @@ impl crate::player::PlayerUi {
                 .volume_group
                 .reorder_child_after(&player.volume_slot, Some(&player.mute_button));
             set_allocated_slot_size(&player.volume_slot, BOTTOM_PLAYER_VOLUME_SLOT_WIDTH, 1);
-            player.action_buttons.append(&player.volume_group);
+            host.append(&player.volume_group);
         }
     }
 
@@ -3119,12 +3236,6 @@ pub(crate) fn connect_player_controls(shell: &Rc<Shell>) {
         }
     });
     super::video_fullscreen::connect_video_controls(&shell.player_ui);
-    let player = Rc::downgrade(&shell.player_ui);
-    (shell.player_ui.views.player_controls.video_button).connect_clicked(move |toggle| {
-        if let Some(player) = player.upgrade() {
-            player.set_video(toggle.is_active());
-        }
-    });
     let playback = shell.products.playback.clone();
     crate::video::set_seek_frames(move |millis| playback.video_previews()?.frame(millis));
     // Playback knows a picture shows before the first track starts.
@@ -3141,14 +3252,30 @@ pub(crate) fn connect_player_controls(shell: &Rc<Shell>) {
     add_widget_click(controls.station_icon.upcast_ref(), move || {
         station_shell.player_ui.navigate_current_track_album();
     });
-    install_current_track_context_menu(&shell.player_ui.views.player_controls.cover.area, shell);
+    // The fullscreen player's cover and strip open the same menu as the bar's cover.
+    let fullscreen = &shell.player_ui.views.fullscreen_player;
+    for target in [
+        shell
+            .player_ui
+            .views
+            .player_controls
+            .cover
+            .area
+            .upcast_ref::<gtk::Widget>(),
+        fullscreen.cover.area.upcast_ref(),
+        fullscreen.strip.upcast_ref(),
+    ] {
+        install_current_track_context_menu(target, shell);
+    }
     let menu_shell = Rc::clone(shell);
     shell
         .player_ui
         .views
         .player_controls
         .menu_button
-        .connect_clicked(move |button| present_current_track_context_menu(button, &menu_shell));
+        .connect_clicked(move |button| {
+            present_current_track_context_menu(button, &menu_shell, None)
+        });
     let fullscreen_shell = Rc::clone(shell);
     add_widget_click(
         shell
@@ -3212,7 +3339,14 @@ pub(crate) fn connect_player_controls(shell: &Rc<Shell>) {
         .views
         .player_controls
         .queue_button
-        .connect_clicked(move |_| queue_shell.toggle_right_panel());
+        .connect_clicked(move |_| {
+            // In the fullscreen player's desktop row it is the player's Queue toggle.
+            if queue_shell.player_ui.fullscreen_player_visible() {
+                queue_shell.player_ui.toggle_fullscreen_queue();
+            } else {
+                queue_shell.toggle_right_panel();
+            }
+        });
 
     let favorite_shell = Rc::clone(shell);
     shell
@@ -3245,6 +3379,7 @@ pub(crate) fn connect_player_controls(shell: &Rc<Shell>) {
     crate::player::playback_settings::configure_playback_settings_popover(
         &shell.player_ui.views.player_controls.settings_button,
         shell,
+        true,
     );
 }
 
@@ -3253,23 +3388,25 @@ fn install_current_track_context_menu(target: &impl IsA<gtk::Widget>, shell: &Rc
     crate::widgets::interactions::install_context_menu_openers(
         target,
         Rc::new(move |target, position| {
-            if let Some(entry) = current_entry(&shell) {
-                crate::menus::media_menus::present_track_menu(
-                    target, &shell, entry, position, None, false,
-                );
-            }
+            present_current_track_context_menu(target, &shell, position);
         }),
     );
 }
 
-fn present_current_track_context_menu(target: &impl IsA<gtk::Widget>, shell: &Rc<Shell>) {
+/// The playing track's menu: at the pointer for a right-click or long press, else above
+/// the button that opens it.
+pub(super) fn present_current_track_context_menu(
+    target: &impl IsA<gtk::Widget>,
+    shell: &Rc<Shell>,
+    position: Option<(f64, f64)>,
+) {
     if let Some(entry) = current_entry(shell) {
         crate::menus::media_menus::present_track_menu(
             target.as_ref(),
             shell,
             entry,
-            None,
-            Some(gtk::PositionType::Top),
+            position,
+            position.is_none().then_some(gtk::PositionType::Top),
             false,
         );
     }

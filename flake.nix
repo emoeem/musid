@@ -1,6 +1,14 @@
 {
   description = "Native music player for Jellyfin, Navidrome/OpenSubsonic, Plex, and Emby servers;  local folders,  WebDAV including a direct Nextcloud browser login path, Samba and NAS shares.";
 
+  # Builds of master and of releases are in this cache, so they are downloaded, not compiled.
+  nixConfig = {
+    extra-substituters = [ "https://rufin.cachix.org" ];
+    extra-trusted-public-keys = [
+      "rufin.cachix.org-1:7+XHqna/b9jZpCorYvZIoE0UjLju4IKbXlJGt35+SNc="
+    ];
+  };
+
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   inputs.crane.url = "github:ipetkov/crane";
 
@@ -99,52 +107,83 @@
               buildPhaseCargoCommand = "cargo build --release --locked --package rufin";
             }
           );
+
+          # Each identity is an app of its own: its ID names its launcher, metadata and data.
+          mkRufin =
+            {
+              pname,
+              version,
+              identity,
+              appId,
+            }:
+            craneLib.mkCargoDerivation (
+              commonArgs
+              // {
+                inherit pname version cargoArtifacts;
+                doInstallCargoArtifacts = false;
+                nativeBuildInputs = commonArgs.nativeBuildInputs ++ [
+                  craneLib.removeReferencesToRustToolchainHook
+                  craneLib.removeReferencesToVendoredSourcesHook
+                ];
+
+                # nixpkgs builds rustc on Linux with glibc malloc; the upstream toolchain uses
+                # jemalloc, without which the release link of the workspace exceeds the 16 GB runner.
+                LD_PRELOAD = "${pkgs.jemalloc}/lib/libjemalloc.so";
+
+                configurePhase = "cmakeConfigurePhase";
+                buildPhaseCargoCommand = "cmake --build . --parallel $NIX_BUILD_CORES";
+                installPhaseCommand = "cmake --install .";
+
+                cmakeFlags = [
+                  (lib.cmakeFeature "RUFIN_BUILD_IDENTITY" identity)
+                  (lib.cmakeFeature "RUFIN_PACKAGE" "Nix flake")
+                  # The build has no repository to ask which commit it is from.
+                  (lib.cmakeFeature "RUFIN_COMMIT" (self.shortRev or self.dirtyShortRev or ""))
+                  (lib.cmakeBool "RUFIN_CARGO_FROZEN" true)
+                ];
+
+                postInstall = ''
+                  substituteInPlace "$out/share/applications/${appId}.desktop" \
+                    --replace-fail "Exec=rufin" "Exec=$out/bin/rufin"
+                '';
+
+                preFixup = ''
+                  gappsWrapperArgs+=(
+                    --set-default RUFIN_LOCALEDIR "$out/share/locale"
+                    --set-default SSL_CERT_FILE "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+                  )
+                '';
+
+                meta = {
+                  description = "Native music player for Jellyfin, Navidrome/OpenSubsonic, Plex, and Emby servers;  local folders,  WebDAV including a direct Nextcloud browser login path, Samba and NAS shares.";
+                  homepage = "https://rufin.app";
+                  license = lib.licenses.gpl3Plus;
+                  mainProgram = "rufin";
+                  platforms = lib.platforms.linux;
+                };
+              }
+            );
         in
         rec {
-          rufin = craneLib.mkCargoDerivation (
-            commonArgs
-            // {
-              inherit cargoArtifacts;
-              doInstallCargoArtifacts = false;
-              nativeBuildInputs = commonArgs.nativeBuildInputs ++ [
-                craneLib.removeReferencesToRustToolchainHook
-                craneLib.removeReferencesToVendoredSourcesHook
-              ];
+          rufin = mkRufin {
+            pname = "rufin";
+            inherit (commonArgs) version;
+            identity = "stable";
+            appId = "app.rufin.rufin";
+          };
 
-              # nixpkgs builds rustc on Linux with glibc malloc; the upstream toolchain uses
-              # jemalloc, without which the release link of the workspace exceeds the 16 GB runner.
-              LD_PRELOAD = "${pkgs.jemalloc}/lib/libjemalloc.so";
-
-              configurePhase = "cmakeConfigurePhase";
-              buildPhaseCargoCommand = "cmake --build . --parallel $NIX_BUILD_CORES";
-              installPhaseCommand = "cmake --install .";
-
-              cmakeFlags = [
-                (lib.cmakeFeature "RUFIN_BUILD_IDENTITY" "stable")
-                (lib.cmakeBool "RUFIN_CARGO_FROZEN" true)
-              ];
-
-              postInstall = ''
-                substituteInPlace "$out/share/applications/app.rufin.rufin.desktop" \
-                  --replace-fail "Exec=rufin" "Exec=$out/bin/rufin"
-              '';
-
-              preFixup = ''
-                gappsWrapperArgs+=(
-                  --set-default RUFIN_LOCALEDIR "$out/share/locale"
-                  --set-default SSL_CERT_FILE "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
-                )
-              '';
-
-              meta = {
-                description = "Native music player for Jellyfin, Navidrome/OpenSubsonic, Plex, and Emby servers;  local folders,  WebDAV including a direct Nextcloud browser login path, Samba and NAS shares.";
-                homepage = "https://rufin.app";
-                license = lib.licenses.gpl3Plus;
-                mainProgram = "rufin";
-                platforms = lib.platforms.linux;
-              };
-            }
-          );
+          # The Nightly app. `github:rufin-app/rufin-nightly` is this output at the commit of the
+          # latest Nightly release, whose build is in the cache.
+          rufin-nightly = mkRufin {
+            pname = "rufin-nightly";
+            version =
+              let
+                date = self.lastModifiedDate or "19700101";
+              in
+              "${commonArgs.version}-unstable-${builtins.substring 0 4 date}-${builtins.substring 4 2 date}-${builtins.substring 6 2 date}";
+            identity = "nightly";
+            appId = "app.rufin.rufin.Nightly";
+          };
 
           default = rufin;
         }
@@ -173,7 +212,6 @@
                 android-tools
                 ast-grep
                 cargo-deny
-                cargo-nextest
                 cmake
                 curl
                 debugedit
@@ -216,24 +254,71 @@
             # Use Nix's linker to embed library paths with rustup toolchains.
             CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C linker-features=-lld";
           };
-        in
-        {
-          default = defaultShell;
-          packaging = pkgs.mkShell {
-            inputsFrom = [ defaultShell ];
+          shellEnvironment = {
             inherit (defaultShell)
               JAVA_HOME
               RUSTUP_TOOLCHAIN
               CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
               ;
-            packages = with pkgs; [
-              bubblewrap
-              dbus
-              docker-client
-              flatpak
-              flatpak-builder
-            ];
           };
+        in
+        {
+          default = defaultShell;
+          packaging = pkgs.mkShell (
+            shellEnvironment
+            // {
+              inputsFrom = [ defaultShell ];
+              packages = with pkgs; [
+                bubblewrap
+                dbus
+                docker-client
+                flatpak
+                flatpak-builder
+              ];
+            }
+          );
+        }
+        # The NDK runs only on x86_64 Linux hosts.
+        // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          # The SDK comes from nixpkgs, whose tools run on NixOS too. Entering this shell accepts
+          # the Android SDK licence.
+          android =
+            let
+              versions = builtins.fromTOML (builtins.readFile ./android/sdk.toml);
+              androidPkgs = import nixpkgs {
+                inherit system;
+                config = {
+                  allowUnfree = true;
+                  android_sdk.accept_license = true;
+                };
+              };
+              sdk =
+                (androidPkgs.androidenv.composeAndroidPackages {
+                  platformVersions = [
+                    versions.platform
+                    (toString versions.emulator-api)
+                  ];
+                  buildToolsVersions = [ versions.build-tools ];
+                  includeNDK = true;
+                  ndkVersions = [ versions.ndk ];
+                  includeEmulator = true;
+                  includeSystemImages = true;
+                  systemImageTypes = [ "default" ];
+                  abiVersions = [ "x86_64" ];
+                }).androidsdk;
+              home = "${sdk}/libexec/android-sdk";
+            in
+            pkgs.mkShell (
+              shellEnvironment
+              // {
+                inputsFrom = [ defaultShell ];
+                ANDROID_HOME = home;
+                # Gradle stops when a deprecated location from the user's own environment differs.
+                shellHook = "unset ANDROID_SDK_ROOT";
+                # Gradle's own AAPT2 download is a generic Linux binary, which NixOS cannot run.
+                GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${home}/build-tools/${versions.build-tools}/aapt2";
+              }
+            );
         }
       );
 

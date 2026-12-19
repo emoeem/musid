@@ -171,12 +171,17 @@ impl SleepTimer {
 /// One tap starts these, in minutes and in tracks.
 pub const SLEEP_TIMER_MINUTES: [u32; 8] = [5, 10, 15, 20, 30, 45, 60, 90];
 pub const SLEEP_TIMER_TRACKS: [u32; 7] = [1, 2, 3, 5, 10, 15, 20];
+/// The largest value the slider or exact entry picks, in minutes and in tracks.
+pub const SLEEP_TIMER_MOST_MINUTES: u32 = 240;
+pub const SLEEP_TIMER_MOST_TRACKS: u32 = 100;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct SleepTimerPresets {
     pub minutes: Vec<u32>,
     pub tracks: Vec<u32>,
+    pub most_minutes: u32,
+    pub most_tracks: u32,
 }
 
 #[cfg_attr(feature = "bindings", uniffi::export)]
@@ -184,6 +189,8 @@ pub fn sleep_timer_presets() -> SleepTimerPresets {
     SleepTimerPresets {
         minutes: SLEEP_TIMER_MINUTES.to_vec(),
         tracks: SLEEP_TIMER_TRACKS.to_vec(),
+        most_minutes: SLEEP_TIMER_MOST_MINUTES,
+        most_tracks: SLEEP_TIMER_MOST_TRACKS,
     }
 }
 
@@ -253,10 +260,8 @@ fn countdown(seconds: u64) -> String {
     }
 }
 
-/// The time of day in the device's zone; glib's local zone is UTC on Android.
+/// The time of day on the device's clocks.
 fn clock_time(unix_millis: i64) -> Option<String> {
-    let time = time::OffsetDateTime::from_unix_timestamp(unix_millis.div_euclid(1000)).ok()?;
-    let time =
-        time.to_offset(time::UtcOffset::local_offset_at(time).unwrap_or(time::UtcOffset::UTC));
-    Some(format!("{:02}:{:02}", time.hour(), time.minute()))
+    let time = crate::local_time::at(unix_millis.div_euclid(1000))?;
+    Some(time.format("%H:%M").ok()?.to_string())
 }

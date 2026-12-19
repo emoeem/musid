@@ -1,64 +1,20 @@
-//! What the command center finds: the first results of each kind for what is typed.
+//! What the command center finds: the first results of each section Search shows for what is
+//! typed.
 
 use super::*;
-use library::ReadCancellation;
-use rufin_core::route::{CollectionCategory, Route};
+use library::{ReadCancellation, SearchSection};
+use rufin_core::route::Route;
 use rufin_core::settings::app::{RecentSearchKind, RecentSearchResult};
+use rufin_core::settings::presentation;
 
-/// How many results of each kind the command center lists, as on GTK.
+/// How many results of each section the command center lists, as on GTK.
 const SHOWN: usize = 30;
 
 pub(super) fn routes() -> Router<ProductHandles> {
-    Router::new()
-        .route("/api/search", get(find))
-        .route(
-            "/api/search/recent",
-            get(recent).post(remember).delete(forget),
-        )
-        .route("/api/related", get(related))
-}
-
-/// How many tracks the fullscreen player's Related view lists, as on GTK.
-const RELATED: usize = 20;
-
-/// The tracks a radio of the track `uri` names would play: what the fullscreen player lists as
-/// related to what is playing.
-async fn related(
-    State(products): State<ProductHandles>,
-    Query(parameters): Query<HashMap<String, String>>,
-) -> Result<Response<Body>, Error> {
-    let uri = parameters.get("uri").cloned().unwrap_or_default();
-    let cancel = ReadCancellation::new();
-    let items = products
-        .playback
-        .candidates(library::RadioSeed::Track(uri), RELATED, cancel.clone())
-        .await
-        .map_err(internal)?
-        .into_iter()
-        .map(|key| library::Item::Track { key, entry: None })
-        .collect::<Vec<_>>();
-    let rows = products
-        .library
-        .rows_of(&items, true, &cancel)
-        .await
-        .map_err(internal)?;
-    let settings = products.settings.load();
-    let scope = page::PageToken::selected(&products);
-    let tracks = rows
-        .iter()
-        .filter(|row| matches!(row, library::Row::Track(_)))
-        .map(|row| {
-            browser::row_data(
-                &products,
-                row,
-                true,
-                &rufin_core::menu::menu(&products.source, &settings, row),
-                &scope,
-                None,
-            )
-        })
-        .collect::<Vec<_>>();
-    Ok(json_response(StatusCode::OK, json!({"tracks":tracks})))
+    Router::new().route("/api/search", get(find)).route(
+        "/api/search/recent",
+        get(recent).post(remember).delete(forget),
+    )
 }
 
 /// The results opened from a search, newest first, as every client lists them.
@@ -95,7 +51,7 @@ async fn remember(
         .pop()
         .flatten();
     let settings = products.settings.clone();
-    let changed = tokio::task::spawn_blocking(move || {
+    let changed = crate::language::blocking(move || {
         settings.remember_search_result(RecentSearchResult {
             kind: input.kind,
             media_uri: input.uri,
@@ -123,7 +79,7 @@ async fn forget(
     let input: Input = body(request).await?;
     let one = input.kind.zip(input.uri);
     let settings = products.settings.clone();
-    let changed = tokio::task::spawn_blocking(move || match one {
+    let changed = crate::language::blocking(move || match one {
         Some((kind, uri)) => settings.remove_search_result(kind, &uri),
         None => settings.clear_search_results(),
     })
@@ -133,9 +89,10 @@ async fn forget(
     Ok(json_response(StatusCode::OK, json!({"changed":changed})))
 }
 
-/// The first tracks, albums and artists `q` finds in the selected library, by title or, with
-/// `mode=lyrics`, by their lyrics; each row as a page lists it, a track with the lyrics that
-/// matched. `page` is the Search page of the same query.
+/// The first results `q` finds of each section Search shows, in their order, by title or, with
+/// `mode=lyrics`, tracks by their lyrics; each row as a page lists it, a track with the lyrics
+/// that matched, and each station as the Radio page lists it. `page` is the Search page of the
+/// same query.
 async fn find(
     State(products): State<ProductHandles>,
     Query(parameters): Query<HashMap<String, String>>,
@@ -149,45 +106,52 @@ async fn find(
     if parameters.get("mode").map(String::as_str) == Some("lyrics") {
         token.options.search_mode = library::SearchMode::Lyrics;
     }
-    let mut found = json!({"tracks":[],"albums":[],"artists":[]});
     if token.options.filter.is_empty() {
-        return Ok(json_response(StatusCode::OK, found));
+        return Ok(json_response(StatusCode::OK, json!({"sections":[]})));
     }
     let opened = page::open(&products, token, 0, 0).await?;
     let settings = products.settings.load();
     let cancel = ReadCancellation::new();
-    for (category, name) in [
-        (CollectionCategory::Tracks, "tracks"),
-        (CollectionCategory::Albums, "albums"),
-        (CollectionCategory::Artists, "artists"),
-    ] {
+    let mut sections = Vec::new();
+    for section in opened.view.search_sections() {
+        let title = localization::tr(presentation::search_section_title(section));
+        if section == SearchSection::Stations {
+            let stations = opened
+                .view
+                .search_stations(0..SHOWN, &cancel)
+                .await
+                .map_err(page::read_error)?;
+            let stations = stations
+                .iter()
+                .map(|station| crate::stations::station_json(&products, station));
+            sections.push(
+                json!({"section":section,"title":title,"stations":stations.collect::<Vec<_>>()}),
+            );
+            continue;
+        }
         let rows = opened
             .view
-            .search_rows(category, 0..SHOWN, &cancel)
+            .search_rows(section, 0..SHOWN, &cancel)
             .await
             .map_err(page::read_error)?;
-        found[name] = rows
-            .iter()
-            .map(|(row, lyrics)| {
-                let mut item = browser::row_data(
-                    &products,
-                    row,
-                    true,
-                    &rufin_core::menu::menu(&products.source, &settings, row),
-                    &opened.token,
-                    Some(&opened.view),
-                );
-                if let Some(lyrics) = lyrics {
-                    item["lyrics"] = lyrics
-                        .parts
-                        .iter()
-                        .map(|part| json!({"text":part.text,"highlighted":part.highlighted}))
-                        .collect();
-                }
-                item
-            })
-            .collect();
+        let rows = rows.iter().map(|(row, lyrics)| {
+            let mut item = browser::row_data(
+                &products,
+                row,
+                true,
+                &rufin_core::menu::menu(&products.source, &settings, row),
+                &opened.token,
+                Some(&opened.view),
+            );
+            if let Some(lyrics) = lyrics {
+                item["lyrics"] = page::lyrics_json(lyrics);
+            }
+            item
+        });
+        sections.push(json!({"section":section,"title":title,"rows":rows.collect::<Vec<_>>()}));
     }
-    found["page"] = json!(opened.token);
-    Ok(json_response(StatusCode::OK, found))
+    Ok(json_response(
+        StatusCode::OK,
+        json!({"sections":sections,"page":opened.token}),
+    ))
 }

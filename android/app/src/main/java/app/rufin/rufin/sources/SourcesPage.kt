@@ -22,6 +22,9 @@ import app.rufin.rufin.settings.SettingsGroup
 import app.rufin.rufin.settings.SettingsIcon
 import app.rufin.rufin.settings.SettingsRow
 import app.rufin.rufin.settings.PreferenceChoice
+import app.rufin.rufin.settings.PreferencesConnection
+import app.rufin.rufin.settings.SettingsReorderItem
+import app.rufin.rufin.settings.SettingsReorderRows
 import app.rufin.rufin.shared.library.ActivityExportFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,7 +34,7 @@ import kotlinx.coroutines.withContext
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-internal fun SourcesPage(model: RufinConnection, onAdd: () -> Unit, onEdit: (String) -> Unit) {
+internal fun SourcesPage(model: RufinConnection, preferences: PreferencesConnection, onAdd: () -> Unit, onEdit: (String) -> Unit) {
     val state = model.sources
     val context = androidx.compose.ui.platform.LocalContext.current
     val picker = remember(context) { context.hasDocumentPicker() }
@@ -73,9 +76,28 @@ internal fun SourcesPage(model: RufinConnection, onAdd: () -> Unit, onEdit: (Str
                 leading = { SettingsIcon("rufin-list-add-symbolic") },
                 trailing = { RufinIcon("rufin-go-next-symbolic", null, Modifier.size(20.dp)) }, modifier = Modifier.clickable(onClick = onAdd))
         }
+        SearchGroup(preferences)
         // Activity only exports to a document and imports from one.
         if (picker) ActivityGroup(model)
         }
+    }
+}
+
+/// Where Search looks, and its sections: which show and in what order, edited as Home's blocks are.
+@Composable
+private fun SearchGroup(preferences: PreferencesConnection) {
+    val application = preferences.applicationSettings ?: return
+    val scopes = searchScopes()
+    val rows = remember(application.searchSections) { preferences.nativeSettings().searchSectionRows() }
+    val section = { id: String -> rows.first { it.section.name == id }.section }
+    SettingsGroup(translate("Search")) {
+        PreferenceChoice(translate("Search"), application.searchScope, scopes.map { it.scope to it.title },
+            summary = scopes.find { it.scope == application.searchScope }?.subtitle) { scope ->
+            preferences.changePreference { setSearchScope(scope) }
+        }
+        SettingsReorderRows(rows.map { SettingsReorderItem(it.section.name, translate(it.title), it.visible, it.visible, it.canToggle) },
+            onReorder = { _, id, target, after -> preferences.changePreference { reorderSearchSection(section(id), section(target), after) } },
+            onToggle = { id, on -> preferences.changePreference { setSearchSectionVisible(section(id), on) } })
     }
 }
 
@@ -111,6 +133,7 @@ private fun ActivityGroup(model: RufinConnection) {
 }
 
 /// What GTK's server actions do: use the source, read it again, or forget it after asking.
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 internal fun SourceActions(model: RufinConnection, sourceId: String, name: String, close: () -> Unit) {
     var forgetting by remember { mutableStateOf(false) }
@@ -130,7 +153,10 @@ internal fun SourceActions(model: RufinConnection, sourceId: String, name: Strin
         text = { Text(translate("Remove everything Rufin keeps about {name}, including its favorites, ratings and lyrics?").replace("{name}", name)) },
         confirmButton = { TextButton({
             forgetting = false
-            withSource { it.forgetSource(sourceId) }
+            // The Local source's document folders give their grants back.
+            val folders = model.sources?.takeIf { sources -> sources.sources.any { it.id == sourceId && it.kind == "local" } }
+                ?.documentRoots.orEmpty().map { it.uri }
+            model.runAction { model.connectedService().forgetSource(sourceId, folders) }
             close()
         }) { Text(translate("Forget Source")) } }, dismissButton = { TextButton({ forgetting = false }) { Text(translate("Cancel")) } })
 }

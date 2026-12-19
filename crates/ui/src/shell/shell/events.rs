@@ -1,4 +1,5 @@
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gtk::gio::prelude::NetworkMonitorExt;
 use gtk::glib;
@@ -12,8 +13,8 @@ use crate::shell::player::{
     now_playing_notification_can_send, now_playing_notification_should_withdraw,
 };
 use crate::widgets::feedback::Notice;
+use rufin_core::runtime::source::source_progress_text;
 use rufin_core::runtime::source::{DiscoveryStatus, DiscoveryUpdate, LocalFolder, SourceOperation};
-use rufin_core::runtime::source::{source_download_text, source_progress_text};
 use rufin_core::runtime::{ProductReceivers, SourceEvent, WaveformProjection};
 use rufin_core::source::feed::Changed;
 use sources::SourceProgress;
@@ -27,7 +28,6 @@ pub(crate) fn install_product_event_receivers(shell: &Rc<Shell>, receivers: Prod
         source,
         changes,
         downloads,
-        visualizer,
         waveform,
         lyrics,
         release_updates,
@@ -126,7 +126,9 @@ pub(crate) fn install_product_event_receivers(shell: &Rc<Shell>, receivers: Prod
 
     let event_shell = Rc::clone(shell);
     glib::spawn_future_local(async move {
-        while let Ok(frame) = visualizer.recv().await {
+        let mut frames = event_shell.products.playback.visualizer_frames();
+        while frames.changed().await.is_ok() {
+            let frame = Arc::clone(&frames.borrow_and_update());
             let matches = event_shell
                 .player_ui
                 .selected_playback()
@@ -134,7 +136,9 @@ pub(crate) fn install_product_event_receivers(shell: &Rc<Shell>, receivers: Prod
                 .and_then(|player| player.transport.current.as_ref())
                 .is_some_and(|current| current.id.run == Some(frame.run));
             if matches {
-                event_shell.player_ui.apply_visualizer_levels(frame.levels);
+                event_shell
+                    .player_ui
+                    .apply_visualizer_levels(frame.levels.clone());
             }
         }
     });
@@ -361,14 +365,14 @@ fn apply_source_operation(shell: &Rc<Shell>, operation: SourceOperation) {
 
 const SOURCE_PROGRESS: &str = "source-progress";
 
-/// A refresh, and the artwork and lyrics downloads after it, show their progress in the toast
-/// until they end; adds and switches have the loading page instead.
+/// A refresh shows its progress in the toast until it ends; adds and switches, and the first
+/// run's refresh, have the loading page instead, and caching artwork and lyrics its Storage page.
 fn apply_source_progress(shell: &Shell, previous: &SourceOperation, operation: &SourceOperation) {
     match operation {
         SourceOperation::Refreshing {
             source_id,
             progress,
-        } => {
+        } if !shell.shows_first_run() => {
             let continues = matches!(
                 previous,
                 SourceOperation::Refreshing {
@@ -388,12 +392,6 @@ fn apply_source_progress(shell: &Shell, previous: &SourceOperation, operation: &
             shell.control_feedback.set_sticky(
                 SOURCE_PROGRESS,
                 Notice::working(source_progress_text(progress), fraction),
-            );
-        }
-        SourceOperation::Downloading { progress, .. } => {
-            shell.control_feedback.set_sticky(
-                SOURCE_PROGRESS,
-                Notice::working(source_download_text(progress), None),
             );
         }
         SourceOperation::Failed {
@@ -542,7 +540,7 @@ fn finish_playback_projection(
             playback::PlaybackNotice::OperationFailed(error) => {
                 show_playback_failure(shell, &next_player, error);
             }
-            playback::PlaybackNotice::ServerMessage(text) => {
+            playback::PlaybackNotice::Message(text) => {
                 shell.control_feedback.show_feedback_toast(text);
             }
         }
@@ -556,7 +554,6 @@ fn finish_playback_projection(
     }
     if media_changed {
         if let Some(lyrics) = shell.player_ui.selected_lyrics() {
-            lyrics.offset_millis.set(0);
             lyrics.right_pane.clear_follow_scroll_pause();
             lyrics.fullscreen_pane.clear_follow_scroll_pause();
         }
@@ -959,6 +956,7 @@ mod tests {
                 audio_output: None,
                 playback_output: playback::PlaybackOutput::Local,
                 sleep_timer: None,
+                output_setup: None,
             },
         }
     }

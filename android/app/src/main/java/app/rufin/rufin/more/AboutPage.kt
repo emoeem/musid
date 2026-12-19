@@ -17,7 +17,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import app.rufin.rufin.BuildConfig
 import app.rufin.rufin.R
 import app.rufin.rufin.core.about
 import app.rufin.rufin.core.translate
@@ -26,11 +25,12 @@ import app.rufin.rufin.settings.SettingsIcon
 import app.rufin.rufin.settings.SettingsLeads
 import app.rufin.rufin.settings.SettingsPage
 import app.rufin.rufin.settings.SettingsRow
+import app.rufin.rufin.ui.LocalPlayerBottomPadding
 
 /** About Rufin: the app and its version, its version history, the project's links, and who made it and
  *  under which licence. A wide page puts the app beside the lists. */
 @Composable
-internal fun AboutPage(navigate: (MoreDestination) -> Unit) {
+internal fun AboutPage(version: String, navigate: (MoreDestination) -> Unit) {
     val facts = remember { about() }
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
@@ -39,7 +39,7 @@ internal fun AboutPage(navigate: (MoreDestination) -> Unit) {
         Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
             Image(painterResource(R.drawable.app_icon), null, Modifier.padding(bottom = 12.dp).size(88.dp))
             Text("Rufin", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-            Text("v${BuildConfig.VERSION_NAME}", Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium,
+            Text("v$version", Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onSurfaceVariant)
             Text(translate("Thank you for trying out Rufin! If you have problems or suggestions, please open an issue in Github."),
                 Modifier.padding(top = 12.dp).widthIn(max = 300.dp), style = MaterialTheme.typography.bodyMedium,
@@ -66,17 +66,18 @@ internal fun AboutPage(navigate: (MoreDestination) -> Unit) {
         SettingsGroup {
             val credits = listOfNotNull("${translate("Developers")}\n${facts.developers.joinToString("\n") { it.substringBefore(" <") }}",
                 facts.translators.trim().takeIf { it.isNotEmpty() }?.let { "${translate("Translators")}\n$it" },
+                "${translate("Rufin icon")}\n${facts.icon}",
                 "${translate("Avatars")}\n${facts.avatars.joinToString("\n")}").joinToString("\n\n")
             SettingsRow(translate("Credits"), leading = { SettingsIcon("rufin-people-symbolic") },
                 modifier = Modifier.clickable { details = translate("Credits") to credits })
             SettingsRow(translate("Legal"), leading = { SettingsIcon("rufin-copyright-symbolic") },
                 trailing = { Text(facts.copyright, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant) },
-                modifier = Modifier.clickable { details = translate("Legal") to "${facts.copyright}\n\n${facts.license}" })
+                modifier = Modifier.clickable { details = translate("Legal") to "${facts.copyright}\n\n${facts.license}\n\n${facts.trademarks}" })
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         if (maxWidth >= 560.dp) Row(Modifier.fillMaxSize()) {
-            app(Modifier.width(264.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp))
+            app(Modifier.width(264.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + LocalPlayerBottomPadding.current))
             SettingsPage(Modifier.weight(1f), content = rows)
         } else SettingsPage {
             app(Modifier.fillMaxWidth())

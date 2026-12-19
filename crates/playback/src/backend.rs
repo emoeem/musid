@@ -1,5 +1,5 @@
 use crate::{
-    AudioQuality, DecodedFormat, LoudnessNormalization, LoudnessNormalizationScope, OutputTuple,
+    AudioQuality, DecodedFormat, HeldFormat, LoudnessNormalization, LoudnessNormalizationScope,
     PlaybackSettings, VolumeScale,
 };
 use audio_processing::ResolvedStream;
@@ -70,13 +70,47 @@ impl std::fmt::Display for RunId {
     }
 }
 
+/// How the stream that follows joins the one that plays: the plan for one join. Its maker
+/// reads the two tracks; the player carries it out.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum NextTransition {
-    #[default]
-    Gapless,
-    Crossfade {
-        duration_millis: u64,
-    },
+pub struct NextTransition {
+    /// How long the two sound together. None joins them end to start.
+    pub overlap_millis: u64,
+    /// How long the stream that plays fades out, ending with the overlap. None where it is
+    /// left as it is: a track that fades by itself is not faded again.
+    pub fade_out_millis: u64,
+    /// How long the stream that follows fades in from where it starts.
+    pub fade_in_millis: u64,
+    /// Where the stream that plays ends, when that is before its own end: where its sound
+    /// ends.
+    pub out_end_millis: Option<u64>,
+    /// Where the stream that follows starts: where its sound begins.
+    pub in_start_millis: u64,
+}
+
+impl NextTransition {
+    /// The stream that follows starts where the one that plays ends.
+    pub const GAPLESS: Self = Self {
+        overlap_millis: 0,
+        fade_out_millis: 0,
+        fade_in_millis: 0,
+        out_end_millis: None,
+        in_start_millis: 0,
+    };
+
+    /// The two overlap for `millis`, one fading out as the other fades in.
+    pub const fn crossfade(millis: u64) -> Self {
+        Self {
+            overlap_millis: millis,
+            fade_out_millis: millis,
+            fade_in_millis: millis,
+            ..Self::GAPLESS
+        }
+    }
+
+    pub const fn overlaps(&self) -> bool {
+        self.overlap_millis > 0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -87,6 +121,9 @@ pub struct PreparedStream {
     pub artwork_path: Option<Arc<PathBuf>>,
     /// The stream is a video's: its picture can play.
     pub video: bool,
+    /// The file holds a video track, whether its picture plays or not. Looked at for a track
+    /// that plays next.
+    pub video_track: bool,
     /// The video's text subtitles show as its lyrics: of the file's own tracks, the player
     /// picks by itself only those it draws as pictures or typeset.
     pub lyrics_subtitles: bool,
@@ -102,6 +139,7 @@ impl PreparedStream {
             row: None,
             artwork_path: None,
             video: false,
+            video_track: false,
             lyrics_subtitles: false,
             tracks: TrackChoice::default(),
         }
@@ -167,6 +205,16 @@ pub struct BackendAudioSettings {
     pub visualizer_fft_size: u32,
     /// The selected output is held for Rufin alone and takes each stream unchanged.
     pub bit_perfect: bool,
+    /// The rates the held output doesn't play.
+    pub bit_perfect_left_out: Vec<u32>,
+    /// Silence before audio once the held output opens, past what it asks for itself.
+    pub lock_delay_ms: u32,
+    /// What the receiver behind the held output decodes, where the output can't tell.
+    pub receiver_codecs: Vec<crate::ReceiverCodec>,
+    /// The converter behind the held output reads DSD packed into PCM samples (DoP).
+    pub dop: bool,
+    /// The held output plays in its full mode, where it has a basic one beside it.
+    pub full_mode: bool,
 }
 
 impl Default for BackendAudioSettings {
@@ -185,6 +233,7 @@ impl From<PlaybackSettings> for BackendAudioSettings {
     fn from(mut settings: PlaybackSettings) -> Self {
         settings.sanitize();
         let bit_perfect = settings.bit_perfect();
+        let held = settings.held_output_options();
         Self {
             loudness_normalization: settings.loudness_normalization,
             loudness_normalization_scope: settings.loudness_normalization_scope,
@@ -198,6 +247,11 @@ impl From<PlaybackSettings> for BackendAudioSettings {
             visualizer_ignore_volume: settings.visualizer_ignore_volume,
             visualizer_fft_size: settings.visualizer_fft_size,
             bit_perfect,
+            bit_perfect_left_out: held.left_out_rates,
+            lock_delay_ms: held.lock_delay_ms,
+            receiver_codecs: held.receiver_codecs,
+            dop: held.dop,
+            full_mode: held.full_mode && !settings.full_mode_blocked,
         }
     }
 }
@@ -252,6 +306,12 @@ pub enum BackendCommand {
         next: Option<PreparedNext>,
         start_position_millis: u64,
         playback_rate: f64,
+        /// What plays fades out over this long while `current` fades in over it, where the
+        /// output can play the two together; zero stops it at once.
+        skip_fade_millis: u64,
+        /// `current` fades in over this long from where it starts, where it starts by itself:
+        /// a beginning that is cut into its sound.
+        fade_in_millis: u64,
     },
     PrepareNext {
         current_run: RunId,
@@ -275,6 +335,12 @@ pub enum BackendCommand {
         run: RunId,
         position_millis: u64,
     },
+    /// The run's stream was measured, or measured anew, while it plays: its gain moves to
+    /// what `loudness` gives over a few seconds, and playback goes on.
+    SetLoudness {
+        run: RunId,
+        loudness: Option<TrackLoudness>,
+    },
     SetOutputVolume {
         volume: f64,
         volume_scale: VolumeScale,
@@ -285,6 +351,9 @@ pub enum BackendCommand {
     SetVisualizerEnabled(bool),
     /// Whether a picture shows somewhere; a video's picture is decoded only while one does.
     SetPictureEnabled(bool),
+    /// Gives back the output held for bit-perfect playback. A run loaded paused stays paused,
+    /// to start again where it is.
+    Release,
 }
 
 /// Which of a file's tracks play.
@@ -317,13 +386,15 @@ impl BackendCommand {
             | Self::Pause { run }
             | Self::FadeOut { run, .. }
             | Self::Stop { run }
-            | Self::Seek { run, .. } => Some(*run),
+            | Self::Seek { run, .. }
+            | Self::SetLoudness { run, .. } => Some(*run),
             Self::PrepareNext { current_run, .. } => Some(*current_run),
             Self::SetOutputVolume { .. }
             | Self::ConfigureAudio(_)
             | Self::SetPlaybackRate(_)
             | Self::SetVisualizerEnabled(_)
-            | Self::SetPictureEnabled(_) => None,
+            | Self::SetPictureEnabled(_)
+            | Self::Release => None,
         }
     }
 }
@@ -369,13 +440,20 @@ pub enum BackendEvent {
         run: RunId,
         active: bool,
     },
-    /// An output Rufin holds plays this run: what its stream decodes to, the tuple the output
-    /// takes and, once it runs, what the hardware reports.
+    /// An output Rufin holds plays this run: what its stream decodes to, what the output plays
+    /// it as and, once it runs, what the hardware reports.
     DirectOutput {
         run: RunId,
         decoded: DecodedFormat,
-        output: OutputTuple,
-        readback: Option<OutputTuple>,
+        output: HeldFormat,
+        readback: Option<HeldFormat>,
+        /// The output has a level of its own, which Rufin's volume sets.
+        own_volume: bool,
+        /// Compressed audio passes to the receiver with its core only.
+        core_only: bool,
+        /// Another track plays over this run's, or this run's over another: the output
+        /// gets their sum until one of them ends.
+        mixed: bool,
     },
     /// The stream's tags named what it plays or how it is encoded.
     StreamInfo {
@@ -384,6 +462,22 @@ pub enum BackendEvent {
     },
     NextNeeded {
         run: RunId,
+    },
+    /// The player holds the stream of `run` behind the one it plays, and starts it by itself
+    /// where that one ends. Replacing it from here on ends the one that plays without that.
+    NextQueued {
+        run: RunId,
+    },
+    /// The stream read from `uri` buffers: `whole` when it is kept whole in a file while it
+    /// plays, which `StreamBuffered` then follows.
+    StreamBuffers {
+        uri: String,
+        whole: bool,
+    },
+    /// The stream read from `uri` is whole in `file`, until that stream closes.
+    StreamBuffered {
+        uri: String,
+        file: PathBuf,
     },
     NextPreparationFailed {
         current_run: RunId,
@@ -411,6 +505,13 @@ pub enum BackendEvent {
     },
     /// The selected audio output is there again; with none selected, a new one is.
     OutputReturned,
+    /// Another application asks for the output held for bit-perfect playback, which it gets
+    /// once Rufin releases it.
+    ReleaseRequested,
+    /// A session holds an output for bit-perfect playback.
+    OutputHeld {
+        held: crate::HeldOutput,
+    },
     /// The device the system plays to while no output is chosen, by its output id.
     DefaultOutputChanged {
         device: Option<String>,
@@ -447,6 +548,7 @@ pub enum BackendEvent {
     },
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct AudioOutput {
     pub id: String,
     pub name: String,
@@ -475,6 +577,8 @@ pub enum FailureKind {
     DeniedAccess,
     Connection,
     Output,
+    /// The device couldn't switch to its full mode here, and needs replugging.
+    ModeBlocked,
     #[default]
     Unclassified,
 }
@@ -496,6 +600,7 @@ impl FailureKind {
             Self::DeniedAccess => "Access denied",
             Self::Connection => "Couldn't connect to the server",
             Self::Output => "Audio output failed",
+            Self::ModeBlocked => "Replug the device: this phone doesn't let it change mode",
             Self::Unclassified => "Could not play this track",
         }
     }

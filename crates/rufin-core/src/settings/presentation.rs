@@ -145,13 +145,13 @@ pub fn now_playing_labels(
             place.push(localization::tr(msgid("Bitstream")));
         }
         // What a held output does with the samples.
-        place.extend(stream.verdict.as_ref().map(|verdict| {
-            localization::tr(match verdict {
-                playback::OutputVerdict::BitPerfect => msgid("Bit-perfect"),
-                playback::OutputVerdict::Exclusive => msgid("Exclusive"),
-                playback::OutputVerdict::Altered { .. } => msgid("Altered"),
-            })
-        }));
+        place.extend(
+            stream
+                .verdict
+                .as_ref()
+                .map(verdict_label)
+                .map(localization::tr),
+        );
     }
     labels.extend(
         [audio, place]
@@ -162,8 +162,296 @@ pub fn now_playing_labels(
     labels
 }
 
-/// How a held output changed a stream's samples, for its one warning.
-pub fn output_alterations_text(changes: &[playback::Alteration]) -> String {
+fn verdict_label(verdict: &playback::OutputVerdict) -> &'static str {
+    match verdict {
+        playback::OutputVerdict::BitPerfect => msgid("Bit-perfect"),
+        playback::OutputVerdict::Exclusive => msgid("Exclusive"),
+        playback::OutputVerdict::Altered { .. } => msgid("Altered"),
+    }
+}
+
+/// What the playing stream gets from the held output, as the check beside the Bit-perfect
+/// switch shows it; None while nothing plays on a held output.
+pub fn output_check(media: Option<&playback::CurrentMedia>) -> Option<String> {
+    output_verdict(media).map(|line| line.text())
+}
+
+/// How a status line beside the Bit-perfect switch reads: its lead, which a client colors by
+/// its tone, and what follows it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerdictLine {
+    pub label: String,
+    pub tone: VerdictTone,
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VerdictTone {
+    /// Every sample reaches the output unchanged.
+    Unchanged,
+    /// The samples change on their way.
+    Altered,
+    Plain,
+}
+
+impl VerdictLine {
+    pub fn text(&self) -> String {
+        match &self.detail {
+            Some(detail) => format!("{} · {detail}", self.label),
+            None => self.label.clone(),
+        }
+    }
+}
+
+/// What reaches the held output of the playing stream: the verdict, then what changed of an
+/// altered stream, or what an unchanged one plays as.
+pub fn output_verdict(media: Option<&playback::CurrentMedia>) -> Option<VerdictLine> {
+    let stream = media?.stream.as_ref()?;
+    let verdict = stream.verdict.as_ref()?;
+    let label = localization::tr(verdict_label(verdict));
+    Some(match verdict {
+        playback::OutputVerdict::Altered { changes } => VerdictLine {
+            label,
+            tone: VerdictTone::Altered,
+            detail: Some(output_alterations_text(changes)),
+        },
+        _ => VerdictLine {
+            label,
+            tone: if matches!(verdict, playback::OutputVerdict::BitPerfect) {
+                VerdictTone::Unchanged
+            } else {
+                VerdictTone::Plain
+            },
+            detail: stream.held_format.as_ref().map(held_format_text),
+        },
+    })
+}
+
+/// The tip beside the Bit-perfect switch: what holding an output does to everything else on it,
+/// and that the switch is for listening sessions.
+pub fn bit_perfect_tip() -> String {
+    format!(
+        "{} {}",
+        output_holding_text(),
+        localization::tr("This is not meant to be used as an always-on setting.")
+    )
+}
+
+/// Where Rufin's documentation explains bit-perfect playback.
+pub const BIT_PERFECT_DOCS_URL: &str = "https://rufin.app/docs/playback/bit-perfect/";
+
+/// The status beside the Bit-perfect switch of the chosen output: the check under way or why
+/// it failed, then while it plays what reaches the output; nothing otherwise.
+pub fn bit_perfect_row_line(
+    view: Option<&playback::BitPerfectOutputView>,
+    media: Option<&playback::CurrentMedia>,
+) -> Option<VerdictLine> {
+    match view {
+        Some(view) if view.checking || view.failed => Some(VerdictLine {
+            label: view.status.clone(),
+            tone: VerdictTone::Plain,
+            detail: None,
+        }),
+        Some(view) if view.on => output_verdict(media),
+        _ => None,
+    }
+}
+
+/// The status beside the Bit-perfect switch as plain text.
+pub fn bit_perfect_row_status(
+    view: Option<&playback::BitPerfectOutputView>,
+    media: Option<&playback::CurrentMedia>,
+) -> Option<String> {
+    bit_perfect_row_line(view, media).map(|line| line.text())
+}
+
+/// A verdict with what changed, as the check beside the Bit-perfect switch and the output's
+/// setup show it.
+pub fn verdict_text(verdict: &playback::OutputVerdict) -> String {
+    let label = localization::tr(verdict_label(verdict));
+    match verdict {
+        playback::OutputVerdict::Altered { changes } => {
+            format!("{label} · {}", output_alterations_text(changes))
+        }
+        _ => label,
+    }
+}
+
+/// What a held output plays a stream as: "24 bit 96 kHz", "DSD64", or "DSD64 as DoP" where it
+/// carries the DSD packed into PCM samples.
+fn held_format_text(format: &playback::HeldFormat) -> String {
+    match format {
+        playback::HeldFormat::Pcm { tuple } => localization::tr("{bits} bit {rate} kHz")
+            .replace("{bits}", &tuple.valid_bits.to_string())
+            .replace("{rate}", &kilohertz(tuple.rate)),
+        playback::HeldFormat::Dsd { tuple } => dsd_name(tuple.rate),
+        playback::HeldFormat::Dop { tuple } => {
+            localization::tr("{dsd} as DoP").replace("{dsd}", &dsd_name(tuple.rate * 16))
+        }
+    }
+}
+
+/// A DSD rate by its multiple of the CD's: "DSD64". The 48 kHz family's rates read the same.
+fn dsd_name(rate: u32) -> String {
+    let base = if rate % 44_100 == 0 { 44_100 } else { 48_000 };
+    format!("DSD{}", rate / base)
+}
+
+/// What a held output plays unchanged: "16 and 24 bit at 44.1, 48 and 96 kHz", then the DSD it
+/// takes as DSD itself: "DSD64 and DSD128".
+pub fn output_offers(held: &playback::HeldOutput) -> String {
+    let tuples = &held.tuples;
+    let pcm = pcm_offers(tuples);
+    let mut dsd = held
+        .dsd
+        .iter()
+        .map(|tuple| tuple.rate)
+        .filter(|rate| rate % 44_100 == 0)
+        .collect::<Vec<_>>();
+    dsd.sort_unstable();
+    dsd.dedup();
+    if dsd.is_empty() {
+        pcm
+    } else {
+        format!("{pcm}, {}", spoken_list(dsd.into_iter().map(dsd_name)))
+    }
+}
+
+fn pcm_offers(tuples: &[playback::OutputTuple]) -> String {
+    let mut bits = tuples
+        .iter()
+        .map(|tuple| tuple.valid_bits)
+        .collect::<Vec<_>>();
+    bits.sort_unstable();
+    bits.dedup();
+    let mut rates = tuples.iter().map(|tuple| tuple.rate).collect::<Vec<_>>();
+    rates.sort_unstable();
+    rates.dedup();
+    localization::tr("{bits} bit at {rates} kHz")
+        .replace("{bits}", &spoken_list(bits.iter().map(u8::to_string)))
+        .replace(
+            "{rates}",
+            &spoken_list(
+                rates
+                    .iter()
+                    .map(|rate| (f64::from(*rate) / 1000.0).to_string()),
+            ),
+        )
+}
+
+/// The rates an output plays unchanged, short: "Bit-perfect at 44.1 and 48 kHz", or the span
+/// of many: "Bit-perfect at 8–768 kHz".
+fn bit_perfect_at(rates: &[u32]) -> String {
+    let mut rates = rates.to_vec();
+    rates.sort_unstable();
+    rates.dedup();
+    let rates = match rates.as_slice() {
+        [first, .., last] if rates.len() > 3 => localization::tr("{low}–{high}")
+            .replace("{low}", &kilohertz(*first))
+            .replace("{high}", &kilohertz(*last)),
+        _ => spoken_list(rates.iter().map(|rate| kilohertz(*rate))),
+    };
+    localization::tr("Bit-perfect at {rates} kHz").replace("{rates}", &rates)
+}
+
+/// A rate in kilohertz as core words it: "44.1".
+fn kilohertz(rate: u32) -> String {
+    (f64::from(rate) / 1000.0).to_string()
+}
+
+/// "a", "a and b", "a, b and c".
+fn spoken_list(items: impl Iterator<Item = String>) -> String {
+    let items = items.collect::<Vec<_>>();
+    match items.split_last() {
+        Some((last, rest)) if !rest.is_empty() => localization::tr("{first} and {last}")
+            .replace("{first}", &rest.join(", "))
+            .replace("{last}", last),
+        _ => items.join(""),
+    }
+}
+
+/// What holding an output means on this system, and when Rufin lets go of it.
+pub fn output_holding_text() -> String {
+    let holding = if cfg!(target_os = "android") {
+        msgid("While Rufin plays, calls, notifications and alarms aren't heard on this output.")
+    } else if cfg!(target_os = "windows") {
+        msgid(
+            "While Rufin plays, it has this output in exclusive mode and other apps aren't heard on it.",
+        )
+    } else if cfg!(target_os = "linux") {
+        msgid("While Rufin plays, other apps and this sound card's other outputs aren't heard.")
+    } else {
+        msgid("While Rufin plays, other apps aren't heard on this output.")
+    };
+    format!(
+        "{} {}",
+        localization::tr(holding),
+        localization::tr("Rufin lets go of it after 10 seconds paused.")
+    )
+}
+
+/// Why the output played to held can't be held now.
+pub fn unheld_output_text() -> String {
+    localization::tr(if cfg!(target_os = "linux") {
+        msgid("Rufin has no access to this sound card.")
+    } else if cfg!(target_os = "windows") {
+        msgid("This output doesn't allow exclusive mode.")
+    } else {
+        msgid("Rufin can't have this output to itself now.")
+    })
+}
+
+/// The note in place of the outputs Rufin can hold while there are none.
+pub fn no_holdable_output_text() -> String {
+    localization::tr(if cfg!(target_os = "android") {
+        msgid("Connect a USB DAC or USB-C headphone adapter to play bit-perfect.")
+    } else {
+        msgid("No output here can play bit-perfect.")
+    })
+}
+
+/// What a held output's level does: Rufin's volume sets it, or it stays fixed.
+pub fn held_volume_text(own_volume: bool) -> String {
+    localization::tr(if own_volume {
+        msgid("Rufin's volume sets this device's own level.")
+    } else {
+        msgid("Its level is fixed: set the volume on your amplifier or headphones.")
+    })
+}
+
+/// What an output's bit-perfect row says under its name: the check under way, why it failed,
+/// what its last check found it plays unchanged, or that it wasn't checked yet.
+pub fn bit_perfect_status(
+    options: &playback::BitPerfectOptions,
+    step: Option<&playback::OutputSetupStep>,
+    checking: bool,
+) -> String {
+    match step {
+        Some(playback::OutputSetupStep::Failed { reason }) => reason.clone(),
+        _ if checking => localization::tr("Checking with a test tone..."),
+        Some(playback::OutputSetupStep::Checked { facts }) => bit_perfect_at(&facts.rates),
+        Some(playback::OutputSetupStep::Checking) | None => match &options.checked {
+            Some(held) => {
+                let rates = held
+                    .tuples
+                    .iter()
+                    .map(|tuple| tuple.rate)
+                    .collect::<Vec<_>>();
+                bit_perfect_at(&rates)
+            }
+            None => localization::tr("Not checked yet"),
+        },
+    }
+}
+
+/// The one warning a stream the held output alters gets.
+pub fn output_altered_notice(changes: &[playback::Alteration]) -> String {
+    localization::tr("Not bit-perfect: {changes}")
+        .replace("{changes}", &output_alterations_text(changes))
+}
+
+/// How a held output changed a stream's samples.
+fn output_alterations_text(changes: &[playback::Alteration]) -> String {
     changes
         .iter()
         .map(|change| match *change {
@@ -182,6 +470,8 @@ pub fn output_alterations_text(changes: &[playback::Alteration]) -> String {
                     .replace("{from}", &from.to_string())
                     .replace("{to}", &to.to_string())
             }
+            playback::Alteration::CoreOnly => localization::tr("Core stream only"),
+            playback::Alteration::Mixed => localization::tr("Mixed with another track"),
         })
         .collect::<Vec<_>>()
         .join(" · ")
@@ -215,6 +505,51 @@ pub fn home_block_title(value: HomeBlockKind) -> &'static str {
         HomeBlockKind::RecentlyPlayed => msgid("Recently played"),
         HomeBlockKind::RecentlyReleased => msgid("Recently released"),
         HomeBlockKind::Genres => msgid("Featured genres"),
+    }
+}
+
+pub fn search_section_title(section: library::SearchSection) -> &'static str {
+    use library::SearchSection;
+    match section {
+        SearchSection::Tracks => msgid("Tracks"),
+        SearchSection::Albums => msgid("Albums"),
+        SearchSection::Artists => msgid("Artists"),
+        SearchSection::AlbumArtists => msgid("Album Artists"),
+        SearchSection::Genres => msgid("Genres"),
+        SearchSection::Moods => msgid("Moods"),
+        SearchSection::Playlists => msgid("Playlists"),
+        SearchSection::SmartPlaylists => msgid("Smart Playlists"),
+        SearchSection::Stations => msgid("Stations"),
+    }
+}
+
+/// The icon of a Search section: the one its page has in the sidebar.
+pub fn search_section_icon(section: library::SearchSection) -> &'static str {
+    use crate::settings::SidebarRouteItem as Item;
+    use library::SearchSection;
+    let item = match section {
+        SearchSection::Tracks => Item::Tracks,
+        SearchSection::Albums => Item::Albums,
+        SearchSection::Artists => Item::Artists,
+        SearchSection::AlbumArtists => Item::AlbumArtists,
+        SearchSection::Genres => Item::Genres,
+        SearchSection::Moods => Item::Moods,
+        SearchSection::Playlists => Item::Playlists,
+        SearchSection::SmartPlaylists => Item::SmartPlaylists,
+        SearchSection::Stations => Item::Radio,
+    };
+    crate::route::sidebar_route_descriptor(item).icon_name
+}
+
+/// The name of where Search looks, and what it says of it.
+pub fn search_scope_text(scope: crate::settings::app::SearchScope) -> (&'static str, &'static str) {
+    use crate::settings::app::SearchScope;
+    match scope {
+        SearchScope::Live => (
+            msgid("Live"),
+            msgid("The current source's server, then Rufin's library"),
+        ),
+        SearchScope::Full => (msgid("Full"), msgid("Rufin's library of every source")),
     }
 }
 
@@ -272,6 +607,14 @@ pub const ARTIST_RELEASE_TITLES: [&str; library::ARTIST_RELEASE_GROUPS] = [
     msgid("Appears On"),
 ];
 
+/// The title of an artist page's track section, over it and on the page that lists it.
+pub fn artist_track_section_title(section: crate::view::ArtistTrackSection) -> &'static str {
+    match section {
+        crate::view::ArtistTrackSection::Favorites => msgid("Favorite tracks"),
+        crate::view::ArtistTrackSection::Other => msgid("Other tracks"),
+    }
+}
+
 /// The title a list's sort choice shows for `field`.
 pub fn library_sort_title(key: LibraryListKey, field: LibraryField) -> &'static str {
     if key == LibraryListKey::PlaylistTracks && field == LibraryField::RowIndex {
@@ -313,6 +656,7 @@ pub fn library_field_title(value: LibraryField) -> &'static str {
         LibraryField::ReleaseDate => msgid("Release date"),
         LibraryField::DateAdded => msgid("Date added"),
         LibraryField::DateModified => msgid("Date modified"),
+        LibraryField::DateFavorited => msgid("Date favorited"),
         LibraryField::LastPlayed => msgid("Last played"),
         LibraryField::PlayCount => msgid("Plays"),
         LibraryField::UserRating => msgid("Rating"),
@@ -332,6 +676,9 @@ pub fn library_field_title(value: LibraryField) -> &'static str {
         LibraryField::AlbumCount => msgid("Albums"),
         LibraryField::Duration => msgid("Duration"),
         LibraryField::Favorite => msgid("Favorite"),
+        LibraryField::LoudnessRange => msgid("Loudness range"),
+        LibraryField::Integrity => msgid("Integrity"),
+        LibraryField::DecodedLength => msgid("Decoded length"),
         LibraryField::Tools => msgid("Tools"),
     }
 }
@@ -528,8 +875,41 @@ pub fn track_row_field(row: &TrackRow, field: LibraryField) -> String {
             .join(", "),
         LibraryField::Duration => format_duration((row.duration_millis.max(0) / 1_000) as u32),
         LibraryField::Favorite => favorite_text(row.state.favorite),
+        LibraryField::DateFavorited => display_unix_date(row.state.favorited_at),
+        LibraryField::LoudnessRange => (row.measured.loudness_range)
+            .map(|range| format!("{range:.1} LU"))
+            .unwrap_or_default(),
+        LibraryField::Integrity => row
+            .measured
+            .integrity
+            .map(integrity_text)
+            .unwrap_or_default(),
+        LibraryField::DecodedLength => (row.measured.decoded_micros)
+            .map(format_exact_duration)
+            .unwrap_or_default(),
         _ => String::new(),
     }
+}
+
+/// How the decode of a track's audio ended, as its row says it.
+pub fn integrity_text(outcome: library::DecodeOutcome) -> String {
+    use library::DecodeOutcome as Outcome;
+    match outcome {
+        Outcome::Complete => localization::tr("OK"),
+        Outcome::CutShort => localization::tr("Cut short"),
+        Outcome::Damaged => localization::tr("Damaged"),
+    }
+}
+
+/// A length to the millisecond: `3:25.040`.
+pub fn format_exact_duration(micros: u64) -> String {
+    let millis = micros / 1_000;
+    format!(
+        "{}:{:02}.{:03}",
+        millis / 60_000,
+        millis / 1_000 % 60,
+        millis % 1_000
+    )
 }
 
 /// A list row's text for one field: what its card label or column shows.
@@ -570,10 +950,12 @@ pub fn album_field(album: &library::AlbumRow, field: LibraryField) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         LibraryField::Favorite => favorite_text(album.state.favorite),
+        LibraryField::DateFavorited => display_unix_date(album.state.favorited_at),
         LibraryField::SongCount => track_count_text(album.summary.track_count.max(0) as u64),
         LibraryField::Duration => {
             format_duration((album.summary.duration_millis.max(0) / 1_000) as u32)
         }
+        LibraryField::Source => album.source_name.clone(),
         _ => String::new(),
     }
 }
@@ -585,8 +967,10 @@ pub fn artist_field(artist: &library::ArtistRow, field: LibraryField) -> String 
         LibraryField::PlayCount => count(artist.state.play_count),
         LibraryField::UserRating => stored_rating(artist.state.rating),
         LibraryField::Favorite => favorite_text(artist.state.favorite),
+        LibraryField::DateFavorited => display_unix_date(artist.state.favorited_at),
         LibraryField::AlbumCount => album_count_text(artist.summary.album_count.max(0) as u64),
         LibraryField::SongCount => track_count_text(artist.summary.track_count.max(0) as u64),
+        LibraryField::Source => artist.source_name.clone(),
         _ => String::new(),
     }
 }
@@ -721,7 +1105,7 @@ pub fn optional_year(year: Option<i64>) -> String {
 
 pub fn display_unix_date(value: Option<i64>) -> String {
     value
-        .and_then(|value| glib::DateTime::from_unix_local(value).ok())
+        .and_then(crate::local_time::at)
         .and_then(|value| value.format("%Y-%m-%d %H:%M").ok())
         .map(|value| value.to_string())
         .unwrap_or_default()
@@ -763,4 +1147,109 @@ mod tests {
         assert_eq!(super::format_duration_units(743), "12m 23s");
         assert_eq!(super::format_duration_units(4_421), "1h 13m 41s");
     }
+}
+
+/// An output's name in the output pickers. `own` is the stream of the page that asks, which
+/// it calls itself by.
+pub fn playback_output_title(output: &playback::PlaybackOutput, own: Option<&str>) -> String {
+    match output {
+        playback::PlaybackOutput::Local => localization::tr("This device"),
+        playback::PlaybackOutput::Stream(stream) if Some(stream.id.as_str()) == own => {
+            localization::tr("This browser")
+        }
+        playback::PlaybackOutput::Stream(stream) => stream.name.clone(),
+        playback::PlaybackOutput::Remote(remote) => remote.name.clone(),
+    }
+}
+
+/// What an output is, beside its name in the output pickers.
+pub fn playback_output_kind(output: &playback::PlaybackOutput) -> Option<String> {
+    Some(match output {
+        playback::PlaybackOutput::Local => return None,
+        playback::PlaybackOutput::Stream(stream) => match stream.kind {
+            playback::StreamKind::Browser => localization::tr("Browser"),
+            playback::StreamKind::Renderer => localization::tr("UPnP"),
+        },
+        playback::PlaybackOutput::Remote(remote) => match remote.protocol {
+            playback::RemoteOutputProtocol::Upnp => localization::tr("UPnP"),
+            playback::RemoteOutputProtocol::GoogleCast => localization::tr("Google Cast"),
+            playback::RemoteOutputProtocol::PlexCompanion => "Plex Companion".into(),
+            playback::RemoteOutputProtocol::RufinConnect => localization::tr("Rufin Connect"),
+        },
+    })
+}
+
+/// The switch under a UPnP renderer that plays the engine's own stream, as one live stream.
+/// The widest shape a video gives the bottom bar's cover; a wider video fits inside it.
+pub const BAR_VIDEO_WIDEST: f32 = 16.0 / 9.0;
+
+pub fn live_route_title() -> String {
+    localization::tr("Play through Rufin")
+}
+
+/// What the live route changes, under its switch.
+pub fn live_route_subtitle() -> String {
+    localization::tr(
+        "Gapless, crossfades and the equalizer play as here; the renderer shows one title and starts again after a skip",
+    )
+}
+
+/// The words of the renderers added by address: their group, their rows and their dialog.
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct AddedRendererTexts {
+    pub group_title: String,
+    pub group_description: String,
+    pub add: String,
+    pub add_by_address: String,
+    pub add_title: String,
+    pub edit_title: String,
+    pub prompt: String,
+    pub address: String,
+    pub save: String,
+    pub checking: String,
+    pub unreachable: String,
+    pub unreachable_from_host: String,
+    pub local_name_warning: String,
+}
+
+pub fn added_renderer_texts() -> AddedRendererTexts {
+    AddedRendererTexts {
+        group_title: localization::tr("Renderers by address"),
+        group_description: localization::tr(
+            "UPnP renderers and Cast devices Rufin reaches directly, for ones on another network that discovery can't find. Shared with devices paired through Rufin Connect.",
+        ),
+        add: localization::tr("Add renderer"),
+        add_by_address: localization::tr("Add renderer by address"),
+        add_title: localization::tr("Add renderer"),
+        edit_title: localization::tr("Edit renderer"),
+        prompt: localization::tr("Enter the renderer’s IP address, hostname or description URL."),
+        address: localization::tr("Address"),
+        save: localization::tr("Save"),
+        checking: localization::tr("Checking..."),
+        unreachable: localization::tr("Not reachable from this device"),
+        unreachable_from_host: localization::tr("Not reachable from the host"),
+        local_name_warning: localization::tr(
+            "Names ending in .local only resolve on the renderer’s own network, so paired devices elsewhere may not reach it.",
+        ),
+    }
+}
+
+/// "Looking for a renderer at {address}...", while the dialog asks it.
+pub fn looking_for_renderer(address: &str) -> String {
+    localization::tr_with(
+        "Looking for a renderer at {address}...",
+        &[("address", address)],
+    )
+}
+
+/// Whether `entry` names a host by multicast DNS, which stops at the network's edge.
+pub fn is_local_name(entry: &str) -> bool {
+    let host = url::Url::parse(entry)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_else(|| entry.split(':').next().unwrap_or(entry).to_string());
+    host.trim_end_matches('.')
+        .to_ascii_lowercase()
+        .ends_with(".local")
 }

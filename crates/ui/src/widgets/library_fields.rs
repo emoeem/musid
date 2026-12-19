@@ -114,7 +114,7 @@ impl TrackPresentation for std::sync::Arc<QueueRow> {
 }
 
 pub fn add_field_skeleton_class(widget: &impl IsA<gtk::Widget>, field: LibraryField) {
-    if field == LibraryField::Duration {
+    if matches!(field, LibraryField::Duration | LibraryField::DecodedLength) {
         widget.add_css_class("tabular-numeric");
     }
     let class = match field {
@@ -127,6 +127,7 @@ pub fn add_field_skeleton_class(widget: &impl IsA<gtk::Widget>, field: LibraryFi
         LibraryField::ReleaseDate
         | LibraryField::DateAdded
         | LibraryField::DateModified
+        | LibraryField::DateFavorited
         | LibraryField::LastPlayed => "skeleton-date",
         _ => return,
     };
@@ -249,7 +250,7 @@ pub fn column_width(field: LibraryField) -> i32 {
         | LibraryField::Genre
         | LibraryField::Grouping => 220,
         LibraryField::ReleaseDate | LibraryField::DateAdded | LibraryField::DateModified => 118,
-        LibraryField::LastPlayed => 148,
+        LibraryField::LastPlayed | LibraryField::DateFavorited => 148,
         LibraryField::PlayCount => play_count_column_width(),
         LibraryField::UserRating | LibraryField::SongCount | LibraryField::AlbumCount => 96,
         LibraryField::Year

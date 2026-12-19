@@ -6,11 +6,12 @@ use gstreamer as gst;
 use gstreamer_audio as gst_audio;
 use gstreamer_audio::gst_base::subclass::prelude::*;
 use gstreamer_audio::subclass::prelude::*;
+use parking_lot::Mutex;
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
 
 /// Settings glide, and layouts crossfade, over this long.
-const GLIDE_MS: u64 = 50;
+pub(super) const GLIDE_MS: u64 = 50;
 
 /// Simper's trapezoidal state-variable filter. Its output mixes give the RBJ cookbook
 /// responses, and it stays stable while its coefficients move, so settings glide every sample.
@@ -245,6 +246,17 @@ impl Chain {
             *sample = value * self.gain;
         }
     }
+
+    /// Silence decays the filter state into subnormal numbers that cycle without reaching
+    /// zero, and x86 computes those in microcode at many times the cost. Below -400 dBFS a
+    /// state is silent, so it becomes zero.
+    fn flush_silence(&mut self) {
+        for value in self.history.iter_mut().flatten() {
+            if value.abs() < 1e-20 {
+                *value = 0.0;
+            }
+        }
+    }
 }
 
 struct State {
@@ -255,6 +267,7 @@ struct State {
     /// The outgoing layout and how many frames it has faded.
     fading: Option<(Chain, usize)>,
     running: bool,
+    /// The frame being processed, then the outgoing layout's copy of it; kept between blocks.
     scratch: Vec<f64>,
 }
 
@@ -305,19 +318,20 @@ impl State {
     fn process(&mut self, data: &mut [u8]) {
         let glide = self.glide();
         let channels = self.channels.max(1);
-        let mut frame = vec![0.0; channels];
-        self.scratch.resize(channels, 0.0);
+        let mut scratch = std::mem::take(&mut self.scratch);
+        scratch.resize(channels * 2, 0.0);
+        let (frame, outgoing_frame) = scratch.split_at_mut(channels);
         for bytes in data.chunks_exact_mut(channels * 8) {
             for (sample, bytes) in frame.iter_mut().zip(bytes.chunks_exact(8)) {
                 *sample = f64::from_ne_bytes(bytes.try_into().unwrap());
             }
             if let Some((outgoing, faded)) = &mut self.fading {
-                self.scratch.copy_from_slice(&frame);
-                outgoing.process(&mut self.scratch, glide);
-                self.current.process(&mut frame, glide);
+                outgoing_frame.copy_from_slice(frame);
+                outgoing.process(outgoing_frame, glide);
+                self.current.process(frame, glide);
                 *faded += 1;
                 let t = *faded as f64 / glide as f64;
-                for (sample, old) in frame.iter_mut().zip(&self.scratch) {
+                for (sample, old) in frame.iter_mut().zip(outgoing_frame.iter()) {
                     *sample = old + (*sample - old) * t;
                 }
                 if *faded >= glide {
@@ -325,12 +339,17 @@ impl State {
                     self.apply();
                 }
             } else {
-                self.current.process(&mut frame, glide);
+                self.current.process(frame, glide);
             }
             for (sample, bytes) in frame.iter().zip(bytes.chunks_exact_mut(8)) {
                 bytes.copy_from_slice(&sample.to_ne_bytes());
             }
         }
+        self.current.flush_silence();
+        if let Some((outgoing, _)) = &mut self.fading {
+            outgoing.flush_silence();
+        }
+        self.scratch = scratch;
     }
 }
 
@@ -347,7 +366,7 @@ impl SvfEqualizer {
     /// Glides to `design` when its layout matches what runs, and crossfades otherwise.
     /// `None` crossfades to the input, which then passes through untouched.
     pub(super) fn set_design(&self, design: Option<Design>) {
-        let mut state = self.imp().state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = self.imp().state.lock();
         state.target = design;
         state.apply();
     }
@@ -392,7 +411,7 @@ mod imp {
         const TRANSFORM_IP_ON_PASSTHROUGH: bool = false;
 
         fn stop(&self) -> Result<(), gst::ErrorMessage> {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = self.state.lock();
             state.running = false;
             state.apply();
             Ok(())
@@ -402,7 +421,7 @@ mod imp {
             &self,
             buffer: &mut gst::BufferRef,
         ) -> Result<gst::FlowSuccess, gst::FlowError> {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = self.state.lock();
             state.running = true;
             let glide = state.glide();
             if state.fading.is_none() && state.current.is_identity(glide) {
@@ -425,7 +444,7 @@ mod imp {
         }
 
         fn setup(&self, info: &gst_audio::AudioInfo) -> Result<(), gst::LoggableError> {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = self.state.lock();
             let channels = info.channels() as usize;
             if state.rate != info.rate() || state.channels != channels {
                 state.rate = info.rate();
@@ -524,6 +543,70 @@ mod tests {
             }
         }
         assert!(peak < 1.5, "peak {peak}");
+    }
+
+    /// A stream sounds the same however it is cut into blocks, through a crossfade too.
+    #[test]
+    fn block_sizes_do_not_change_the_output() {
+        let render = |frames: usize| {
+            let mut state = State {
+                rate: 48_000,
+                channels: 2,
+                ..Default::default()
+            };
+            state.target = Some(Design::new(
+                &[filter(FilterKind::Peak, 6.0, 2.0)],
+                -6.0,
+                48_000,
+            ));
+            state.apply();
+            state.running = true;
+            state.target = Some(Design::new(
+                &[
+                    filter(FilterKind::LowShelf, 4.0, 0.7),
+                    filter(FilterKind::Peak, -3.0, 1.0),
+                ],
+                0.0,
+                48_000,
+            ));
+            state.apply();
+            let mut bytes: Vec<u8> = (0..9600)
+                .flat_map(|n| (f64::from(n) * 0.37).sin().to_ne_bytes())
+                .collect();
+            for block in bytes.chunks_mut(frames * 16) {
+                state.process(block);
+            }
+            bytes
+        };
+        assert!(render(4800) == render(7));
+    }
+
+    /// Silence after a sound leaves no subnormal state behind to compute on.
+    #[test]
+    fn silence_settles_to_zero() {
+        let mut state = State {
+            rate: 48_000,
+            channels: 2,
+            ..Default::default()
+        };
+        let mut low = filter(FilterKind::Peak, 6.0, 1.41);
+        low.frequency_hz = 31.0;
+        state.target = Some(Design::new(
+            &[low, filter(FilterKind::HighShelf, -4.0, 0.7)],
+            0.0,
+            48_000,
+        ));
+        state.apply();
+        state.running = true;
+        let mut impulse = [1.0_f64, 1.0].map(f64::to_ne_bytes).concat();
+        state.process(&mut impulse);
+        let mut block = vec![0_u8; 1024 * 16];
+        for _ in 0..96 {
+            block.fill(0);
+            state.process(&mut block);
+        }
+        assert!(state.current.history.iter().flatten().all(|v| *v == 0.0));
+        assert!(block.iter().all(|b| *b == 0));
     }
 
     /// Saved presets keep their sound: the cookbook biquads the GStreamer bank ran.

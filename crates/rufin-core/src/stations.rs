@@ -2,7 +2,8 @@
 //! keeps none shows the ones Rufin keeps. `radio-stations/` is Rufin's list: it gives a station
 //! its description, genres, picture and channels, and suggests the ones not added yet.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use parking_lot::Mutex;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use library::{
@@ -304,6 +305,20 @@ impl Keeper {
 fn playing_stream(playback: &PlaybackOwner) -> Option<(String, Arc<playback::CurrentMedia>)> {
     let media = playback.current_media()?;
     Some((library::station_stream(&media.id.media_uri)?, media))
+}
+
+/// The stations of Store rows `keys`, in their order, as the Radio page shows them: those a
+/// search found. A row gone since is left out.
+pub(crate) async fn found(
+    owner: &SourceOwner,
+    keys: &[i64],
+) -> library::LibraryResult<Vec<Station>> {
+    let rows = owner.shared.catalog.stations().await?;
+    Ok(keys
+        .iter()
+        .filter_map(|key| rows.iter().find(|row| row.station_key == *key))
+        .map(|row| station_of(owner, Some(row), &row.stream_url, None))
+        .collect())
 }
 
 fn station_of(
@@ -1140,9 +1155,7 @@ impl Heard {
     /// Notes the current item: a station's newly announced song joins the list, and another
     /// station or a track starts it again.
     pub(crate) fn note(heard: &Mutex<Self>, media: Option<&playback::CurrentMedia>) {
-        let mut heard = heard
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut heard = heard.lock();
         let Some((media, live)) = media.and_then(|media| Some((media, media.live.as_ref()?)))
         else {
             *heard = Self::default();
@@ -1175,11 +1188,7 @@ impl Heard {
     }
 
     pub(crate) fn songs(heard: &Mutex<Self>) -> Vec<HeardSong> {
-        heard
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .songs
-            .clone()
+        heard.lock().songs.clone()
     }
 }
 

@@ -1,3 +1,8 @@
+//! Translation at runtime for every client: finding the compiled catalogs, choosing the language
+//! from the saved preference or the system, and `tr`/`trn` lookups in the `rufin` domain. Android
+//! installs its catalogs from the app (`install_catalogs`). The template and catalogs are in
+//! `locales/`: `xtask` extracts the template and translators own the catalogs.
+
 use std::{
     collections::BTreeSet,
     env, fs,
@@ -7,7 +12,15 @@ use std::{
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
-pub use android::{install_catalogs, tr, trn};
+use android as platform;
+#[cfg(target_os = "android")]
+pub use android::{install_catalogs, set_catalog_source};
+mod locale_name;
+mod request;
+pub use request::{
+    InLanguage, Language, accepted_language, carried, current_language, current_tag, in_language,
+    language, with_language,
+};
 
 pub const DOMAIN: &str = "rufin";
 const ENGLISH_LANGUAGE_PREFERENCE: &str = "en";
@@ -60,6 +73,7 @@ const LANGUAGE_NAMES: &[(&str, &str)] = &[
     ("nn", "Norsk nynorsk"),
     ("pl", "Polski"),
     ("pt", "Português"),
+    ("pt_BR", "Português (Brasil)"),
     ("ro", "Română"),
     ("ru", "Русский"),
     ("sk", "Slovenčina"),
@@ -72,6 +86,8 @@ const LANGUAGE_NAMES: &[(&str, &str)] = &[
     ("uk", "Українська"),
     ("vi", "Tiếng Việt"),
     ("zh", "中文"),
+    ("zh_Hans", "简体中文"),
+    ("zh_Hant", "繁體中文"),
 ];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -131,6 +147,38 @@ pub fn process_language(saved_language_preference: &str) -> Option<String> {
     (language != SYSTEM_LANGUAGE_PREFERENCE).then_some(language)
 }
 
+/// The `LANGUAGE` value for the language Rufin chose: its catalog's installed name.
+pub fn process_locale(saved_language_preference: &str) -> Option<String> {
+    process_language(saved_language_preference)
+        .map(|language| locale_name::installed_name(&language).to_string())
+}
+
+/// Points GTK's and libadwaita's translations at the catalogs a package bundles beside Rufin's,
+/// for the language Rufin chose. The Flatpak runtime carries only the system's languages.
+/// Call it once both have bound their own, which they do as they initialize.
+#[cfg(not(target_os = "android"))]
+pub fn bind_toolkit_catalogs(saved_language_preference: &str) -> Result<(), String> {
+    let Some(locale) = process_locale(saved_language_preference) else {
+        return Ok(());
+    };
+    let localedir = locale_dir();
+    for domain in ["gtk40", "libadwaita"] {
+        let catalog = localedir
+            .join(&locale)
+            .join("LC_MESSAGES")
+            .join(format!("{domain}.mo"));
+        if catalog.is_file() {
+            gettextrs::bindtextdomain(domain, &localedir).map_err(|error| {
+                format!(
+                    "could not bind {domain} translations at {}: {error}",
+                    localedir.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
 fn selected_language_preference(
     saved_language_preference: &str,
     environment_override: Option<&str>,
@@ -186,19 +234,21 @@ pub fn language_option_index(options: &[LanguageOption], language_preference: &s
 /// wherever a message means the app itself, in every language.
 const SOURCE_PRODUCT_NAME: &str = "Rufin";
 
-#[cfg(not(target_os = "android"))]
+/// `message` in the language of the work at hand: a request's, else the process's.
 pub fn tr(message: &str) -> String {
-    with_product_name(gettextrs::dgettext(DOMAIN, message))
+    with_product_name(
+        current_language()
+            .and_then(|language| language.gettext(message))
+            .unwrap_or_else(|| platform::tr(message)),
+    )
 }
 
-#[cfg(not(target_os = "android"))]
 pub fn trn(singular: &str, plural: &str, count: u64) -> String {
-    with_product_name(gettextrs::dngettext(
-        DOMAIN,
-        singular,
-        plural,
-        count.min(u64::from(u32::MAX)) as u32,
-    ))
+    with_product_name(
+        current_language()
+            .and_then(|language| language.ngettext(singular, plural, count))
+            .unwrap_or_else(|| platform::trn(singular, plural, count)),
+    )
 }
 
 /// Puts the display name where a message still names the app as its source does. A language
@@ -208,6 +258,32 @@ pub(crate) fn with_product_name(text: String) -> String {
         return text;
     }
     text.replace(SOURCE_PRODUCT_NAME, app_identity::DISPLAY_NAME)
+}
+
+/// The process's catalogs on the desktop, and a request's.
+#[cfg(not(target_os = "android"))]
+mod platform {
+    pub(crate) fn tr(message: &str) -> String {
+        gettextrs::dgettext(super::DOMAIN, message)
+    }
+
+    pub(crate) fn trn(singular: &str, plural: &str, count: u64) -> String {
+        gettextrs::dngettext(
+            super::DOMAIN,
+            singular,
+            plural,
+            count.min(u64::from(u32::MAX)) as u32,
+        )
+    }
+
+    /// A language's compiled catalog, read where the process reads its own.
+    pub(crate) fn request_catalog(id: &str) -> Option<String> {
+        let path = super::locale_dir()
+            .join(super::locale_name::installed_name(id))
+            .join("LC_MESSAGES")
+            .join(format!("{}.mo", super::DOMAIN));
+        super::request::mo_as_po(&std::fs::read(path).ok()?)
+    }
 }
 
 pub fn tr_with(message: &str, args: &[(&str, &str)]) -> String {
@@ -393,7 +469,10 @@ fn collect_mo_language_ids(localedir: &Path, ids: &mut BTreeSet<String>) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.join("LC_MESSAGES").join("rufin.mo").is_file()
-            && let Some(id) = entry.file_name().to_str().map(sanitize_language_preference)
+            && let Some(id) = entry
+                .file_name()
+                .to_str()
+                .map(|name| sanitize_language_preference(locale_name::catalog_name(name)))
             && id != SYSTEM_LANGUAGE_PREFERENCE
         {
             ids.insert(id);
@@ -421,11 +500,15 @@ fn collect_po_language_ids(localedir: &Path, ids: &mut BTreeSet<String>) {
     }
 }
 
+/// The catalog's own name for its language: its full id's, else its language code's.
 fn language_display_name(id: &str) -> String {
-    let code = language_code(id);
-    LANGUAGE_NAMES
-        .iter()
-        .find_map(|(language, name)| (*language == code).then_some((*name).to_string()))
+    let named = |wanted: &str| {
+        LANGUAGE_NAMES
+            .iter()
+            .find_map(|(language, name)| (*language == wanted).then_some((*name).to_string()))
+    };
+    named(id)
+        .or_else(|| named(language_code(id)))
         .unwrap_or_else(|| id.to_string())
 }
 

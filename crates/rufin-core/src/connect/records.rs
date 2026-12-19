@@ -1,10 +1,10 @@
 //! What each record kind encodes from the Store and settings, the diff that records this
 //! device's changes, and the apply of rows other devices wrote. A row holds its value only
 //! for kinds that live nowhere else; the others are encoded again when a row leaves.
+use parking_lot::Mutex;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    io::{Read as _, Write as _},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Weak},
 };
 
 use base64::Engine as _;
@@ -14,17 +14,19 @@ use rufin_connect::store::{self, Cursor, Row, Select, Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::{ConnectOwner, session::SessionValue};
+use super::{ConnectOwner, session::Recorded};
 use crate::settings::{
-    ConfiguredSource, load_provider_secret, read_scrobbling, seal_credential, store_scrobbling,
+    AgeKey, ConfiguredSource, load_provider_secret, read_scrobbling, seal_credential,
+    store_scrobbling,
 };
 use crate::string_error;
 
 const PAGE: usize = 512;
 /// Received rows apply kind by kind in this order, so parents come before their children.
-const ORDER: [&str; 16] = [
+const ORDER: [&str; 17] = [
     "device",
     "setting",
+    "station",
     "folder",
     "playlist",
     "smart",
@@ -43,7 +45,8 @@ const ORDER: [&str; 16] = [
 /// Kinds a full pass compares item by item, and whether an item that is gone leaves a
 /// tombstone. Listens and analysis results are compared by id: their values do not change
 /// once recorded, and reading every waveform at each start costs too much.
-const COMPARED: [(&str, bool); 10] = [
+const COMPARED: [(&str, bool); 11] = [
+    ("station", true),
     ("state", true),
     ("pair", true),
     ("lyrics", true),
@@ -58,7 +61,7 @@ const COMPARED: [(&str, bool); 10] = [
 ];
 /// Kinds whose rows hold their value. This device's own queue is encoded when it is sent.
 const BODIES: [&str; 3] = ["device", "session", "queue"];
-const PREFERENCES: [&str; 8] = [
+const PREFERENCES: [&str; 9] = [
     "prefer_distinct_track_covers",
     "half_stars",
     "use_sort_tags",
@@ -67,6 +70,7 @@ const PREFERENCES: [&str; 8] = [
     "external_metadata_enabled",
     "sidebar.pins",
     "lyrics.suppressed_auto_lyrics",
+    "cast_renderers",
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -125,6 +129,9 @@ struct StateValue {
     favorite: Option<bool>,
     rating: Option<i64>,
     changed_at: Option<i64>,
+    /// When the favorite was made; peers before it send none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    favorited_at: Option<i64>,
 }
 
 /// The video a person paired a track with, or none where they took its video away.
@@ -198,11 +205,24 @@ struct ArtworkValue {
     bytes: Option<String>,
 }
 
+/// What analysis holds for one audio. A device from before a kind was kept sends none of it,
+/// and reads none of it. Bytes travel as hex.
 #[derive(Serialize, Deserialize)]
 struct AnalysisValue {
+    /// Integrated loudness and true peak.
     loudness: Option<(Option<f64>, Option<f64>)>,
-    waveform: Option<Vec<(f64, f64)>>,
+    /// With `loudness`: its range and its gating blocks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    loudness_range: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    loudness_blocks: Option<String>,
+    /// The seekbar outline. Devices before it sent `waveform`, pairs of numbers, which is
+    /// not read: those outlines are drawn again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outline: Option<String>,
     fingerprint: Option<FingerprintValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decoded: Option<library::Decoded>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -281,13 +301,13 @@ pub(super) struct Records {
     owner: Weak<ConnectOwner>,
     pub(super) store: Store,
     pub(super) device: String,
-    key: age::x25519::Identity,
+    key: AgeKey,
     pub(super) catalog: Arc<library::Catalog>,
     /// Diff passes and applies run one at a time, so the pass after an apply finds its rows.
     work: tokio::sync::Mutex<()>,
     devices: Mutex<BTreeMap<String, DeviceValue>>,
-    /// The stored session records by device, this one included.
-    pub(super) sessions: tokio::sync::watch::Sender<BTreeMap<String, SessionValue>>,
+    /// The stored session records by device, this one included, with the clock of their row.
+    pub(super) sessions: tokio::sync::watch::Sender<BTreeMap<String, Recorded>>,
 }
 
 impl Records {
@@ -295,7 +315,7 @@ impl Records {
         owner: &Arc<ConnectOwner>,
         store: Store,
         device: String,
-        key: age::x25519::Identity,
+        key: AgeKey,
     ) -> Arc<Self> {
         Arc::new(Self {
             owner: Arc::downgrade(owner),
@@ -316,30 +336,16 @@ impl Records {
     }
 
     pub(super) fn key_text(&self) -> String {
-        use age::secrecy::ExposeSecret;
-        self.key.to_string().expose_secret().to_owned()
+        self.key.text()
     }
 
     /// Encrypts to the profile key.
     pub(super) fn encrypt(&self, bytes: &[u8]) -> Result<Vec<u8>, String> {
-        let recipient = self.key.to_public();
-        let mut output =
-            age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
-                .map_err(string_error)?
-                .wrap_output(Vec::new())
-                .map_err(string_error)?;
-        output.write_all(bytes).map_err(string_error)?;
-        output.finish().map_err(string_error)
+        self.key.seal(bytes)
     }
 
     pub(super) fn decrypt(&self, bytes: &[u8]) -> Result<Vec<u8>, String> {
-        let mut input = age::Decryptor::new(bytes)
-            .map_err(string_error)?
-            .decrypt(std::iter::once(&self.key as &dyn age::Identity))
-            .map_err(string_error)?;
-        let mut plain = Vec::new();
-        input.read_to_end(&mut plain).map_err(string_error)?;
-        Ok(plain)
+        AgeKey::open(std::slice::from_ref(&self.key), bytes)
     }
 
     pub(super) async fn load_devices(&self) -> Result<(), String> {
@@ -354,7 +360,7 @@ impl Records {
                 Some((row.id.strip_prefix("device:")?.to_owned(), value))
             })
             .collect();
-        *self.devices.lock().unwrap_or_else(|p| p.into_inner()) = devices;
+        *self.devices.lock() = devices;
         Ok(())
     }
 
@@ -369,28 +375,21 @@ impl Records {
 
     /// When this device was last paired, as its own record says.
     pub(super) fn paired(&self) -> i64 {
-        let devices = self.devices.lock().unwrap_or_else(|p| p.into_inner());
+        let devices = self.devices.lock();
         devices.get(&self.device).map_or(0, |value| value.paired)
     }
 
     pub(super) fn add_device(&self, device: &str, value: DeviceValue) {
-        self.devices
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(device.to_owned(), value);
+        self.devices.lock().insert(device.to_owned(), value);
     }
 
     /// Every device of the profile, whether it is trusted and when it was last paired, this
     /// one included.
     pub(super) fn trusted(&self) -> HashMap<String, (bool, i64)> {
         let paired = self.paired();
-        let mut trusted = (self
-            .devices
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .iter())
-        .map(|(device, value)| (device.clone(), (value.trusted, value.paired)))
-        .collect::<HashMap<_, _>>();
+        let mut trusted = (self.devices.lock().iter())
+            .map(|(device, value)| (device.clone(), (value.trusted, value.paired)))
+            .collect::<HashMap<_, _>>();
         trusted.insert(self.device.clone(), (true, paired));
         trusted
     }
@@ -399,7 +398,6 @@ impl Records {
     pub(super) fn devices(&self) -> BTreeMap<String, String> {
         self.devices
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
             .iter()
             .filter(|(device, value)| value.trusted && **device != self.device)
             .map(|(device, value)| (device.clone(), value.name.clone()))
@@ -433,7 +431,6 @@ impl Records {
         let value = self
             .devices
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
             .get(device)
             .cloned()
             .ok_or("The device is not paired")?;
@@ -446,7 +443,7 @@ impl Records {
     /// Takes a device's access away: its record says it is no longer trusted.
     pub(super) async fn remove_device(&self, device: &str) -> Result<Option<i64>, String> {
         {
-            let mut devices = self.devices.lock().unwrap_or_else(|p| p.into_inner());
+            let mut devices = self.devices.lock();
             let Some(value) = devices.get_mut(device).filter(|value| value.trusted) else {
                 return Ok(None);
             };
@@ -479,10 +476,18 @@ impl Records {
         let sessions = changes
             .iter()
             .filter(|change| kind(&change.id) == "session")
-            .map(|change| (change.id.clone(), change.value.clone()))
+            .map(|change| change.id.clone())
             .collect::<Vec<_>>();
         let sequence = self.store.write(changes).await.map_err(string_error)?;
-        self.remember_sessions(sessions);
+        // The rows as written, with the clocks the Store gave them.
+        let mut written = Vec::new();
+        for id in sessions {
+            let row = (self.store.bodies(&id).await.map_err(string_error)?)
+                .into_iter()
+                .find(|row| row.id == id);
+            written.push((id, row.and_then(|row| Some((row.value?, row.clock)))));
+        }
+        self.remember_sessions(written);
         Ok(sequence)
     }
 
@@ -590,7 +595,7 @@ impl Records {
                 Scope::Held { uris } => states.extend(uris.iter().cloned()),
                 Scope::Paired { uris } => pairs.extend(uris.iter().cloned()),
                 Scope::Listened { track } => heard.push(*track),
-                Scope::Lyrics { uri } => lyrics.push(uri.clone()),
+                Scope::Lyrics { uri, picked: true } => lyrics.push(uri.clone()),
                 Scope::Playlist {
                     key,
                     entries: changed,
@@ -604,6 +609,7 @@ impl Records {
                 Scope::Playlists => kinds.push("playlist"),
                 Scope::Smart { object, .. } => smart.push(object.clone()),
                 Scope::Folders => kinds.extend(["folder", "smart"]),
+                Scope::Stations => kinds.push("station"),
                 Scope::Analysis { hash } => hashes.push(*hash),
                 Scope::AlbumLoudness { members } => albums.push(members.clone()),
                 Scope::Queue { entries } => queue = Some(queue == Some(true) || *entries),
@@ -849,6 +855,15 @@ impl Records {
                 }
                 None => self.lyrics_items(None, None).await?,
             },
+            // A server's stations are the server's to keep.
+            "station" => self
+                .catalog
+                .kept_stations()
+                .await
+                .map_err(string_error)?
+                .iter()
+                .map(|station| Item::new(format!("station:{}", station.object_id), None, station))
+                .collect::<Result<_, _>>()?,
             "folder" => self.folder_items().await?,
             "playlist" => self.playlist_items(objects).await?,
             "entry" => self.entry_items(None, objects).await?,
@@ -950,6 +965,16 @@ impl Records {
         ))
     }
 
+    /// This library's copy of the track a portable URI names, when it holds one.
+    pub(super) async fn local_track(&self, uri: &str) -> Option<library::TrackView> {
+        let local = self.local_all(&[uri.to_owned()]).await.ok()?.pop()?;
+        (self.catalog)
+            .tracks_by_uris(&[local], &library::ReadCancellation::new())
+            .await
+            .ok()?
+            .pop()
+    }
+
     pub(super) async fn local_all(&self, uris: &[String]) -> Result<Vec<String>, String> {
         let local = self.local(uris).await?;
         Ok(uris
@@ -1036,6 +1061,7 @@ impl Records {
                         favorite: state.favorite,
                         rating: state.rating,
                         changed_at: state.changed_at,
+                        favorited_at: state.favorited_at,
                     },
                     &(state.favorite, state.rating),
                 )
@@ -1306,13 +1332,19 @@ impl Records {
                     format!("analysis:{}", hex(&copy.hash)),
                     None,
                     &AnalysisValue {
-                        loudness: copy.loudness,
-                        waveform: copy.waveform,
+                        loudness: (copy.loudness.as_ref())
+                            .map(|loudness| (loudness.integrated_lufs, loudness.true_peak)),
+                        loudness_range: (copy.loudness.as_ref())
+                            .and_then(|loudness| loudness.range),
+                        loudness_blocks: (copy.loudness.as_ref())
+                            .and_then(|loudness| loudness.blocks.as_deref().map(hex)),
+                        outline: copy.waveform.as_deref().map(hex),
                         fingerprint: copy.fingerprint.map(|row| FingerprintValue {
                             version: row.version,
                             value: row.fingerprint,
                             duration_s: row.duration_seconds,
                         }),
+                        decoded: copy.decoded,
                     },
                 )
             })
@@ -1442,7 +1474,15 @@ impl Records {
                 applied
                     .into_iter()
                     .filter(|row| kind(&row.id) == "session")
-                    .map(|row| (row.id, row.value.filter(|_| !row.deleted)))
+                    .map(|row| {
+                        let clock = row.clock;
+                        (
+                            row.id,
+                            row.value
+                                .filter(|_| !row.deleted)
+                                .map(|value| (value, clock)),
+                        )
+                    })
                     .collect(),
             );
         }
@@ -1500,7 +1540,7 @@ impl Records {
     ) -> Result<(Vec<(String, Row)>, Vec<(String, Row)>), String> {
         let present = match kind {
             "device" => {
-                let devices = self.devices.lock().unwrap_or_else(|p| p.into_inner());
+                let devices = self.devices.lock();
                 let rows = rows
                     .into_iter()
                     .filter(|(_, row)| {
@@ -1600,6 +1640,13 @@ impl Records {
         match kind {
             "device" => self.apply_devices(rows),
             "setting" => self.apply_settings(rows).await,
+            "station" => catalog
+                .put_kept_stations(
+                    live.map(decode).collect::<Result<_, _>>()?,
+                    &gone("station:"),
+                )
+                .await
+                .map_err(string_error),
             "folder" => {
                 let folders = live
                     .map(|row| {
@@ -1754,6 +1801,7 @@ impl Records {
                             favorite: None,
                             rating: None,
                             changed_at: None,
+                            favorited_at: None,
                         },
                         false => decode(row)?,
                     };
@@ -1761,6 +1809,7 @@ impl Records {
                         media_uri: local.get(&uri).cloned().unwrap_or(uri),
                         favorite: value.favorite,
                         rating: value.rating,
+                        favorited_at: value.favorited_at,
                         changed_at: value.changed_at,
                     });
                 }
@@ -1907,13 +1956,26 @@ impl Records {
                             hash: unhex(&object(row, "analysis:")?)?
                                 .try_into()
                                 .map_err(|_| "Invalid audio hash")?,
-                            loudness: value.loudness,
-                            waveform: value.waveform,
+                            loudness: match value.loudness {
+                                Some((integrated_lufs, true_peak)) => {
+                                    Some(library::MeasuredLoudness {
+                                        integrated_lufs,
+                                        true_peak,
+                                        range: value.loudness_range,
+                                        blocks: (value.loudness_blocks.as_deref())
+                                            .map(unhex)
+                                            .transpose()?,
+                                    })
+                                }
+                                None => None,
+                            },
+                            waveform: value.outline.as_deref().map(unhex).transpose()?,
                             fingerprint: value.fingerprint.map(|row| library::FingerprintRow {
                                 version: row.version,
                                 fingerprint: row.value,
                                 duration_seconds: row.duration_s,
                             }),
+                            decoded: value.decoded,
                         })
                     })
                     .collect::<Result<Vec<_>, String>>()?;
@@ -1944,7 +2006,7 @@ impl Records {
     fn apply_devices(&self, rows: &[&Row]) -> Result<(), String> {
         let mut removed = false;
         {
-            let mut devices = self.devices.lock().unwrap_or_else(|p| p.into_inner());
+            let mut devices = self.devices.lock();
             for row in rows {
                 let device = object(row, "device:")?;
                 let value: DeviceValue = decode(row)?;
@@ -2487,6 +2549,7 @@ fn preference(ui: &crate::settings::Settings, name: &str) -> Result<Value, Strin
         "external_metadata_enabled" => json!(ui.application.external_metadata_enabled),
         "sidebar.pins" => serde_json::to_value(&ui.sidebar.pins).map_err(string_error)?,
         "lyrics.suppressed_auto_lyrics" => json!(ui.lyrics.suppressed_auto_lyrics_track_ids),
+        "cast_renderers" => json!(ui.cast_renderers),
         _ => Value::Null,
     })
 }
@@ -2511,6 +2574,7 @@ fn set_preference(
         "lyrics.suppressed_auto_lyrics" => {
             ui.lyrics.suppressed_auto_lyrics_track_ids = read(value)?
         }
+        "cast_renderers" => ui.cast_renderers = read(value)?,
         _ => {}
     }
     Ok(())

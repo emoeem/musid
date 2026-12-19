@@ -407,6 +407,17 @@ impl QuickMixView {
                             );
                         }
                     });
+                    let middle_shown = Rc::clone(&shown);
+                    crate::shell::shell::shortcuts::install_row_middle_click(
+                        &tile,
+                        Rc::downgrade(shell.shell()),
+                        move |shell, placement| {
+                            let entry = middle_shown.borrow().as_ref().map(|tile| tile.entry);
+                            if let Some(entry) = entry {
+                                crate::shell::player::mix::play_quick_mix(shell, entry, placement);
+                            }
+                        },
+                    );
                     // Under the pointer Play takes the glyph's place.
                     let motion = gtk::EventControllerMotion::new();
                     let (lead_in, play_in) = (lead.downgrade(), play.downgrade());
@@ -1162,12 +1173,7 @@ fn home_showcase_page(
     let play_shell = Rc::clone(shell);
     let play_target = crate::widgets::selection::PlayTarget::of_album(&album);
     let play: CollectionPlay = Rc::new(move |placement, shuffled| {
-        crate::menus::media_menus::play_target(
-            &play_shell.products,
-            &play_target,
-            placement,
-            shuffled,
-        );
+        crate::menus::media_menus::play_target(&play_shell, &play_target, placement, shuffled);
     });
     let widget = view.mount(
         shell,
@@ -1273,7 +1279,7 @@ fn home_row_widget(
         move |placement| {
             let target = shown.borrow().as_ref().and_then(PlayTarget::of_row);
             if let (Some(shell), Some(target)) = (shell.upgrade(), target) {
-                crate::menus::media_menus::play_target(&shell.products, &target, placement, false);
+                crate::menus::media_menus::play_target(&shell, &target, placement, false);
             }
         }
     };
@@ -1295,6 +1301,12 @@ fn home_row_widget(
         }
     });
     widget.add_controller(click);
+    let middle_play = play.clone();
+    crate::shell::shell::shortcuts::install_row_middle_click(
+        &widget,
+        Rc::downgrade(shell.shell()),
+        move |_, placement| middle_play(placement),
+    );
     install_row_transport_controls(&widget, play);
     let menu_shell = Rc::downgrade(shell);
     let menu_row = Rc::clone(&shown);

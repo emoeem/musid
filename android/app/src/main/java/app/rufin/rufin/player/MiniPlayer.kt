@@ -13,7 +13,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import app.rufin.rufin.ui.CoverShape
 import androidx.compose.material3.*
@@ -37,6 +36,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.animation.Crossfade
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -94,19 +99,6 @@ internal fun PlayerNextButton(player: PlayerConnection, enabled: Boolean, modifi
     }
 }
 
-/** A player bar's Video toggle, for a track with a video to offer: the mark rows show left of the artist, here pressed. */
-@Composable
-private fun VideoToggle(player: PlayerConnection) {
-    val on = player.videoToggle ?: return
-    val label = translate("Video")
-    Box(Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
-        .toggleable(on, role = androidx.compose.ui.semantics.Role.Switch) { player.toggleVideo() }
-        .semantics { contentDescription = label }.padding(horizontal = 4.dp, vertical = 2.dp)) {
-        RufinIcon("rufin-video-x-generic-symbolic", null, Modifier.size(16.dp),
-            if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
 private data class MiniMedia(val uri: String, val title: String, val subtitle: String,
     val playing: Boolean, val duration: ULong, val live: Boolean)
 
@@ -125,7 +117,7 @@ private fun BarSubtitle(text: String, live: Boolean, style: androidx.compose.ui.
             fontWeight = FontWeight.SemiBold)
         if (text.isNotBlank()) Text("· $text", Modifier.weight(1f).basicMarquee(), maxLines = 1, style = style, color = color)
     }
-    else if (!live) Text(text, modifier.basicMarquee(), maxLines = 1, style = style, color = color)
+    else if (!live) { if (text.isNotEmpty()) Text(text, modifier.basicMarquee(), maxLines = 1, style = style, color = color) }
     else Row(modifier, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (text.isNotBlank()) Text(text, Modifier.weight(1f, fill = false).basicMarquee(), maxLines = 1, style = style, color = color)
         LiveMark(style)
@@ -187,19 +179,15 @@ internal fun MiniPlayer(player: PlayerConnection, onOpen: () -> Unit, onOutput: 
                     }
                     is CoverSlot.Art -> CoverCrossfade(slot.cover, Modifier.size(side))
                 }
-                AnimatedContent(Triple(current.title, current.subtitle, current.live), Modifier.weight(1f).padding(start = 10.dp, end = 4.dp)
-                    .trackSlide(offset.value),
+                AnimatedContent(Triple(current.title, current.subtitle, current.live), Modifier.weight(1f).trackSlide(offset.value),
                     transitionSpec = { (slideInHorizontally(tween(if (reduceMotion) 0 else 180)) { it / 3 } + fadeIn(tween(if (reduceMotion) 0 else 180))) togetherWith
                         (slideOutHorizontally(tween(if (reduceMotion) 0 else 180)) { -it / 3 } + fadeOut(tween(if (reduceMotion) 0 else 120))) },
                     label = "miniPlayerMetadata") { metadata ->
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(metadata.first, Modifier.fillMaxWidth().basicMarquee(), maxLines = 1,
                             fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyLarge)
-                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            VideoToggle(player)
-                            BarSubtitle(metadata.second, metadata.third, MaterialTheme.typography.bodyMedium, Modifier.weight(1f),
-                                listeners = player.model.room.room?.members?.size)
-                        }
+                        BarSubtitle(metadata.second, metadata.third, MaterialTheme.typography.bodyMedium,
+                            listeners = player.model.room.room?.members?.size)
                     }
                 }
                 // Folded into the dock, the mini player keeps only Play.
@@ -219,7 +207,7 @@ internal fun MiniPlayer(player: PlayerConnection, onOpen: () -> Unit, onOutput: 
                         enabled = !current.live, favorite = favorite)
                 } else BarPlay(player, current.playing)
             }
-            if (current.duration > 0UL) MiniProgress(player, current.duration, player.playback?.transport?.state == app.rufin.rufin.shared.playback.TransportStatus.PLAYING)
+            if (current.duration > 0UL) MiniProgress(player, current.duration)
         }
     }
 }
@@ -231,16 +219,19 @@ private fun CoverCrossfade(artwork: app.rufin.rufin.ui.Cover, modifier: Modifier
         label = "playerBarCover") { shown -> Artwork(shown, Modifier.fillMaxSize()) }
 }
 
-/** The title and artist follow a swipe inside their own area, fading out at its edges. */
+/** The title and artist follow a swipe inside their own area, fading out at its edges: at rest they keep clear of the fade. */
 private fun Modifier.trackSlide(offset: Float): Modifier = clipToBounds()
     .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
     .drawWithContent {
-        val fade = 12.dp.toPx() / size.width.coerceAtLeast(1f)
+        val fade = TrackFade.toPx() / size.width.coerceAtLeast(1f)
         drawContent()
         drawRect(androidx.compose.ui.graphics.Brush.horizontalGradient(0f to Color.Transparent, fade to Color.Black,
             1f - fade to Color.Black, 1f to Color.Transparent), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
     }
     .graphicsLayer { translationX = offset }
+    .padding(horizontal = TrackFade)
+
+private val TrackFade = 10.dp
 
 /** A horizontal swipe over a player bar: the gesture for the whole bar, and the offset the track
  *  inside follows; past 48 dp it changes to the next or previous track. */
@@ -270,8 +261,9 @@ private fun rememberTrackSwipe(player: PlayerConnection): Pair<Modifier, Animata
 }
 
 @Composable
-@OptIn(ExperimentalMaterial3Api::class)
-private fun MiniProgress(player: PlayerConnection, duration: ULong, playing: Boolean) {
+private fun MiniProgress(player: PlayerConnection, duration: ULong) {
+    // Read through derived state: each playback update would otherwise recompose the bar around it.
+    val playing by remember(player) { derivedStateOf { player.playback?.transport?.state == app.rufin.rufin.shared.playback.TransportStatus.PLAYING } }
     val interpolate = playing && !LocalReduceMotion.current
     var position by remember { mutableStateOf(0UL) }
     LaunchedEffect(player, duration, interpolate) {
@@ -280,13 +272,25 @@ private fun MiniProgress(player: PlayerConnection, duration: ULong, playing: Boo
             if (interpolate) withFrameNanos { }
         } while (interpolate)
     }
-    LinearProgressIndicator(
-        progress = { ((if (interpolate) position else player.playback?.transport?.positionMillis ?: 0UL).toDouble() /
-            duration.toDouble()).toFloat().coerceIn(0f, 1f) },
-        modifier = Modifier.fillMaxWidth().height(3.dp).graphicsLayer(), color = MaterialTheme.colorScheme.primary,
-        trackColor = Color.Transparent,
-        drawStopIndicator = {},
-    )
+    val millis = { if (interpolate) position else player.playback?.transport?.positionMillis ?: 0UL }
+    // The bar moves every frame; a screen reader hears of it once a second, as each change is an accessibility event.
+    val second by remember(player, interpolate) { derivedStateOf { millis() / 1000UL } }
+    val color = MaterialTheme.colorScheme.primary
+    Spacer(Modifier.fillMaxWidth().height(3.dp)
+        .semantics(mergeDescendants = true) {
+            progressBarRangeInfo = ProgressBarRangeInfo(second.toFloat(), 0f..(duration / 1000UL).toFloat().coerceAtLeast(1f))
+        }
+        .graphicsLayer()
+        .drawBehind {
+            val fraction = (millis().toDouble() / duration.toDouble()).toFloat().coerceIn(0f, 1f)
+            if (fraction == 0f) return@drawBehind
+            val half = size.height / 2
+            val start = half
+            val end = (size.width * fraction).coerceIn(half, size.width - half)
+            val rtl = layoutDirection == LayoutDirection.Rtl
+            drawLine(color, Offset(if (rtl) size.width - start else start, half), Offset(if (rtl) size.width - end else end, half),
+                strokeWidth = size.height, cap = StrokeCap.Round)
+        })
 }
 
 /** The playing track on a TV, in the page's bar: it opens the player, which holds the transport. */
@@ -303,7 +307,7 @@ internal fun NowPlayingChip(player: PlayerConnection, onOpen: () -> Unit) {
             Column(Modifier.widthIn(max = 180.dp)) {
                 Text(metadata.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                Text(metadata.artist, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                if (metadata.artist.isNotEmpty()) Text(metadata.artist, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             RufinIcon(if (playing) "rufin-media-playback-pause-symbolic" else "rufin-media-playback-start-symbolic", null, Modifier.size(18.dp))
@@ -337,14 +341,11 @@ internal fun SidebarPlayer(player: PlayerConnection, onOpen: () -> Unit, onOutpu
         Column(Modifier.padding(top = 8.dp)) {
             Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 CoverCrossfade(artwork, Modifier.size(44.dp))
-                Column(Modifier.weight(1f).padding(start = 12.dp).trackSlide(offset.value)) {
+                Column(Modifier.weight(1f).padding(start = 2.dp).trackSlide(offset.value)) {
                     Text(player.currentItem?.metadata?.title.orEmpty(), Modifier.basicMarquee(), maxLines = 1, fontWeight = FontWeight.SemiBold,
                         style = MaterialTheme.typography.bodyMedium)
-                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        VideoToggle(player)
-                        BarSubtitle(player.currentItem?.metadata?.artist.orEmpty(), player.live, MaterialTheme.typography.bodySmall,
-                            Modifier.weight(1f), listeners = player.model.room.room?.members?.size)
-                    }
+                    BarSubtitle(player.currentItem?.metadata?.artist.orEmpty(), player.live, MaterialTheme.typography.bodySmall,
+                        listeners = player.model.room.room?.members?.size)
                 }
                 val favorite = player.favorite
                 PlayerIconButton("rufin-heart-outline-symbolic", "Favorite current track", player::favorite,
@@ -356,7 +357,7 @@ internal fun SidebarPlayer(player: PlayerConnection, onOpen: () -> Unit, onOutpu
                 PlayerNextButton(player, !player.live)
             }
             if (duration > 0UL) Box(Modifier.padding(top = 4.dp)) {
-                MiniProgress(player, duration, player.playback?.transport?.state == app.rufin.rufin.shared.playback.TransportStatus.PLAYING)
+                MiniProgress(player, duration)
             }
         }
     }

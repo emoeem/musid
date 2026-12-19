@@ -7,7 +7,13 @@ set(CMAKE_INSTALL_LIBDIR lib CACHE PATH "Library installation directory")
 include(GNUInstallDirs)
 
 set(RUFIN_BUILD_IDENTITY "stable" CACHE STRING "Rufin application identity")
-set_property(CACHE RUFIN_BUILD_IDENTITY PROPERTY STRINGS stable development)
+set_property(CACHE RUFIN_BUILD_IDENTITY PROPERTY STRINGS stable development nightly)
+set(RUFIN_NIGHTLY_VERSION "" CACHE STRING
+  "The version of a Nightly build: the last release and the commits since, as 1.2.3.45")
+set(RUFIN_NIGHTLY_CHANGES "" CACHE FILEPATH
+  "A file listing what changed since the previous Nightly, one change per line")
+set(RUFIN_PACKAGE "" CACHE STRING "How the build is packaged, as the app's log names it")
+set(RUFIN_COMMIT "" CACHE STRING "The source's git describe, for a build outside a repository")
 set(RUFIN_CARGO_PROFILE "auto" CACHE STRING "Cargo profile selected by CMake")
 option(RUFIN_CARGO_FROZEN "Require Cargo's lockfile and cache to remain unchanged" OFF)
 option(RUFIN_ENABLE_PACKAGING "Configure native package targets" OFF)
@@ -23,16 +29,40 @@ option(
   OFF
 )
 
-if(NOT RUFIN_BUILD_IDENTITY STREQUAL "stable"
-   AND NOT RUFIN_BUILD_IDENTITY STREQUAL "development")
-  message(FATAL_ERROR "RUFIN_BUILD_IDENTITY must be stable or development")
+# The Windows installer and the macOS disk image are packages this build makes itself. A Nix
+# derivation's build, such as nixpkgs', is known by its sandbox; a Nix shell is a source build.
+if(RUFIN_PACKAGE STREQUAL "")
+  if(RUFIN_ENABLE_PACKAGING AND WIN32)
+    set(RUFIN_PACKAGE "Windows installer")
+  elseif(RUFIN_ENABLE_PACKAGING AND APPLE)
+    set(RUFIN_PACKAGE "macOS disk image")
+  elseif(DEFINED ENV{NIX_BUILD_TOP} AND NOT DEFINED ENV{IN_NIX_SHELL})
+    set(RUFIN_PACKAGE "Nix")
+  endif()
 endif()
+
+# Each identity is an app of its own, installed beside the others under its ID and name.
+# Windows puts a command on the user's Path, which a Nightly installed beside a release
+# cannot share with it.
+set(RUFIN_COMMAND_NAME rufin)
 if(RUFIN_BUILD_IDENTITY STREQUAL "development")
   set(RUFIN_APP_ID app.rufin.rufin.Devel)
-  set(RUFIN_DESKTOP_FILE resources/app.rufin.rufin.Devel.desktop)
-else()
+  set(RUFIN_DISPLAY_NAME "Musid (Development)")
+  set(RUFIN_PROJECT_NAME Rufin.Devel)
+elseif(RUFIN_BUILD_IDENTITY STREQUAL "nightly")
+  set(RUFIN_APP_ID app.rufin.rufin.Nightly)
+  set(RUFIN_DISPLAY_NAME "Musid (Nightly)")
+  set(RUFIN_PROJECT_NAME Rufin.Nightly)
+  set(RUFIN_COMMAND_NAME rufin-nightly)
+elseif(RUFIN_BUILD_IDENTITY STREQUAL "stable")
   set(RUFIN_APP_ID app.rufin.rufin)
-  set(RUFIN_DESKTOP_FILE resources/app.rufin.rufin.desktop)
+  set(RUFIN_DISPLAY_NAME Musid)
+  set(RUFIN_PROJECT_NAME Rufin)
+else()
+  message(FATAL_ERROR "RUFIN_BUILD_IDENTITY must be stable, development or nightly")
+endif()
+if(NOT RUFIN_NIGHTLY_VERSION STREQUAL "" AND NOT RUFIN_BUILD_IDENTITY STREQUAL "nightly")
+  message(FATAL_ERROR "RUFIN_NIGHTLY_VERSION is for the nightly identity")
 endif()
 
 if(NOT CMAKE_BUILD_TYPE)
@@ -54,6 +84,12 @@ if(NOT RUFIN_VERSION_LINE)
 endif()
 string(REGEX REPLACE [=[^version = "([^"]+)".*]=] "\\1" RUFIN_VERSION
   "${RUFIN_VERSION_LINE}")
+if(NOT RUFIN_NIGHTLY_VERSION STREQUAL "")
+  if(NOT RUFIN_NIGHTLY_VERSION MATCHES [=[^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$]=])
+    message(FATAL_ERROR "RUFIN_NIGHTLY_VERSION must look like 1.2.3.45")
+  endif()
+  set(RUFIN_VERSION "${RUFIN_NIGHTLY_VERSION}")
+endif()
 
 find_program(RUFIN_CARGO cargo REQUIRED)
 find_program(RUFIN_RUSTC rustc REQUIRED)
@@ -100,8 +136,9 @@ endif()
 # This minimum covers documented formats and the factories Rufin uses directly.
 set(RUFIN_REQUIRED_GSTREAMER_PLUGINS
   coreelements playback typefindfunctions
-  app audiobuffersplit audioconvert audioresample audiofx bs2b equalizer insertbin level volume
-  lame debugutilsbad chromaprint
+  app audiobuffersplit audioconvert audiomixer audioresample audiofx bs2b equalizer insertbin
+  level volume
+  lame debugutilsbad
   soup hls mpegtsdemux rtp rtpmanager rtsp srtp udp
   aiff alaw apetag asf audioparsers autodetect fdkaac flac gme id3demux
   isomp4 libav matroska mpg123 musepack mulaw ogg openmpt opus opusparse
@@ -148,8 +185,6 @@ if(RUFIN_ENABLE_PACKAGING AND (APPLE OR WIN32))
       list(APPEND RUFIN_GSTREAMER_PLUGIN_FILES "${RUFIN_WAVPACK_PLUGIN}")
     elseif(APPLE AND RUFIN_PLUGIN STREQUAL "bs2b")
       list(APPEND RUFIN_GSTREAMER_PLUGIN_FILES "${RUFIN_BS2B_PLUGIN}")
-    elseif(APPLE AND RUFIN_PLUGIN STREQUAL "chromaprint")
-      list(APPEND RUFIN_GSTREAMER_PLUGIN_FILES "${RUFIN_CHROMAPRINT_PLUGIN}")
     else()
       execute_process(
         COMMAND "${RUFIN_GST_INSPECT}" --no-colors --plugin "${RUFIN_PLUGIN}"
@@ -191,6 +226,7 @@ if(RUFIN_VALIDATE_DEVELOPMENT_RUNTIME)
   set(RUFIN_REQUIRED_GSTREAMER_ELEMENTS
     audiobuffersplit
     audioconvert
+    audiomixer
     audioresample
     "${RUFIN_AUDIO_SINK}"
     equalizer-nbands
@@ -205,7 +241,7 @@ if(RUFIN_VALIDATE_DEVELOPMENT_RUNTIME)
   if(APPLE)
     list(APPEND RUFIN_REQUIRED_GSTREAMER_ELEMENTS avdec_aac)
   else()
-    list(APPEND RUFIN_REQUIRED_GSTREAMER_ELEMENTS bs2b chromaprint)
+    list(APPEND RUFIN_REQUIRED_GSTREAMER_ELEMENTS bs2b)
   endif()
   foreach(RUFIN_GSTREAMER_ELEMENT IN LISTS RUFIN_REQUIRED_GSTREAMER_ELEMENTS)
     execute_process(
@@ -251,8 +287,12 @@ foreach(RUFIN_EXECUTABLE_NAME rufin rufin-controller)
 endforeach()
 
 if(APPLE)
+  # The bundle is the app the Finder shows: Musid's released app is Musid.app, while the Nightly and
+  # development apps install beside it under names of their own.
   if(RUFIN_BUILD_IDENTITY STREQUAL "development")
     set(RUFIN_BUNDLE_NAME Rufin.Devel)
+  elseif(RUFIN_BUILD_IDENTITY STREQUAL "nightly")
+    set(RUFIN_BUNDLE_NAME Musid.Nightly)
   else()
     set(RUFIN_BUNDLE_NAME Musid)
   endif()
@@ -265,11 +305,29 @@ else()
   set(RUFIN_INSTALL_LOCALEDIR "${CMAKE_INSTALL_LOCALEDIR}")
 endif()
 
+# The locale a catalog is installed under: Weblate names the Chinese catalogs by script, gettext,
+# GTK and the system look under the region. crates/localization/src/locale_name.rs keeps this table.
+function(rufin_installed_locale RUFIN_CATALOG_NAME RUFIN_OUTPUT)
+  if(RUFIN_CATALOG_NAME STREQUAL "zh_Hans")
+    set(${RUFIN_OUTPUT} "zh_CN" PARENT_SCOPE)
+  elseif(RUFIN_CATALOG_NAME STREQUAL "zh_Hant")
+    set(${RUFIN_OUTPUT} "zh_TW" PARENT_SCOPE)
+  else()
+    set(${RUFIN_OUTPUT} "${RUFIN_CATALOG_NAME}" PARENT_SCOPE)
+  endif()
+endfunction()
+
 file(GLOB RUFIN_PO_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/locales/*.po")
+set(RUFIN_INSTALLED_LOCALES)
+foreach(RUFIN_PO_FILE IN LISTS RUFIN_PO_FILES)
+  get_filename_component(RUFIN_LANGUAGE "${RUFIN_PO_FILE}" NAME_WE)
+  rufin_installed_locale("${RUFIN_LANGUAGE}" RUFIN_LOCALE)
+  list(APPEND RUFIN_INSTALLED_LOCALES "${RUFIN_LOCALE}")
+endforeach()
 file(GLOB RUFIN_PREVIOUS_LOCALES LIST_DIRECTORIES true "${CMAKE_CURRENT_BINARY_DIR}/locale/*")
 foreach(RUFIN_PREVIOUS_LOCALE IN LISTS RUFIN_PREVIOUS_LOCALES)
-  get_filename_component(RUFIN_LANGUAGE "${RUFIN_PREVIOUS_LOCALE}" NAME)
-  if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/locales/${RUFIN_LANGUAGE}.po")
+  get_filename_component(RUFIN_LOCALE "${RUFIN_PREVIOUS_LOCALE}" NAME)
+  if(NOT RUFIN_LOCALE IN_LIST RUFIN_INSTALLED_LOCALES)
     file(REMOVE_RECURSE "${RUFIN_PREVIOUS_LOCALE}")
   endif()
 endforeach()
@@ -277,7 +335,8 @@ find_program(RUFIN_MSGFMT msgfmt HINTS "${RUFIN_GETTEXT_PREFIX}/bin")
 set(RUFIN_TRANSLATION_OUTPUTS)
 foreach(RUFIN_PO_FILE IN LISTS RUFIN_PO_FILES)
   get_filename_component(RUFIN_LANGUAGE "${RUFIN_PO_FILE}" NAME_WE)
-  set(RUFIN_CATALOG_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/locale/${RUFIN_LANGUAGE}/LC_MESSAGES")
+  rufin_installed_locale("${RUFIN_LANGUAGE}" RUFIN_LOCALE)
+  set(RUFIN_CATALOG_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/locale/${RUFIN_LOCALE}/LC_MESSAGES")
   set(RUFIN_CATALOG "${RUFIN_CATALOG_DIRECTORY}/rufin.mo")
   if(RUFIN_MSGFMT)
     add_custom_command(OUTPUT "${RUFIN_CATALOG}"
@@ -298,13 +357,69 @@ install(PROGRAMS "${RUFIN_CARGO_EXECUTABLE}"
   DESTINATION "${RUFIN_INSTALL_BINDIR}"
   RENAME "rufin${CMAKE_EXECUTABLE_SUFFIX}")
 if(UNIX AND NOT APPLE)
+  set(RUFIN_DESKTOP_FILE resources/app.rufin.rufin.desktop)
+  set(RUFIN_METAINFO resources/app.rufin.rufin.metainfo.xml)
+  if(NOT RUFIN_BUILD_IDENTITY STREQUAL "stable")
+    # An app installed next to a released Musid has its own ID and name on its launcher,
+    # metadata and icons.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+      "${RUFIN_DESKTOP_FILE}" "${RUFIN_METAINFO}")
+    if(RUFIN_BUILD_IDENTITY STREQUAL "development")
+      set(RUFIN_DESKTOP_FILE resources/app.rufin.rufin.Devel.desktop)
+    else()
+      file(READ "${RUFIN_DESKTOP_FILE}" RUFIN_DESKTOP_TEXT)
+      string(REPLACE "Name=Musid\n" "Name=${RUFIN_DISPLAY_NAME}\n"
+        RUFIN_DESKTOP_TEXT "${RUFIN_DESKTOP_TEXT}")
+      string(REPLACE "Icon=app.rufin.rufin\n" "Icon=${RUFIN_APP_ID}\n"
+        RUFIN_DESKTOP_TEXT "${RUFIN_DESKTOP_TEXT}")
+      set(RUFIN_DESKTOP_FILE "${CMAKE_CURRENT_BINARY_DIR}/${RUFIN_APP_ID}.desktop")
+      file(WRITE "${RUFIN_DESKTOP_FILE}" "${RUFIN_DESKTOP_TEXT}")
+    endif()
+    file(READ "${RUFIN_METAINFO}" RUFIN_METAINFO_TEXT)
+    string(REPLACE "<id>app.rufin.rufin</id>" "<id>${RUFIN_APP_ID}</id>"
+      RUFIN_METAINFO_TEXT "${RUFIN_METAINFO_TEXT}")
+    string(REPLACE ">app.rufin.rufin.desktop<" ">${RUFIN_APP_ID}.desktop<"
+      RUFIN_METAINFO_TEXT "${RUFIN_METAINFO_TEXT}")
+    string(REPLACE "<name>Musid</name>" "<name>${RUFIN_DISPLAY_NAME}</name>"
+      RUFIN_METAINFO_TEXT "${RUFIN_METAINFO_TEXT}")
+    if(NOT RUFIN_NIGHTLY_VERSION STREQUAL "")
+      # A Nightly release comes first, with what changed since the previous Nightly.
+      string(TIMESTAMP RUFIN_NIGHTLY_DATE "%Y-%m-%d" UTC)
+      set(RUFIN_NIGHTLY_RELEASE
+        "    <release version=\"${RUFIN_NIGHTLY_VERSION}\" date=\"${RUFIN_NIGHTLY_DATE}\">\n")
+      if(NOT RUFIN_NIGHTLY_CHANGES STREQUAL "")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${RUFIN_NIGHTLY_CHANGES}")
+        file(READ "${RUFIN_NIGHTLY_CHANGES}" RUFIN_NIGHTLY_CHANGES_TEXT)
+        string(REPLACE "&" "&amp;" RUFIN_NIGHTLY_CHANGES_TEXT "${RUFIN_NIGHTLY_CHANGES_TEXT}")
+        string(REPLACE "<" "&lt;" RUFIN_NIGHTLY_CHANGES_TEXT "${RUFIN_NIGHTLY_CHANGES_TEXT}")
+        string(REPLACE ">" "&gt;" RUFIN_NIGHTLY_CHANGES_TEXT "${RUFIN_NIGHTLY_CHANGES_TEXT}")
+        string(REGEX REPLACE "([^\n]+)\n?" "          <li>\\1</li>\n"
+          RUFIN_NIGHTLY_CHANGES_TEXT "${RUFIN_NIGHTLY_CHANGES_TEXT}")
+        string(APPEND RUFIN_NIGHTLY_RELEASE
+          "      <description>\n        <ul>\n${RUFIN_NIGHTLY_CHANGES_TEXT}"
+          "        </ul>\n      </description>\n")
+      endif()
+      string(APPEND RUFIN_NIGHTLY_RELEASE "    </release>\n")
+      string(REPLACE "  <releases>\n" "  <releases>\n${RUFIN_NIGHTLY_RELEASE}"
+        RUFIN_METAINFO_TEXT "${RUFIN_METAINFO_TEXT}")
+    endif()
+    set(RUFIN_METAINFO "${CMAKE_CURRENT_BINARY_DIR}/${RUFIN_APP_ID}.metainfo.xml")
+    file(WRITE "${RUFIN_METAINFO}" "${RUFIN_METAINFO_TEXT}")
+    install(FILES resources/icons/hicolor/scalable/apps/app.rufin.rufin.svg
+      DESTINATION "${RUFIN_INSTALL_DATADIR}/icons/hicolor/scalable/apps"
+      RENAME "${RUFIN_APP_ID}.svg")
+    install(FILES resources/icons/hicolor/symbolic/apps/app.rufin.rufin-symbolic.svg
+      DESTINATION "${RUFIN_INSTALL_DATADIR}/icons/hicolor/symbolic/apps"
+      RENAME "${RUFIN_APP_ID}-symbolic.svg")
+  endif()
   install(FILES
     "${RUFIN_DESKTOP_FILE}"
     DESTINATION "${RUFIN_INSTALL_DATADIR}/applications"
     RENAME "${RUFIN_APP_ID}.desktop")
   install(FILES
-    resources/app.rufin.rufin.metainfo.xml
-    DESTINATION "${RUFIN_INSTALL_DATADIR}/metainfo")
+    "${RUFIN_METAINFO}"
+    DESTINATION "${RUFIN_INSTALL_DATADIR}/metainfo"
+    RENAME "${RUFIN_APP_ID}.metainfo.xml")
   install(DIRECTORY resources/icons/hicolor/
     DESTINATION "${RUFIN_INSTALL_DATADIR}/icons/hicolor")
 endif()

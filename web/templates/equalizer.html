@@ -9,11 +9,11 @@
   </div></div>
   <div class="pref-group">
     <div class="pref-row"><label class="pref-label" for="eq-preset">{{ localization::tr("Saved preset") }}</label><select id="eq-preset"></select></div>
-    <div class="pref-row eq-output"><label class="checkbox"><input id="eq-assigned" type="checkbox" />{{ localization::tr("Use for this output") }}</label><select id="eq-output" class="audio-output" data-setting="/playback/audio_output" aria-label="{{ localization::tr("Audio output") }}"></select><span id="eq-output-name" hidden></span>
+    <div class="pref-row eq-output"><label class="checkbox"><input id="eq-assigned" type="checkbox" />{{ localization::tr("Use for this output") }}</label><select id="eq-output" class="audio-output" aria-label="{{ localization::tr("Audio output") }}"></select><span id="eq-output-name" hidden></span>
       <div id="eq-mode" class="segmented eq-mode" role="radiogroup" aria-label="{{ localization::tr("Mode") }}"><label title="{{ localization::tr("Graphic") }}"><input type="radio" name="eq-mode" value="graphic" checked aria-label="{{ localization::tr("Graphic") }}" />{% call m::icon("rufin-sliders-vertical-symbolic") %}{% endcall %}</label><label title="{{ localization::tr("Parametric") }}"><input type="radio" name="eq-mode" value="parametric" aria-label="{{ localization::tr("Parametric") }}" />{% call m::icon("rufin-spring-graph-symbolic") %}{% endcall %}</label></div>
     </div>
   </div>
-  <p id="eq-unavailable" class="pref-note" hidden>{{ localization::tr("Equalizer is controlled by the receiver") }}</p>
+  <p id="eq-unavailable" class="pref-note" hidden></p>
   <div id="eq-editor" class="pref-group">
     <div class="eq-options"><label class="checkbox"><input id="eq-response" type="checkbox" />{{ localization::tr("Response") }}</label><label class="checkbox"><input id="eq-spectrum" type="checkbox" />{{ localization::tr("Spectrum") }}</label><span>{{ localization::tr("Gain · dB") }}</span><span id="eq-spectrum-unit" hidden>{{ localization::tr("Spectrum · dBFS") }}</span></div>
     <div class="eq-scroller"><div class="eq-band-row">
@@ -33,7 +33,7 @@
   <div class="pref-group">
     <label class="pref-row"><span class="pref-label">{{ localization::tr("Automatic headroom") }}</span><output id="eq-headroom"></output><input id="eq-auto" type="checkbox" role="switch" /></label>
     <div class="pref-row"><span class="pref-label">{{ localization::tr("Output gain") }}</span><output id="eq-output-gain"></output></div>
-    <div class="pref-row"><span class="pref-label" id="eq-peak-title" data-cast="{{ localization::tr("Encoding peak") }}">{{ localization::tr("Sample peak") }}</span><output id="eq-peak"></output><span id="eq-clip" hidden>{{ localization::tr("Clipping") }}</span></div>
+    <div class="pref-row"><span class="pref-label"><span id="eq-peak-title" data-cast="{{ localization::tr("Encoding peak") }}">{{ localization::tr("Sample peak") }}</span><small id="eq-clipped" hidden></small></span><output id="eq-peak"></output><span id="eq-clip" hidden>{{ localization::tr("Clipping") }}</span><button id="eq-lower-preamp" type="button" hidden>{{ localization::tr("Lower preamp") }}</button></div>
   </div>
   <details id="eq-effects" class="pref-group"><summary class="pref-row"><span class="pref-label">{{ localization::tr("Audio effects") }}</span>{% call m::icon("rufin-pan-down-symbolic") %}{% endcall %}</summary>
     <div class="pref-row"><label class="pref-label" for="eq-bass">{{ localization::tr("Bass") }}</label><input id="eq-bass-scale" type="range" min="-12" max="12" step="0.1" aria-label="{{ localization::tr("Bass") }}" /><span class="eq-field"><input id="eq-bass" type="number" min="-12" max="12" step="any" /><button id="eq-bass-reset" class="icon-button" type="button" title="{{ localization::tr("Reset") }}" aria-label="{{ localization::tr("Reset") }}">{% call m::icon("rufin-view-refresh-symbolic") %}{% endcall %}</button></span></div>

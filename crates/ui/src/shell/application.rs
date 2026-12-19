@@ -83,13 +83,21 @@ where
     let (app, options) = application();
     let storage_reset = StorageResetResult::default();
     let reset_result = Rc::clone(&storage_reset);
-    connect_startup_configuration(&app, Rc::clone(&options));
+    connect_startup_configuration(
+        &app,
+        Rc::clone(&options),
+        settings.appearance.language.clone(),
+    );
     let bootstrap = Rc::new(RefCell::new(Some(bootstrap)));
     let presented = Rc::new(RefCell::new(presented));
     let quitting = Rc::new(Cell::new(false));
     let (open_sender, open_receiver) = async_channel::unbounded();
+    let opened = open_sender.clone();
     app.connect_open(move |app, files, _| {
-        let _ = open_sender.try_send(files.to_vec());
+        let _ = opened.try_send(Opening {
+            files: files.to_vec(),
+            command: None,
+        });
         app.activate();
     });
     app.connect_activate(move |app| {
@@ -113,7 +121,7 @@ where
         let storage_reset = Rc::clone(&storage_reset);
         let presented = presented.borrow_mut().take();
         let window_bar_preview = options.borrow().window_bar_preview;
-        let open_receiver = open_receiver.clone();
+        let open = (open_sender.clone(), open_receiver.clone());
         gtk::glib::spawn_future_local(async move {
             let _hold = hold;
             if let Err(error) = crate::shell::shell::build::build(
@@ -125,7 +133,7 @@ where
                 force_initial_presentation,
                 presented,
                 window_bar_preview,
-                open_receiver,
+                open,
             )
             .await
             {
@@ -145,9 +153,10 @@ where
     }
 }
 
-pub fn run_startup_error_application(error: String) -> ApplicationExit {
+/// `language_preference` is the saved language, which GTK's own text follows too.
+pub fn run_startup_error_application(error: String, language_preference: &str) -> ApplicationExit {
     let (app, options) = application();
-    connect_startup_configuration(&app, Rc::clone(&options));
+    connect_startup_configuration(&app, Rc::clone(&options), language_preference.to_string());
     app.connect_open(|app, _, _| app.activate());
     app.connect_activate(move |app| {
         if let Some(window) = app.active_window() {
@@ -166,15 +175,22 @@ pub fn run_startup_error_application(error: String) -> ApplicationExit {
     }
 }
 
+/// Files and addresses for the window to open: the desktop's, or a `rufin` command's.
+pub(crate) struct Opening {
+    pub(crate) files: Vec<gio::File>,
+    /// A command brings the desktop's permission to raise the window, when it was given one,
+    /// and waits for the answer.
+    pub(crate) command: Option<(
+        Option<String>,
+        tokio::sync::oneshot::Sender<Result<(), String>>,
+    )>,
+}
+
 fn application() -> (adw::Application, Rc<RefCell<ApplicationOptions>>) {
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
-    app.set_option_context_parameter_string(Some("[FILE_OR_URI ...]"));
-    app.set_option_context_summary(Some(
-        "Open audio files or M3U, PLS and XSPF playlists. Use --headless --help for playback without a window.",
-    ));
     #[cfg(target_os = "windows")]
     app.add_main_option(
         "updated-restart",
@@ -222,21 +238,41 @@ fn application() -> (adw::Application, Rc<RefCell<ApplicationOptions>>) {
     let quit_app = app.clone();
     quit.connect_activate(move |_, _| quit_app.quit());
     app.add_action(&quit);
-    #[cfg(target_os = "macos")]
-    {
-        app.set_accels_for_action("app.quit", &["<Meta>q"]);
-        app.set_accels_for_action("window.close", &["<Meta>w"]);
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        app.set_accels_for_action("app.quit", &["<Control>q"]);
-        app.set_accels_for_action("window.close", &["<Control>w"]);
-    }
+    quit_on_signals(&app);
     (app, options)
 }
 
-fn connect_startup_configuration(app: &adw::Application, options: Rc<RefCell<ApplicationOptions>>) {
+/// An interrupt or a request to terminate quits as the Quit action does, so a held sound card
+/// gets its level back. A second one ends the process at once.
+#[cfg(unix)]
+fn quit_on_signals(app: &adw::Application) {
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+    for signal in [SIGINT, SIGTERM] {
+        let app = app.downgrade();
+        glib_unix::unix_signal_add_local_once(signal, move || {
+            if let Some(app) = app.upgrade() {
+                app.quit();
+            }
+        });
+    }
+}
+
+#[cfg(not(unix))]
+fn quit_on_signals(_: &adw::Application) {}
+
+fn connect_startup_configuration(
+    app: &adw::Application,
+    options: Rc<RefCell<ApplicationOptions>>,
+    language_preference: String,
+) {
+    #[cfg(target_os = "macos")]
+    open_from_macos(app);
     app.connect_startup(move |_| {
+        // GTK and libadwaita have bound their catalogs by now, as they initialized.
+        if let Err(error) = localization::bind_toolkit_catalogs(&language_preference) {
+            error!(%error, "could not use the bundled GTK translations");
+        }
         configure_app_icon();
         let requested_options = options.borrow();
         let layout = requested_options.decoration_layout.as_deref().or(
@@ -260,6 +296,26 @@ fn connect_startup_configuration(app: &adw::Application, options: Rc<RefCell<App
     });
 }
 
+/// rufin:// links reach Rufin the way the command line's do elsewhere. GTK from 4.25 delivers
+/// them itself.
+#[cfg(target_os = "macos")]
+fn open_from_macos(app: &adw::Application) {
+    if gtk::check_version(4, 25, 0).is_none() {
+        return;
+    }
+    let links = RefCell::new(None);
+    app.connect_startup(move |app| {
+        let app = app.downgrade();
+        links.replace(Some(desktop_integration::OpenLinks::install(
+            move |address| {
+                if let Some(app) = app.upgrade() {
+                    app.open(&[gio::File::for_uri(&address)], "");
+                }
+            },
+        )));
+    });
+}
+
 /// GTK on macOS counts a point as one pixel (72 DPI). The stylesheet's point sizes and
 /// libadwaita's text-scaled lengths are made for 96 DPI, so there they came out a quarter smaller
 /// than on Linux and Windows. The system font keeps its size in pixels.
@@ -279,6 +335,9 @@ fn use_desktop_text_resolution(settings: &gtk::Settings) {
 }
 
 pub(crate) fn present_window(window: &impl IsA<gtk::Window>) {
+    // A window closed to the menu bar took Rufin out of the Dock.
+    #[cfg(target_os = "macos")]
+    desktop_integration::show_in_dock(true);
     let window = window.as_ref();
     let had_focus = gtk::prelude::RootExt::focus(window).is_some();
     window.present();

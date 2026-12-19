@@ -267,7 +267,14 @@ pub(crate) fn read_media_input(
     let (tagged_file, raw) = read.unzip();
     let video = match (&discovered, &tagged_file) {
         (Some(metadata), _) => metadata.video,
-        (None, Some(tagged)) => tagged_video(&mut worker.discovery, tagged, file, &path, uri),
+        (None, Some(tagged)) => match tagged_video(&mut worker.discovery, tagged, file, &path, uri)
+        {
+            Ok(video) => video,
+            Err(error) => {
+                tracing::warn!(?path, %error, "Media discovery failed");
+                return MediaRead::Unreadable;
+            }
+        },
         (None, None) => false,
     };
     let mut track = if let Some(tagged_file) = tagged_file.as_ref() {
@@ -335,23 +342,25 @@ pub(crate) fn read_media_input(
 
 /// Whether a file Lofty read plays a picture. Lofty reads an MP4 file's audio and tags and
 /// says nothing of its picture, so the discoverer looks at one named as a video; `.m4a`
-/// and `.m4b` files are audio.
+/// and `.m4b` files are audio. A discovery that fails tells nothing.
 pub(crate) fn tagged_video(
     discoverer: &mut super::discovery::Reader,
     tagged: &lofty::file::TaggedFile,
     file: &mut (impl Read + Seek),
     path: &Path,
     uri: &str,
-) -> bool {
-    tagged.file_type() == lofty::file::FileType::Mp4
-        && (path.extension())
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                ["mp4", "m4v", "mov"]
-                    .iter()
-                    .any(|video| extension.eq_ignore_ascii_case(video))
-            })
-        && (discoverer.read_input(file, uri).ok().flatten()).is_some_and(|metadata| metadata.video)
+) -> std::io::Result<bool> {
+    let named_video = (path.extension())
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            ["mp4", "m4v", "mov"]
+                .iter()
+                .any(|video| extension.eq_ignore_ascii_case(video))
+        });
+    if tagged.file_type() != lofty::file::FileType::Mp4 || !named_video {
+        return Ok(false);
+    }
+    Ok((discoverer.read_input(file, uri)?).is_some_and(|metadata| metadata.video))
 }
 
 fn lofty_duration_seconds(tagged_file: &lofty::file::TaggedFile) -> u32 {
@@ -410,7 +419,7 @@ fn display_names(tags: &Tags, single: &str, plural: &str) -> Option<String> {
 }
 
 /// The number a track or disc tag leads with, as `3` and `3/12` do.
-fn tag_number(value: Option<&str>) -> Option<i64> {
+pub(crate) fn tag_number(value: Option<&str>) -> Option<i64> {
     let digits = value?
         .trim()
         .chars()
@@ -429,14 +438,24 @@ fn tag_bpm(value: Option<&str>) -> Option<i64> {
         .then_some(rounded as i64)
 }
 
+/// What a compilation flag says, when it says either.
+pub(crate) fn compilation_flag(flag: Option<&str>) -> Option<bool> {
+    let flag = flag?.trim();
+    if flag == "1" || flag.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if flag == "0" || flag.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// Whether the album is a compilation: its flag, else what its release types say.
 fn album_compilation(flag: Option<&str>, release_types: &[String]) -> Option<bool> {
-    let flag = flag.map(str::trim);
-    let explicit_true = flag.is_some_and(|flag| flag == "1" || flag.eq_ignore_ascii_case("true"));
-    let explicit_false = flag.is_some_and(|flag| flag == "0" || flag.eq_ignore_ascii_case("false"));
-    if explicit_true || release_types.iter().any(|value| value == "compilation") {
+    let flag = compilation_flag(flag);
+    if flag == Some(true) || release_types.iter().any(|value| value == "compilation") {
         Some(true)
-    } else if explicit_false || !release_types.is_empty() {
+    } else if flag == Some(false) || !release_types.is_empty() {
         Some(false)
     } else {
         None
@@ -474,18 +493,34 @@ struct Grouped {
     owner: Owner,
 }
 
-/// The credits of a file whose artist shows as `artist`. Without an album artist tag the
-/// album is its first track artist's, or Various Artists' when it is a compilation, as in
-/// Navidrome. It is its folder's instead when the grouping keeps folders together.
+/// The credits of a file whose artist shows as `artist`. A file without an artist tag is its
+/// album artists' track, as in fooyin, and credits and shows no one without either. Without an album
+/// artist tag the album is its first track artist's, or Various Artists' when it is a
+/// compilation, as in Navidrome. It is its folder's instead when the grouping keeps folders
+/// together.
 fn grouped(tags: &Tags, artist: &str, compilation: bool, grouping: FileGrouping) -> Grouped {
-    let mut names = artist_names(tags, "artist", "artists", grouping);
+    let mut credited = [
+        "artist",
+        "artists",
+        "artistsort",
+        "artistssort",
+        "musicbrainz_artistid",
+    ];
+    let mut names = artist_names(tags, credited[0], credited[1], grouping);
     if names.is_empty() {
-        names.push(artist.to_owned());
+        credited = [
+            "albumartist",
+            "albumartists",
+            "albumartistsort",
+            "albumartistssort",
+            "musicbrainz_albumartistid",
+        ];
+        names = artist_names(tags, credited[0], credited[1], grouping);
     }
     let artists = credits(
         &names,
-        tags.all("musicbrainz_artistid").to_vec(),
-        artist_names(tags, "artistsort", "artistssort", grouping),
+        tags.all(credited[4]).to_vec(),
+        artist_names(tags, credited[2], credited[3], grouping),
         &[],
     );
     let (album_artist, album_names, owner) =
@@ -521,8 +556,8 @@ fn grouped(tags: &Tags, artist: &str, compilation: bool, grouping: FileGrouping)
     }
 }
 
-/// The release date an album's identity takes: Navidrome's release date tag, which a bare
-/// year also fills and a plain date does not.
+/// A file's release date: Navidrome's release date tag, which a bare year also fills and a
+/// plain date does not.
 fn released(tags: &Tags) -> Option<&str> {
     tags.first("releasedate").or_else(|| tags.first("year"))
 }
@@ -538,9 +573,15 @@ fn tagged_track(
     let title = tags
         .first("title")
         .map_or_else(|| file_title(path), str::to_owned);
-    let album = tags.first("album").unwrap_or("Unknown Album").to_owned();
-    let artist =
-        display_names(tags, "artist", "artists").unwrap_or_else(|| "Unknown Artist".to_string());
+    // A downloader's Unknown Album names no album.
+    let album = tags
+        .first("album")
+        .filter(|album| !album.eq_ignore_ascii_case("unknown album"))
+        .unwrap_or_default()
+        .to_owned();
+    let artist = display_names(tags, "artist", "artists")
+        .or_else(|| display_names(tags, "albumartist", "albumartists"))
+        .unwrap_or_default();
     let release_types = library::normalize_release_types(
         tags.all("releasetype")
             .iter()
@@ -682,12 +723,12 @@ pub(crate) fn regroup(
     metadata.album_artists = grouped.album_artists;
     metadata.album_display_artist = Some(grouped.album_artist);
     let (path, sheet) = album;
-    let album = Some(album_id(
+    let album = album_id(
         &metadata,
         grouped.owner,
         &path,
         sheet.then_some(path.as_path()),
-    ));
+    );
     if metadata == track.metadata && album == track.album_object_id {
         return false;
     }
@@ -799,7 +840,7 @@ pub async fn regroup_file_source(
 fn scanned_track(
     path: &Path,
     metadata: library::TrackMetadata,
-    album_id: String,
+    album_id: Option<String>,
     user_rating: Option<u8>,
     local_artwork: Option<LocalImageRef>,
 ) -> ScannedTrack {
@@ -812,7 +853,7 @@ fn scanned_track(
                 ..Default::default()
             },
             object_id: track_id(path),
-            album_object_id: Some(album_id),
+            album_object_id: album_id,
             source_path: Some(path.to_string_lossy().into_owned()),
             ..Default::default()
         },
@@ -840,14 +881,18 @@ pub(crate) enum Owner {
     Folder,
 }
 
-/// An album is its MusicBrainz release, or else its owner with its title, version and the
-/// years it shows, wherever its files are. A cue sheet's album is its sheet's.
+/// An album is its MusicBrainz release, or else its owner with its title and version, as
+/// Navidrome's default album id is: the tracks of a compilation keep their own dates.
+/// A cue sheet's album is its sheet's. A track whose file and sheet name no album is on none.
 pub(crate) fn album_id(
     metadata: &library::TrackMetadata,
     owner: Owner,
     path: &Path,
     cue_path: Option<&Path>,
-) -> String {
+) -> Option<String> {
+    if metadata.album.is_empty() {
+        return None;
+    }
     let credits = metadata
         .album_artists
         .iter()
@@ -879,15 +924,9 @@ pub(crate) fn album_id(
     } else if matches!(owner, Owner::Folder) {
         format!(":{name}:{}", album_folder(path).to_string_lossy())
     } else {
-        let reissued = (metadata.album_tags.as_ref())
-            .and_then(|tags| tags.reissued.as_deref())
-            .and_then(date_year)
-            .map(i64::from);
-        let [year, reissued] = [metadata.year, reissued]
-            .map(|year| year.map(|year| year.to_string()).unwrap_or_default());
-        format!("{credits}:{name}:{year}:{reissued}")
+        format!("{credits}:{name}")
     };
-    local_id("album", &identity)
+    Some(local_id("album", &identity))
 }
 
 /// The rest of `text` after the number it starts with: digits, or a number word.
@@ -1445,7 +1484,11 @@ mod tests {
             featured.track.album_object_id,
             album("/m/a.flac", &one, tags)
         );
-        let several = [("artist", "One feat. Two"), ("artist", "Three; Four")];
+        let several = [
+            ("artist", "One feat. Two"),
+            ("artist", "Three; Four"),
+            ("album", "Album"),
+        ];
         assert_eq!(
             names(
                 &grouped_track("/m/a.flac", &several, tags)
@@ -1479,10 +1522,10 @@ mod tests {
             ["One feat. Two", "Three"]
         );
 
-        // The years an album shows name it, whichever tags give them.
+        // Dates don't name an album: a compilation's tracks keep their own.
         let dated = |dates: &[(&'static str, &'static str)]| {
             [
-                ("albumartist", "One"),
+                ("albumartist", "Various Artists"),
                 ("album", "Album"),
                 ("artist", "One"),
             ]
@@ -1490,43 +1533,37 @@ mod tests {
             .chain(dates.iter().copied())
             .collect::<Vec<_>>()
         };
-        assert_ne!(
-            album("/m/a.flac", &dated(&[("year", "2001")]), tags),
-            album("/m/b.flac", &dated(&[("year", "2011")]), tags)
-        );
-        assert_ne!(
-            album("/m/a.flac", &dated(&[("date", "2001")]), tags),
-            album("/m/b.flac", &dated(&[("date", "2011")]), tags)
-        );
-        assert_eq!(
-            album("/m/a.flac", &dated(&[("date", "2024")]), tags),
-            album(
-                "/m/b.flac",
-                &dated(&[("date", "2024-03-01"), ("releasedate", "2024")]),
-                tags
-            )
-        );
-        assert_ne!(
-            album("/m/a.flac", &dated(&[("originaldate", "1995")]), tags),
-            album(
-                "/m/b.flac",
-                &dated(&[("originaldate", "1995"), ("releasedate", "2015")]),
-                tags
-            )
-        );
+        let compiled = album("/m/a.flac", &dated(&[("date", "1985")]), tags);
+        for dates in [
+            &[("date", "2001")][..],
+            &[("year", "2011")],
+            &[("originaldate", "1995"), ("releasedate", "2015")],
+            &[],
+        ] {
+            assert_eq!(compiled, album("/m/b.flac", &dated(dates), tags));
+        }
 
-        // A file that names no album is in its artist's Unknown Album, wherever it is.
-        let untitled = [("artist", "One")];
-        let unknown = grouped_track("/m/x/a.flac", &untitled, tags).track;
-        assert_eq!(unknown.metadata.album, "Unknown Album");
-        assert_eq!(
-            unknown.album_object_id,
-            album("/n/y/b.flac", &untitled, tags)
+        // A file that names no album, or a downloader's Unknown Album, is on none. One that
+        // names no artist is its album artists' track, or credits no one without them.
+        for untitled in [&[("artist", "One")][..], &[("album", "unknown album")]] {
+            let track = grouped_track("/m/x/a.flac", untitled, tags).track;
+            assert_eq!(track.metadata.album, "");
+            assert_eq!(track.album_object_id, None);
+        }
+        let owned = grouped_track(
+            "/m/a.flac",
+            &[("album", "Album"), ("albumartist", "One")],
+            tags,
         );
-        assert_ne!(
-            unknown.album_object_id,
-            album("/m/x/b.flac", &[("artist", "Two")], tags)
-        );
+        assert_eq!(names(&owned.track.metadata.artists), ["One"]);
+        assert_eq!(owned.track.metadata.artist, "One");
+        for grouping in [tags, folders] {
+            let nameless = grouped_track("/m/a.flac", &[("title", "Remix")], grouping).track;
+            assert!(nameless.metadata.artists.is_empty());
+            assert!(nameless.metadata.album_artists.is_empty());
+            assert_eq!(nameless.metadata.artist, "");
+            assert_eq!(nameless.album_object_id, None);
+        }
 
         // A stored track regroups to what a read under the other grouping gives.
         for pairs in [&one[..], &flagged("One")[..], &several[..]] {

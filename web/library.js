@@ -1,4 +1,5 @@
 import { openMetadata } from "./metadata.js";
+import { trackClick } from "./shortcuts.js";
 import { openSmartPlaylist } from "./smart-playlists.js";
 import { editColumns, editKey, editingTracks, editPlaylist, endEdit, keepEdited, pickRow, readEdit, showBar, shownEdit } from "./playlist-edit.js";
 import { initFilters, showFilters } from "./filters.js";
@@ -14,6 +15,7 @@ import {
   icon,
   setIcon,
   notice,
+  openPopup,
   run,
   showFavorite,
   showNotice,
@@ -46,7 +48,7 @@ import {
 
 import { openWelcome, sources, updateSources } from "./sources.js";
 import { pinAction, markPins } from "./pins.js";
-import { loadRadio } from "./radio.js";
+import { bindStations, loadRadio } from "./radio.js";
 import {
   acceptsPlaylists,
   bindDrag,
@@ -88,7 +90,10 @@ let listPosition = () => 0;
 // opened.
 async function loadLibrary(token, extra, signal, initialPage, at) {
   signal.throwIfAborted();
-  token = anew(token);
+  // Another of a Search page's tabs shows what its search found; any other read starts anew.
+  const { continued, ...others } = extra;
+  extra = others;
+  if (!continued) token = anew(token);
   const content = $("content"), scroller = $("main"), pages = new Map();
   const before = el("div"), after = el("div");
   before.setAttribute("aria-hidden", "true");
@@ -97,7 +102,7 @@ async function loadLibrary(token, extra, signal, initialPage, at) {
   content.append(after);
   let total = null, pageHeight = 1, lastHeight = null, pending = null;
   libraryTotal = total;
-  let header = null, showcase = null, favorites = null, timer, resize;
+  let header = null, showcase = null, sections = [], timer, resize;
   signal.addEventListener("abort", () => {
     clearTimeout(timer);
     resize?.disconnect();
@@ -117,7 +122,7 @@ async function loadLibrary(token, extra, signal, initialPage, at) {
   const logicalPosition = () => scrollPosition() * ratio();
   const targetPage = () => Math.min(Math.max(0, pageCount() - 1), Math.floor(logicalPosition() / pageHeight));
   const layout = () => {
-    content.style.minHeight = `${extent() + [header, showcase, favorites].reduce((sum, node) => sum + (node?.getBoundingClientRect().height || 0), 0)}px`;
+    content.style.minHeight = `${extent() + [header, showcase, ...sections].reduce((sum, node) => sum + (node?.getBoundingClientRect().height || 0), 0)}px`;
     const ordered = [...pages.values()].sort((a, b) => a.start - b.start);
     let previous = before;
     for (const page of ordered) {
@@ -166,9 +171,9 @@ async function loadLibrary(token, extra, signal, initialPage, at) {
         libraryTotal = total;
       }
       const count = Number(data.dataset.count);
-      // An artist's favorite tracks are no rows of the page's list.
-      const favorite = node.querySelector(".favorite-tracks");
-      favorite?.remove();
+      // An artist's track sections are no rows of the page's list.
+      const read = [...node.querySelectorAll(".artist-tracks")];
+      read.forEach((section) => section.remove());
       const table = node.querySelector(".track-list");
       if (table && !header) {
         content.setAttribute("role", "grid");
@@ -182,21 +187,22 @@ async function loadLibrary(token, extra, signal, initialPage, at) {
       }
       if (header) content.setAttribute("aria-rowcount", total + 1);
       // The page's header comes with its first rows and stays above the list, and under it
-      // an artist's favorite tracks.
+      // an artist's favorite tracks; their tracks on no album follow the list.
       const lifted = node.querySelector(".detail-showcase");
       if (lifted) {
         showcase?.remove();
-        favorites?.remove();
+        sections.forEach((section) => section.remove());
         // A header being edited stays, with the facts read now.
         const edited = keepEdited(lifted);
         if (edited) lifted.remove();
         showcase = edited || lifted;
-        favorites = favorite;
+        sections = read;
         content.prepend(showcase);
         if (!edited) bindCard(showcase);
-        if (favorites) {
-          showcase.after(favorites);
-          bindFavorites(favorites, signal);
+        for (const section of sections) {
+          if (section.dataset.section === "other") content.append(section);
+          else showcase.after(section);
+          bindTrackSection(section, signal);
         }
         loadCardCovers(content, signal);
       }
@@ -206,6 +212,7 @@ async function loadLibrary(token, extra, signal, initialPage, at) {
       // Changes committed while it read show once its rows do.
       if (data.dataset.missed) showChanged(JSON.parse(data.dataset.missed));
       if (table) bindTracks(node, lifetime.signal);
+      else if (node.querySelector(".station-card")) bindStations(node, lifetime.signal);
       else {
         bindCards(node);
         loadCardCovers(node, lifetime.signal);
@@ -266,7 +273,7 @@ async function loadLibrary(token, extra, signal, initialPage, at) {
     await loadPage(start);
   }
   // What the page showed before stays until these rows replace it.
-  const kept = new Set([before, after, header, showcase, favorites, pages.get(start).node]);
+  const kept = new Set([before, after, header, showcase, ...sections, pages.get(start).node]);
   for (const node of [...content.children]) if (!kept.has(node)) node.remove();
   measure();
   layout();
@@ -320,14 +327,42 @@ function showPage(data) {
   $("new-playlist").hidden = $("import-playlist").hidden = data.playlists !== "true";
   $("new-smart-playlist").hidden = !(opened.route === "SmartPlaylists" || opened.route.PlaylistFolder?.smart);
   if (data.sorts) {
-    $("sort").replaceChildren(
-      ...JSON.parse(data.sorts).map(([name, title]) => new Option(title, name)),
+    $("sort-options").replaceChildren(
+      ...JSON.parse(data.sorts).map(([name, title]) => {
+        const option = el("label", "menu-item"), input = el("input");
+        Object.assign(input, { type: "radio", name: "sort", value: name });
+        input.setAttribute("form", "library-toolbar");
+        option.append(input, el("span", "", title), icon("rufin-object-select-symbolic"));
+        return option;
+      }),
     );
-    showOrder(data.sort, data.descending === "true");
   }
+  // The order goes where Filter is shown or not.
   if (data.filters) showFilters(JSON.parse(data.filters));
+  if (data.sorts) showOrder(data.sort, data.descending === "true");
+  // A list in its own order, as Search's results, offers none to pick.
+  $("sort-button").hidden = !!data.sorts && !JSON.parse(data.sorts).length;
+  showSearch(data.search ? JSON.parse(data.search) : null);
   markSection(data.section);
   markPins();
+}
+
+// A Search page's By Title and By Lyrics once it has a query, and the tabs of the sections its
+// search shows, each with its icon, as GTK's; a search of lyrics lists tracks only.
+function showSearch(search) {
+  $("search-bar").hidden = !search;
+  if (!search) return;
+  const modes = $("search-bar").querySelector('[role="radiogroup"]');
+  modes.hidden = !opened.options?.filter?.trim();
+  for (const input of modes.querySelectorAll("input")) input.checked = input.value === search.mode;
+  const tabs = search.mode === "title" ? search.sections : [];
+  $("search-tabs").hidden = !tabs.length;
+  $("search-tabs").replaceChildren(...tabs.map((tab) => {
+    const label = el("label"), input = el("input");
+    Object.assign(input, { type: "radio", name: "search-section", value: tab.section, checked: tab.section === search.section });
+    label.append(input, icon(tab.icon), el("span", "", tab.title));
+    return label;
+  }));
 }
 
 function markSection(section) {
@@ -361,7 +396,7 @@ function navigate(target, record = true) {
     : target;
   shown = {};
   $("search").value = opened.options?.filter || "";
-  showOrder($("sort").value, false);
+  showOrder(sortName(), false);
   $("navigation").classList.remove("open");
   showHistory();
   return run(() => loadView());
@@ -373,10 +408,23 @@ function reopen() {
   navigate({ ...opened, source: state.source || undefined, folder: state.selectedLibrary || undefined }, false);
 }
 
+// The name of the field the sort menu has picked, none where the list is in its own order.
+function sortName() {
+  return document.querySelector("#sort-options :checked")?.value ?? "";
+}
+
 function showOrder(sort, descending) {
-  $("sort").value = sort;
-  document.querySelector(`input[name="filter-descending"][value="${descending}"]`).checked = true;
-  $("filter-order").hidden = $("descending").hidden = sort === "definition";
+  let title = "";
+  for (const input of document.querySelectorAll("#sort-options input")) {
+    input.checked = input.value === sort;
+    if (input.checked) title = input.nextElementSibling.textContent;
+  }
+  $("sort-title").textContent = title;
+  document.querySelector(`#sort-order input[value="${descending}"]`).checked = true;
+  // The order turns round in the sort menu beside Filter, and with its own button elsewhere.
+  const ordered = sort !== "definition", inMenu = !$("filter-button").hidden;
+  $("sort-order").hidden = !ordered || !inMenu;
+  $("descending").hidden = !ordered || inMenu;
   $("descending").setAttribute("aria-pressed", String(descending));
   setIcon($("descending").firstElementChild, descending ? "rufin-sort-name-descending-symbolic" : "rufin-sort-name-symbolic");
 }
@@ -727,13 +775,27 @@ function bindTracks(host, signal, own) {
       },
       { signal },
     );
-    tr.addEventListener(
-      "dblclick",
-      (event) => {
-        if (!editing() && !event.target.closest("button")) run(() => playSelection(page(), index, row));
-      },
-      { signal },
-    );
+    // A middle-click that plays something doesn't start the browser's scrolling.
+    tr.addEventListener("mousedown", (event) => {
+      if (event.button === 1 && trackClick(true)) event.preventDefault();
+    }, { signal });
+    // A double-click, or a middle-click, does what Controls sets.
+    for (const [type, middle] of [["dblclick", false], ["auxclick", true]])
+      tr.addEventListener(
+        type,
+        (event) => {
+          if (editing() || event.target.closest("button") || (middle && event.button !== 1)) return;
+          const mode = trackClick(middle);
+          if (!mode) return;
+          if (middle) event.preventDefault();
+          run(() => mode === "replace"
+            ? playSelection(page(), index, row)
+            : selection.has(index) && selection.count() > 1
+              ? queueMedia({ page: page(), ranges: selection.ranges }, mode)
+              : playUris([row.uri], mode));
+        },
+        { signal },
+      );
     tr.addEventListener(
       "contextmenu",
       (event) => {
@@ -783,9 +845,9 @@ function bindTracks(host, signal, own) {
   markCurrent();
 }
 
-// An artist page's favorite tracks: rows of the page their section names, which their heading
-// opens. Four of them show and the rest scroll, as on GTK.
-function bindFavorites(section, signal) {
+// An artist page's track section: rows of the page the section names, which its heading opens.
+// Four of them show and the rest scroll, as on GTK.
+function bindTrackSection(section, signal) {
   const page = JSON.parse(section.dataset.page);
   section.querySelector("h2 a").addEventListener("click", (event) => {
     event.preventDefault();
@@ -857,28 +919,51 @@ function init() {
   const order = () => {
     clearTimeout(searchTimer);
     opened.options = { ...opened.options, filter: $("search").value };
-    const sort = $("sort").value, descending = document.querySelector('input[name="filter-descending"]:checked').value;
+    const sort = sortName(), descending = document.querySelector("#sort-order :checked").value;
     run(() => loadView(false, sort ? { sort, descending } : {}));
   };
   $("search").addEventListener("input", () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(order, 200);
   });
-  $("sort").addEventListener("change", order);
+  // A Search page's tab shows its section of what the search found; By Title and By Lyrics
+  // search again.
+  $("search-tabs").addEventListener("change", (event) => {
+    opened = { ...opened, section: event.target.value };
+    run(() => loadView(false, { continued: true }));
+  });
+  $("search-bar").querySelector('[role="radiogroup"]').addEventListener("change", (event) => {
+    opened = { ...opened, options: { ...opened.options, search_mode: event.target.value } };
+    run(() => loadView());
+  });
+  // The sort button opens its menu; a field picked there closes it, and the order turns round in it.
+  $("sort-button").removeAttribute("popovertarget");
+  $("sort-button").addEventListener("click", () => {
+    if ($("sort-menu").matches(":popover-open")) $("sort-menu").hidePopover();
+    else openPopup($("sort-menu"), $("sort-button"), "end");
+  });
+  $("sort-menu").addEventListener("toggle", (event) => $("sort-button").setAttribute("aria-expanded", String(event.newState === "open")));
+  $("sort-menu").addEventListener("change", () => {
+    showOrder(sortName(), document.querySelector("#sort-order :checked").value === "true");
+    order();
+  });
+  $("descending").addEventListener("click", () => {
+    showOrder(sortName(), $("descending").getAttribute("aria-pressed") !== "true");
+    order();
+  });
+  // A pointer lands on a field's row, never on its hidden input, which the keyboard moves between.
+  $("sort-options").addEventListener("click", (event) => {
+    if (!event.target.closest("input")) $("sort-menu").hidePopover();
+  });
   // A filter reads the page with the filters the popover and the chips now show.
   initFilters(
     (filters) => {
       opened.options = { ...opened.options, filters };
       order();
     },
-    (info) => openSaved({ page: opened, title: $("title").textContent, chips: info.chips }),
+    (info) => openSaved({ page: opened, name: info.name, title: $("title").textContent, chips: info.chips }),
   );
   initSaved();
-  $("filter-descending").addEventListener("change", order);
-  $("descending").addEventListener("click", () => {
-    showOrder($("sort").value, $("descending").getAttribute("aria-pressed") !== "true");
-    order();
-  });
   // A column header sorts the list by its column, or the other way round when it already does.
   document.addEventListener("click", (event) => {
     const header = event.target.closest?.(".track-list th[data-sort]");
@@ -1054,6 +1139,20 @@ function playlistActions(row, kind, options) {
   return actions;
 }
 
+// A middle-click on an item that plays does what Controls sets for one, in place of the
+// browser's new tab or scrolling.
+export function bindMiddleClick(node, play, signal) {
+  node.addEventListener("mousedown", (event) => {
+    if (event.button === 1 && trackClick(true)) event.preventDefault();
+  }, { signal });
+  node.addEventListener("auxclick", (event) => {
+    const mode = event.button === 1 && trackClick(true);
+    if (!mode) return;
+    event.preventDefault();
+    run(() => play(mode));
+  }, { signal });
+}
+
 function bindCard(card) {
   for (const node of card.querySelectorAll(".detail-title, .detail-meta > .detail-facts")) slideText(node);
   // The header's width, not the row's, which the fitting itself changes.
@@ -1082,6 +1181,7 @@ function bindCard(card) {
     // What adding, downloading or deleting it takes: the page it plays, else its track.
     const media = row.play ? { page: row.play } : { uris: [row.uri] };
     const menu = (anchor, event) => showMenu(rowMenu(row, kind, media, play), anchor, event);
+    if (row.play || kind === "track") bindMiddleClick(card, play);
     card.addEventListener("click", (event) => {
       const button = event.target.closest("[data-action]");
       if (!button) return;
@@ -1109,8 +1209,10 @@ function bindCard(card) {
     });
     if (kind === "track" || card.classList.contains("pin-row")) {
       card.addEventListener("dblclick", (event) => {
-        if (event.target.closest(".cover-open, .collection-title, .pin-open") && (row.play || kind === "track"))
-          run(() => play("replace"));
+        if (!event.target.closest(".cover-open, .collection-title, .pin-open") || !(row.play || kind === "track")) return;
+        // A track does what Controls sets for a double-click.
+        const mode = kind === "track" ? trackClick(false) : "replace";
+        if (mode) run(() => play(mode));
       });
       card.addEventListener("keydown", (event) => {
         if (
@@ -1221,6 +1323,7 @@ function bindHome(signal, offsets) {
       };
       // Its menu is core's Quick mix menu; it plays the entry and acts on the page it opens.
       const row = mediaRow(tile);
+      bindMiddleClick(tile, play, signal);
       tile.addEventListener("contextmenu", (event) => {
         event.preventDefault();
         showMenu(rowMenu(row, "quick-mix", { page: row.play }, play), tile, event);

@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for your interest in contributing to Rufin! 
+Thank you for your interest in contributing to Musid! 
 
 Contributions are welcome for:
 
@@ -18,11 +18,11 @@ Please make sure your issue falls within an existing category, or if it does not
 
 ### Design
 
-Rufin runs on several platforms and has its own design, so looking different from GNOME or other apps is not a bug. Ideas to change the design are welcome as feature requests. Ignoring a system setting, like button layout or dark mode, is a bug.
+Musid runs on several platforms and has its own design, so looking different from GNOME or other apps is not a bug. Ideas to change the design are welcome as feature requests. Ignoring a system setting, like button layout or dark mode, is a bug.
 
 ## LLM Policy
 
-AI-assisted development is welcome in this repository. This does not apply to autonomous agents. If I can tell that a PR was created without much human supervision, I will likely not want to engage with it. 
+AI-assisted development is welcome in this repository. This does not apply to autonomous agents. If I can tell that a PR was created without much human supervision, I will likely not want to engage with it. I expect the work to be checked with tools under `scripts/` in running apps.
 
 In general, respect humans. Conversation must be done between humans, I absolutely do not like reading any issue/comment and such written by an LLM. There is no requirement for perfect English, I would prefer reading broken English over verbose hallucinated text. If your English is not at the level you can describe the issue, you can use [a direct translation tool](https://libretranslate.com/) or at least tell your LLM to directly translate what you want to say, instead of sending an overly verbose wall of text.
 
@@ -31,6 +31,8 @@ If you have encountered a bug, you are free (and encouraged) to open an issue; b
 If you use an LLM for contribution, then you are fully responsible of the code it generates, and you must make sure it fits these guidelines. LLMs should not edit any human facing part on its on own, absolutely not the translations. 
 
 You should definitely not do any LLM advertisement, neither in conversations or commits. LLMs can not be held accountable, hence they must not sign anything off.
+
+Instructions for coding agents are in [AGENTS.md](AGENTS.md).
 
 ## Pull Requests
 
@@ -49,13 +51,13 @@ Try to attach screenshots or examples if applicable. Talk about your motivation 
 
 Native development uses CMake 3.25 or newer and Ninja. For the complete host
 package requirements, see
-[README.md#building-locally](README.md#building-locally).
+[BUILDING.md](BUILDING.md).
 
 If you have nix available, it is easier to:
 
 ```bash
-git clone https://github.com/rufin-app/rufin.git
-cd Rufin
+git clone https://github.com/emoeem/rufin.git
+cd rufin
 nix develop
 ```
 
@@ -65,66 +67,68 @@ The cache for `master` and release tags is available through Cachix:
 nix-shell -p cachix --run "cachix use rufin"
 ```
 
-If you do not want to install Linux dependencies on your host, Rufin also provides
+If you do not want to install Linux dependencies on your host, Musid also provides
 a Fedora development container, the same environment CI uses. It can run checks
-and build the Linux app, Arch package, Flatpak, and RPMs, but it cannot start
-Rufin or build the native macOS and Windows packages.
+and build the Linux app, Arch package, Flatpak, RPMs and, with your Android SDK, the
+Android app, but it cannot start Musid or build the native macOS and Windows packages.
 
 ```bash
 just container setup
 ```
 
+Linux builds and checks then run in the container, while `just run` and macOS and Windows
+builds stay on the host. Flatpak builds use a privileged container for nested sandboxing, and RPM
+builds mount the host's container engine socket, which can control the engine, only during their
+command. Finished artifacts go to `.local/artifacts`. `just container shell` opens a shell in it,
+`just container disable` returns commands to the host and `just container reset` clears its state.
+
 A binary built in the container runs only on a host at least as new as its
 Fedora base, with GTK, libadwaita and the GStreamer plugins installed. To run
-Rufin without installing them, build the Flatpak with `just build flatpak`.
+Musid without installing them, `just install flatpak` builds the development app
+as a Flatpak and installs it for your user, next to a released Musid.
 
 ### Android
 
-Android development runs on Linux or macOS. Install rustup, a Gradle-compatible
-JDK 17 or newer, `just`, CMake 3.25 or newer, Make, `pkg-config`, gettext, curl,
-tar, xz, and the Android SDK command-line tools. On Linux, `nix develop`
-provides the host build tools. Set `ANDROID_HOME` to your SDK directory, then install:
+Android development runs on Linux or macOS and needs the Android SDK at the versions in
+`android/sdk.toml`.
+
+On x86_64 Linux with Nix, `nix develop .#android` is the whole setup: it is the default shell plus
+that SDK, emulator included, from nixpkgs, and it works on NixOS too. Entering it accepts the
+Android SDK licence. A version that nixpkgs does not carry yet keeps the shell from opening until
+nixpkgs has it.
+
+Otherwise get the SDK from the
+[command-line tools](https://developer.android.com/studio#command-line-tools-only) or
+[Android Studio](https://developer.android.com/studio). Set `ANDROID_HOME` to the SDK directory if
+it is not `~/Android/Sdk`. With the command-line tools, unpack them into
+`cmdline-tools/latest` there, then install the packages Musid builds against, in the
+development container when it is set up:
 
 ```bash
-sdkmanager "platforms;android-37.2" "build-tools;36.1.0" "ndk;29.0.14206865" "platform-tools"
-rustup toolchain install stable --target aarch64-linux-android
+just install android-sdk
 ```
 
-The first build downloads GStreamer 1.28.9 into `android/.toolchains/gstreamer-1.28.9`
-and reuses it afterward. To use an existing SDK, set `GSTREAMER_ROOT_ANDROID` or
-`gstreamer.dir` in `android/local.properties`.
-That file also accepts `sdk.dir` for the Android SDK.
+Android Studio's SDK Manager installs them too: tick Show Package Details under SDK Tools to pick
+the NDK version.
+
+On Linux with the development container set up, that is all: Android commands run in the
+container against your SDK and `~/.android`, and reach the host's adb server. Otherwise install rustup, a JDK 17 or newer, `just`, CMake 3.25 or
+newer, Make, `pkg-config`, gettext, curl, tar and xz (on Linux, `nix develop` provides them).
+The first build adds Rust's Android targets with rustup.
+
+The first build downloads the GStreamer Android SDK into `android/.toolchains`.
 
 Run `just test android` for JVM unit tests, Android lint and Clippy, without an emulator.
-Run `just build apk-dev` to build the development APK.
+Run `just build apk` to build the development APK.
+
+`scripts/emu.py` runs an emulator without a window and drives Musid on it; `scripts/emu.py --help`
+lists its commands. It needs the Android SDK with its command-line tools: the first start creates
+the emulator `RufinAOSP35`, downloading its Android 35 image unless the SDK has it, as the android
+shell's does. Set `RUFIN_AVD` to use another AVD.
 
 ## Project structure
 
-Rufin's crates try to follow a product ownership model. The goal is to separate parts that can grow vertically (or parts we want to scale) and work on them independently, while only doing minimal or no work for their integration with other parts.
-
-| Crate | What it is for |
-| :--- | :--- |
-| `app-identity` | single-file crate to separate development builds |
-| `artwork` | artwork selection, loading, and caching |
-| `audio-processing` | waveform, loudness, transcoding and spectrum analysis |
-| `desktop-integration` | desktop media controls, notifications, the tray, and Discord IPC |
-| `library` | music items, listening activity, and the database |
-| `localization` | translation tooling and locales |
-| `lyrics` | lyrics documents, parsing, lookup and reading aids |
-| `metadata-lookup` | external metadata and artwork lookups |
-| `playback` | playback behavior and the queue |
-| `playback-cast` | UPnP, Chromecast and AirPlay casting integration |
-| `playback-gstreamer` | the GStreamer playback backend |
-| `rufin` | executable startup, desktop paths, backend construction and native observers |
-| `rufin-core` | shared application runtime, operations, settings and sources |
-| `rufin-connect` | Connect networking, pairing, and profile synchronization|
-| `rufin-controller` | headless executable with optional HTTP access |
-| `secrets` | storage for credentials and service keys |
-| `sources` | source-specific operations |
-| `ui` | the GTK desktop client: window composition, pages, player, menus, editors, preferences and resources |
-| `web` | HTTP routes, server lifetime and embedded browser presentation |
-| `windows-updater` | automatic windows updates from .exe |
-| `xtask` | development and packaging commands |
+The top of each crate's `lib.rs` says what it owns.
 
 The `web/` directory contains the browser interface: Askama templates,
 HTMX, JavaScript and CSS. Assets are bundled into the executable.
@@ -134,30 +138,30 @@ The HTTP command reference is in `crates/web/src/help.json` and served by `GET /
 
 ```bash
 just build # builds the native binary, macOS disk image, or Windows installer
+just build release # builds the macOS disk image or Windows installer with the stable app identity
 just build headless # builds the headless development executable
-just build apk # builds the optimized Android release APKs, one per ABI, with the stable app identity
-just build apk-dev # builds the debug Android APKs, one per ABI, with the development app identity
-just build apk arm64-v8a # builds only one ABI; apk-dev takes one too
+just build apk [arm64-v8a] # builds the development Android APKs, one per ABI or only the one named; apk-release builds the release ones
 just install android # builds the development APK for the connected device and installs it, retaining app data
-just install android emulator # the same on the running emulator
+just install android-sdk # installs the Android SDK packages Musid builds against
+just install flatpak # builds the development Flatpak and installs it for your user
 just build arch # builds the Arch package
-just build flatpak # builds the Flatpak
-just build rpm # builds Fedora RPMs for x86_64
-just build rpm arm # builds Fedora RPMs for AArch64
-just clean # clears Rufin build state while keeping finished artifacts
-just debug # runs the development app on the host
-just debug headless # runs the headless development executable on the host
-just debug headless --listen # also enables browser and HTTP API access; requires RUFIN_API_TOKEN
-just fmt # formats Rust code
+just build flatpak # builds the development Flatpak; flatpak-release builds the release one
+just build rpm [arm] # builds Fedora RPMs for x86_64, or AArch64
+just clean # clears Musid build state while keeping finished artifacts
+just generate # formats Rust code and regenerates the translation template and Flatpak Cargo sources
+just lint # checks the commits since origin/master, not uncommitted changes: whitespace, dependency policy, formatting, the translation template and Clippy
+just run # runs the development app on the host
+just run headless # runs the headless development executable on the host
+just run headless --listen # also enables browser and HTTP API access, with the profile's access token or RUFIN_API_TOKEN
+podman build -t rufin . # builds the container image from the root Dockerfile (docker build works the same)
+just run flatpak # installs or updates the development Flatpak for your user and starts it
 just test # runs the test suite
 just test android # runs Android development unit tests, lint and Clippy without an emulator
-just i18n # regenerates the shared desktop and web translation template
-just i18n --check # checks the translation template without changing it
 ```
 
 The packaged executable also supports `rufin --headless [--listen]`.
 On Windows, use `start /wait "" rufin.exe --headless` in Command Prompt to wait
-for it to exit. `just debug headless` runs the separate GTK-free executable.
+for it to exit. `just run headless` runs the separate GTK-free executable.
 
 To run the full check suite:
 
@@ -191,17 +195,6 @@ directory in an Arch build environment.
 
 Broader native checks additionally need rustfmt, clippy, cargo-deny, and `msgfmt`
 from gettext.
-`cargo-nextest` and `ast-grep` (which CI runs by default) are used when available.
+`ast-grep` (which CI runs by default) is used when available.
 
-To enable the debug logging, refer to [README.md#troubleshooting](README.md#troubleshooting).
-
-Most commands work the same for local and container development. Linux builds, formatting,
-test, and check commands use the host by default or the development container after it
-is set up; macOS and Windows package builds always run on their matching host. Flatpak uses a
-privileged container for nested sandboxing only during that command. RPM mounts the selected host
-engine socket only during its command; that socket can control the engine. Disposable package work
-is kept under `.local/build`, container state under `.local/container`, and finished artifacts under
-`.local/artifacts`. Use `just container shell` for an interactive shell, `just container disable` to
-return commands to the host, or `just container reset` to clear the container state. `just debug`
-always runs on the host and is unavailable inside the container shell.
-
+To enable the debug logging, refer to [Debug logging](https://rufin.app/docs/getting-started/troubleshooting#debug-logging).

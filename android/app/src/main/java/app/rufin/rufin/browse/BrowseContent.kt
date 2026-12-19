@@ -21,6 +21,8 @@ import app.rufin.rufin.shared.rufin_core.DisplaySpacing
 import app.rufin.rufin.shared.rufin_core.displayScale
 
 import app.rufin.rufin.shared.rufin_core.Route
+import app.rufin.rufin.shared.rufin_core.CollectionCategory
+import app.rufin.rufin.core.AndroidBrowseDisplay
 import app.rufin.rufin.ui.PlayerArtwork
 import app.rufin.rufin.ui.Artwork
 import app.rufin.rufin.ui.Cover
@@ -82,6 +84,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -155,21 +158,17 @@ internal fun BrowseContent(
         val labels = remember(scrollSections, items.itemCount) {
             scrollSections.filter { it.title.isNotBlank() && it.index < items.itemCount.toULong() }
         }
-        val alphabet = remember { listOf("#") + ('A'..'Z').map(Char::toString) }
-        val letters = remember(alphabet, labels, letterDescending) {
-            val extra = labels.map { it.title }.filter { it !in alphabet }.distinct()
-            if (letterDescending) extra + alphabet.asReversed() else alphabet + extra
+        val letters = remember(labels, letterDescending) {
+            val extra = labels.map { it.title }.filter { it !in ALPHABET }.distinct()
+            if (letterDescending) extra + ALPHABET.asReversed() else ALPHABET + extra
         }
         val indexed = items.itemCount > 0 && (letterIndex || labels.isNotEmpty())
-        val density = LocalDensity.current
-        val railStyle = MaterialTheme.typography.labelSmall
-        val railMeasurer = rememberTextMeasurer()
-        val railWidth = remember(letters, railStyle, railMeasurer, density.density, density.fontScale) {
-            with(density) {
-                letters.maxOf { railMeasurer.measure(AnnotatedString(it), railStyle, maxLines = 1).size.width }.toDp() + 4.dp
-            }.coerceAtLeast(22.dp)
-        }
+        val railWidth = railWidth(letters)
         val indexInset = if (indexed) railWidth else 0.dp
+        // What stands in for the rows while the first of them read: this list's own cards or rows.
+        val pane = LocalListPane.current
+        val listing = app.rufin.rufin.ui.Listing(covers, displaySize, displayScale(displaySize), spacing, fields = fields,
+            header = fields.isNotEmpty(), rail = if (letterIndex) railWidth else 0.dp, pane = pane, tiny = tiny)
         if (covers) {
             val state = rememberLazyGridState()
             LaunchedEffect(state) {
@@ -189,7 +188,7 @@ internal fun BrowseContent(
                     BrowseLoadFooter(append, items::retry)
                 }
             }
-            BrowseLoadOverlay(refresh, items.itemCount, items::retry, filtered, onResetFilters, emptyIcon, app.rufin.rufin.ui.PageShape.Grid)
+            BrowseLoadOverlay(refresh, items.itemCount, items::retry, filtered, onResetFilters, emptyIcon, listing)
             if (indexed) BrowseFastScroll(letters, labels, { state.firstVisibleItemIndex },
                 Modifier.align(Alignment.CenterEnd)) { letter -> scope.launch {
                     val position = labels.firstOrNull { it.title == letter }?.index ?: onLetterPosition(letter)
@@ -203,7 +202,6 @@ internal fun BrowseContent(
                     .distinctUntilChanged().collect(onScrolled)
             }
             Box(Modifier.fillMaxSize()) {
-            val pane = LocalListPane.current
             Column(Modifier.fillMaxSize().padding(end = indexInset)) {
                 if (!pane && fields.isNotEmpty() && items.itemSnapshotList.items.any { it.row.fields.isNotEmpty() && it.displaySettings?.showHeader != false })
                     FieldHeader(fields, displaySize)
@@ -212,6 +210,7 @@ internal fun BrowseContent(
                     val item = items[index]
                     if (item == null) Spacer(Modifier.fillMaxWidth().height(if (pane) 52.dp else 60.dp))
                     else if (pane) PaneRow(item, player, onActivate, onMenu)
+                    else if (item.row.station != null) StationRow(item, player, onActivate)
                     else if (item.row.row is LibraryRow.AlbumHeading) HomeShowcase(item, player, onActivate, onMenu, onFavorite,
                         { shuffled -> onPlayItem(item, shuffled) }, onRadio)
                     else if (item.row.fields.isNotEmpty()) {
@@ -226,7 +225,7 @@ internal fun BrowseContent(
                 if (append is LoadState.Loading || append is LoadState.Error) item { BrowseLoadFooter(append, items::retry) }
             }
             }
-            BrowseLoadOverlay(refresh, items.itemCount, items::retry, filtered, onResetFilters, emptyIcon, app.rufin.rufin.ui.PageShape.Rows)
+            BrowseLoadOverlay(refresh, items.itemCount, items::retry, filtered, onResetFilters, emptyIcon, listing)
             if (indexed) BrowseFastScroll(letters, labels, { state.firstVisibleItemIndex },
                 Modifier.align(Alignment.CenterEnd)) { letter -> scope.launch {
                     val position = labels.firstOrNull { it.title == letter }?.index ?: onLetterPosition(letter)
@@ -256,13 +255,13 @@ private fun BrowseLoadFooter(state: LoadState, retry: () -> Unit) {
 
 @Composable
 private fun BoxScope.BrowseLoadOverlay(refresh: LoadState, count: Int, retry: () -> Unit,
-    filtered: Boolean, resetFilters: () -> Unit, emptyIcon: String?, shape: app.rufin.rufin.ui.PageShape,
+    filtered: Boolean, resetFilters: () -> Unit, emptyIcon: String?, listing: app.rufin.rufin.ui.Listing,
 ) {
     if (refresh is LoadState.Error) {
         Surface(Modifier.align(if (count == 0) Alignment.Center else Alignment.TopCenter).fillMaxWidth(),
             color = MaterialTheme.colorScheme.surface) { BrowseLoadFooter(refresh, retry) }
     } else if (count == 0) {
-        if (refresh is LoadState.Loading) app.rufin.rufin.ui.PageLoading(shape = shape)
+        if (refresh is LoadState.Loading) app.rufin.rufin.ui.PageLoading(shape = app.rufin.rufin.ui.PageShape.List(listing))
         else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { BrowseEmptyState(filtered, emptyIcon, resetFilters) }
     }
 }
@@ -467,6 +466,7 @@ private fun QuickMixChip(tile: AndroidQuickMixTile, player: PlayerConnection, on
     val scheme = MaterialTheme.colorScheme
     Row(Modifier.height(40.dp).focusRing(CircleShape).clip(CircleShape).background(scheme.onSurface.copy(alpha = .08f))
         .combinedClickable(onClick = { browse.openRoute(Route.QuickMix(tile.entry), tile.title) }, onLongClick = { menu() })
+        .middleClick(tile.entry, browse::middleClickQuickMix)
         .padding(start = 12.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         RufinIcon(tile.icon, null, Modifier.size(20.dp), scheme.primary)
         Text(tile.title, maxLines = 1, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -500,7 +500,7 @@ private fun PaneRow(item: BrowseItem, player: PlayerConnection, onActivate: (Bro
     val shown = favoriteItem(player.model, item)
     val artwork = rememberBrowseArtwork(item, player, 40.dp)
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(52.dp).pickedRow(item)
-        .combinedClickable(onClick = { onActivate(item) }, onLongClick = { onMenu(shown) }).padding(horizontal = 8.dp),
+        .combinedClickable(onClick = { onActivate(item) }, onLongClick = { onMenu(shown) }).middleClick(item, LocalMiddleClick.current).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         BrowseCover(item, artwork, Modifier.size(40.dp))
         Column(Modifier.weight(1f)) {
@@ -524,7 +524,7 @@ private fun HomeRow(item: BrowseItem, player: PlayerConnection, onClick: (Browse
     val shape = RoundedCornerShape(10.dp)
     Row(Modifier.fillMaxWidth().height(cover + 8.dp).focusRing(shape).clip(shape)
         .background(MaterialTheme.colorScheme.onSurface.copy(alpha = .06f))
-        .combinedClickable(onClick = { onClick(shown) }, onLongClick = { onMenu(shown) }),
+        .combinedClickable(onClick = { onClick(shown) }, onLongClick = { onMenu(shown) }).middleClick(shown, LocalMiddleClick.current),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         BrowseCover(item, artwork, Modifier.size(cover + 8.dp), shape = null)
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
@@ -839,7 +839,7 @@ internal fun CoverCard(item: BrowseItem, player: PlayerConnection, modifier: Mod
         val width = maxWidth
         val artwork = rememberBrowseArtwork(item, player, width)
         BrowseSwipeActions(item, !oneLine) {
-        Column(Modifier.fillMaxWidth().focusRing(CoverShape, 4.dp).combinedClickable(onClick = { onActivate(item) },
+        Column(Modifier.fillMaxWidth().focusRing(CoverShape, 4.dp).middleClick(item, LocalMiddleClick.current).combinedClickable(onClick = { onActivate(item) },
             onLongClick = { onMenu(item) }),
             verticalArrangement = Arrangement.spacedBy(0.dp)) {
             Box(Modifier.fillMaxWidth().aspectRatio(1f).hugging(artwork)) {
@@ -942,7 +942,8 @@ private fun HomeShowcase(item: BrowseItem, player: PlayerConnection, onActivate:
     BoxWithConstraints(Modifier.padding(horizontal = 16.dp).fillMaxWidth()) {
         val coverSize = ((maxWidth - 20.dp) * .35f).coerceIn(96.dp, 180.dp)
         val artwork = rememberBrowseArtwork(item, player, coverSize)
-        Surface(Modifier.fillMaxWidth().then(showcasePaint(item.row.key)).combinedClickable(onClick = { onActivate(item) }, onLongClick = { onMenu(projected) }), shape = RoundedCornerShape(8.dp),
+        Surface(Modifier.fillMaxWidth().then(showcasePaint(item.row.key)).combinedClickable(onClick = { onActivate(item) }, onLongClick = { onMenu(projected) })
+            .middleClick(item, LocalMiddleClick.current), shape = RoundedCornerShape(8.dp),
             color = androidx.compose.ui.graphics.Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
         Box(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1045,7 +1046,8 @@ private fun BrowseTrackRow(item: BrowseItem, player: PlayerConnection,
     BrowseSwipeActions(item, true) {
     Row(Modifier.fillMaxWidth().heightIn(min = (64.dp * scale).coerceAtLeast(48.dp))
         .pickedRow(item)
-        .combinedClickable(onClick = { onActivate(item) }, onLongClick = { onMenu(item) }).padding(start = 16.dp, end = 8.dp, top = rowPadding, bottom = rowPadding),
+        .combinedClickable(onClick = { onActivate(item) }, onLongClick = { onMenu(item) }).middleClick(item, LocalMiddleClick.current)
+        .padding(start = 16.dp, end = 8.dp, top = rowPadding, bottom = rowPadding),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         BrowseCover(item, artwork, Modifier.size(imageSize))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1076,5 +1078,52 @@ internal fun LyricsSnippetText(snippet: LyricsSnippet) {
 }
 
 
+/** A fast scroller's letters, before the extra ones a list's sections add. */
+private val ALPHABET = listOf("#") + ('A'..'Z').map(Char::toString)
+
+/** The width the fast scroller beside a list takes for `letters`. */
+@Composable
+private fun railWidth(letters: List<String>): Dp {
+    val density = LocalDensity.current
+    val style = MaterialTheme.typography.labelSmall
+    val measurer = rememberTextMeasurer()
+    return remember(letters, style, measurer, density.density, density.fontScale) {
+        with(density) { letters.maxOf { measurer.measure(AnnotatedString(it), style, maxLines = 1).size.width }.toDp() + 4.dp }
+            .coerceAtLeast(22.dp)
+    }
+}
+
+/** How a page on `route` lists `category` before it reads: the display it is given or the one its settings keep, its
+ *  fields and its letter index, for the shapes that hold its rows' places. */
+@Composable
+internal fun rememberListing(library: app.rufin.rufin.core.AndroidLibrary?, route: Route, category: CollectionCategory,
+    sort: LibraryField?, given: AndroidBrowseDisplay?,
+): app.rufin.rufin.ui.Listing {
+    val layout = remember(library, route, category, sort, given) { library?.pageLayout(route, category, sort) }
+    val display = given ?: layout?.display
+    val pane = LocalListPane.current
+    val size = display?.size ?: DisplaySize.DEFAULT
+    val rail = railWidth(ALPHABET)
+    return app.rufin.rufin.ui.Listing(!pane && display?.layout == LibraryLayout.GRID, size, displayScale(size), gridGap(display?.gridSpacing),
+        fields = layout?.fields.orEmpty(), header = display?.showHeader != false, rail = if (layout?.letters == true) rail else 0.dp,
+        pane = pane, tiny = app.rufin.rufin.app.LocalTinyScreen.current)
+}
+
 /** The gap between a grid's cards at `spacing`. */
 internal fun gridGap(spacing: DisplaySpacing?) = when (spacing) { DisplaySpacing.SMALL -> 4.dp; DisplaySpacing.WIDE -> 16.dp; else -> 12.dp }
+
+/** What a middle-click on an item does; LibraryScreen gives the browse's, which plays it as Controls sets. */
+internal val LocalMiddleClick = staticCompositionLocalOf<(BrowseItem) -> Unit> { {} }
+
+/** A middle-click on `item`, before its own clicks see the press. */
+internal fun <T> Modifier.middleClick(item: T, click: (T) -> Unit) = pointerInput(item, click) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+            if (event.type == androidx.compose.ui.input.pointer.PointerEventType.Press && event.buttons.isTertiaryPressed) {
+                event.changes.forEach { it.consume() }
+                click(item)
+            }
+        }
+    }
+}

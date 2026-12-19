@@ -1,8 +1,9 @@
-//! Radio and Auto DJ picks: the server's own where the user wants them, Rufin's otherwise.
+//! Radio and Auto DJ picks: the server's own for the share the user gives it, Rufin's for the
+//! rest.
 
 use std::sync::Arc;
 
-use library::{Catalog, RadioSeed, ReadCancellation, SourceKey};
+use library::{Catalog, RadioSeed, ReadCancellation, SourceKey, TrackKey};
 use sources::{Source, SourceRadioSeed};
 
 use crate::playback::random_u64;
@@ -14,36 +15,45 @@ pub(crate) async fn radio_candidates(
     source_owner: Arc<SourceOwner>,
     selected: Option<SelectedLibrary>,
     seed: RadioSeed,
+    steady_tempo: library::SteadyTempo,
     requested: usize,
     cancellation: &ReadCancellation,
-) -> Result<Vec<library::TrackKey>, String> {
+) -> Result<Vec<TrackKey>, String> {
     let requested = requested.min(library::QUEUE_CONTEXT_LIMIT);
     let settings = source_owner.shared.settings.committed();
+    let share = usize::from(settings.server_recommendation_share());
     let taste = library::RadioTaste {
         same_artist: settings.application.auto_dj_same_artist,
         skip_low_rated: settings.application.auto_dj_skip_low_rated,
+        steady_tempo: (settings.application.auto_dj_steady_tempo).then_some(steady_tempo),
     };
     let seed_source = catalog
         .radio_source(&seed, cancellation)
         .await
         .map_err(|error| error.to_string())?;
-    let mut candidates = Vec::new();
     let seed_source_key = seed_source.as_ref().map(|(key, _, _)| *key);
+    let mut server = Vec::new();
     let mut fallback_sources = Vec::new();
     if let Some((source_key, source_id, object_id)) = seed_source {
-        // The server's own picks play as it orders them; Rufin's fill what it leaves short.
-        if !settings.overrides_server_recommendations() {
+        if share > 0 {
             let seed_owner = Arc::clone(&source_owner);
             let source = tokio::task::spawn_blocking(move || seed_owner.client(&source_id).ok())
                 .await
                 .map_err(|error| error.to_string())?;
-            let native_seed = source_seed(source.as_deref(), &seed, object_id);
+            let playlist_tracks = match &seed {
+                RadioSeed::Playlist(playlist) => catalog
+                    .radio_playlist_tracks(source_key, *playlist, cancellation)
+                    .await
+                    .map_err(|error| error.to_string())?,
+                _ => Vec::new(),
+            };
+            let native_seed = source_seed(source.as_deref(), &seed, object_id, playlist_tracks);
             if let (Some(source), Some(native_seed)) = (source.as_deref(), native_seed)
                 && let Ok(ids) = source
                     .generated_track_object_ids(&native_seed, requested.min(256))
                     .await
             {
-                candidates = catalog
+                server = catalog
                     .recommended_track_keys(
                         source_key,
                         &seed,
@@ -53,6 +63,7 @@ pub(crate) async fn radio_candidates(
                     )
                     .await
                     .map_err(|error| error.to_string())?;
+                server.truncate(requested);
             }
         }
         fallback_sources.push(source_key);
@@ -62,13 +73,24 @@ pub(crate) async fn radio_candidates(
     {
         fallback_sources.push(selected.source_key);
     }
-    candidates.truncate(requested);
+    // The server's share, its fraction kept by chance so that short refills keep the ratio.
+    let exact = requested * share;
+    let server_wanted =
+        (exact / 100 + usize::from(random_u64() % 100 < (exact % 100) as u64)).min(server.len());
+    // All of them stays the server's even when it answers short; Rufin picks only where it
+    // answers nothing.
+    let own_wanted = if share == 100 && !server.is_empty() {
+        0
+    } else {
+        requested - server_wanted
+    };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs() as i64);
+    let mut own = Vec::new();
     let mut similar = None;
     for source_key in fallback_sources {
-        if candidates.len() == requested {
+        if own.len() == own_wanted {
             break;
         }
         // The seed's similar artists are looked up once, when Rufin first picks.
@@ -78,27 +100,47 @@ pub(crate) async fn radio_candidates(
                 similar_artists(catalog, &source_owner, seed_source_key, &seed, cancellation).await,
             ),
         };
+        let excluded = server.iter().chain(&own).copied().collect::<Vec<_>>();
         let fallback = catalog
             .radio_candidates(
                 source_key,
                 seed.clone(),
                 similar,
                 taste,
-                &candidates,
-                requested - candidates.len(),
+                &excluded,
+                own_wanted - own.len(),
                 now,
                 random_u64() as i64,
                 cancellation,
             )
             .await
             .map_err(|error| error.to_string())?;
-        candidates.extend(fallback);
+        own.extend(fallback);
     }
-    Ok(candidates)
+    // What Rufin leaves short, the server's further picks fill.
+    server.truncate(requested - own.len());
+    Ok(spread(server, own))
 }
 
-/// The artists ListenBrainz's listeners play alongside the seed's first two artists, closest
-/// first. An artist whose tags carry no MusicBrainz id is found there by its name. None where
+/// The server's picks in their order, spread evenly among Rufin's.
+fn spread(server: Vec<TrackKey>, own: Vec<TrackKey>) -> Vec<TrackKey> {
+    let (count, total) = (server.len(), server.len() + own.len());
+    let mut server = server.into_iter();
+    let mut own = own.into_iter();
+    (0..total)
+        .filter_map(|place| {
+            let server_turn = (place + 1) * count / total > place * count / total;
+            if server_turn {
+                server.next()
+            } else {
+                own.next()
+            }
+        })
+        .collect()
+}
+
+/// The artists ListenBrainz's listeners play alongside the seed's two heaviest artists,
+/// closest first. An artist whose tags carry no MusicBrainz id is found there by its name. None where
 /// external lookups or this one are off, the seed names no artist, or the lookups fail: the
 /// library's own relations then pick alone.
 async fn similar_artists(
@@ -174,6 +216,7 @@ fn source_seed(
     source: Option<&Source>,
     seed: &RadioSeed,
     object_id: Option<String>,
+    playlist_tracks: Vec<String>,
 ) -> Option<SourceRadioSeed> {
     match seed {
         RadioSeed::Track(media_uri) => {
@@ -185,6 +228,11 @@ fn source_seed(
         RadioSeed::Album(_) => object_id.map(SourceRadioSeed::Album),
         RadioSeed::Artist(_) | RadioSeed::AlbumArtist(_) => object_id.map(SourceRadioSeed::Artist),
         RadioSeed::Genre(_) => object_id.map(SourceRadioSeed::Genre),
-        RadioSeed::Playlist(_) => object_id.map(SourceRadioSeed::Playlist),
+        RadioSeed::Playlist(_) => (object_id.is_some() || !playlist_tracks.is_empty()).then_some(
+            SourceRadioSeed::Playlist {
+                id: object_id,
+                tracks: playlist_tracks,
+            },
+        ),
     }
 }

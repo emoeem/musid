@@ -1,11 +1,14 @@
 import { tr } from "./ui.js";
+import { followOutput } from "./output.js";
 import {
   calm,
   closeFullscreen,
+  clearSticky,
   cover,
   openFullscreen,
-  switchPane,
-  toggleView,
+  openPopup,
+  toneBar,
+  togglePane,
   $,
   el,
   icon,
@@ -13,6 +16,7 @@ import {
   noticeError,
   run,
   setIcon,
+  setSticky,
   showFavorite,
   slideText,
   time,
@@ -24,6 +28,7 @@ import { markCurrent, navigate, openLinks, setFavorite } from "./library.js";
 import { showQueueMenu } from "./queue.js";
 import { openLyricsSettings, showSettings } from "./preferences.js";
 import { initLyricsEditor, shiftEditText, showLyricsEdit } from "./lyrics-edit.js";
+import { followPlayback } from "./bit-perfect.js";
 
 let receivedAt = 0;
 
@@ -93,6 +98,7 @@ function showModes() {
 }
 
 function showPlayback(value) {
+  followOutput(value);
   if (
     seekPreview != null &&
     !seeking &&
@@ -106,16 +112,11 @@ function showPlayback(value) {
   state.playback = value;
   receivedAt = performance.now();
   const track = value?.current?.track;
-  // The Related view follows the track while it shows.
-  if (!$("fullscreen-player").hidden && $("fullscreen-player").dataset.view === "related")
-    void import("./related.js").then(({ showRelated }) => showRelated());
   $("player-menu").disabled = !track;
-  // The Video toggle, beside More in the bar and among Now Playing's toggles.
+  // The Video switch, on the fullscreen player's cover.
   const video = value?.current?.video;
-  for (const toggle of [$("player-video"), $("fullscreen-video")]) {
-    toggle.hidden = video == null;
-    toggle.setAttribute("aria-pressed", String(video === true));
-  }
+  $("fullscreen-video").hidden = video == null;
+  $("fullscreen-video").setAttribute("aria-pressed", String(video === true));
   for (const [id, text] of [
     ["player-title", track?.title || tr("Nothing playing")],
     ["player-artist", track?.artist || ""],
@@ -123,6 +124,8 @@ function showPlayback(value) {
     ["fullscreen-title", track?.title || tr("Nothing playing")],
     ["fullscreen-artist", track?.artist || ""],
     ["fullscreen-album", track?.album || ""],
+    ["fullscreen-strip-title", track?.title || tr("Nothing playing")],
+    ["fullscreen-strip-byline", [track?.artist, track?.album].filter(Boolean).join(" · ")],
   ])
     if ($(id).textContent !== text || !$(id).classList.contains("text-slide")) {
       $(id).textContent = text;
@@ -132,6 +135,7 @@ function showPlayback(value) {
   const labels = value?.current?.labels || [];
   if ($("fullscreen-meta").textContent !== labels.join(""))
     $("fullscreen-meta").replaceChildren(...labels.map((label) => el("span", "", label)));
+  followPlayback(value);
   // The mini player's top bar names what plays, as GTK's window title does.
   $("mini-title").textContent = track ? [track.title, track.artist].filter(Boolean).join(" · ") : "";
   const playing = ["playing", "resolving", "buffering"].includes(value?.state);
@@ -167,6 +171,10 @@ function showPlayback(value) {
   );
   if (!volumeEditing && !sendingVolume && !volumeRequest)
     $("volume").value = value?.volume ?? 1;
+  // A held output with no level of its own plays at its fixed level; mute still silences it.
+  const fixedVolume = !!value?.current?.fixed_volume;
+  $("volume").disabled = fixedVolume;
+  $("volume").title = fixedVolume ? tr("Fixed level") : "";
   updateVolumeIcon();
   const live = !!value?.current?.live;
   $("app").toggleAttribute("data-live", live);
@@ -213,7 +221,7 @@ function showPlayback(value) {
   // The heart shows the playback row's favorite, which follows every committed change.
   showFavorite($("current-favorite"), !!track?.favorite);
   for (const item of value?.notices || []) {
-    if (item.type === "server_message") notice(item.text);
+    if (item.type === "message") notice(item.text);
     if (item.type !== "operation_failed") continue;
     const message = [
       "Not Found",
@@ -236,6 +244,25 @@ function showPlayback(value) {
   }
   markCurrent();
   updatePosition();
+}
+
+// The Japanese dictionary's download, as GTK shows it: progress while it downloads, a failure
+// with Retry, and once that private mode keeps it from downloading.
+let dictionaryStatus = null;
+
+function showDictionary(status) {
+  const previous = dictionaryStatus;
+  dictionaryStatus = status;
+  if (status === "downloading")
+    setSticky("japanese-dictionary", { title: tr("Downloading Japanese dictionary..."), progress: null });
+  else if (status === "failed")
+    setSticky("japanese-dictionary", {
+      title: tr("Couldn’t download Japanese dictionary"),
+      action: { label: tr("Retry"), run: () => api("/lyrics/dictionary", "POST") },
+    });
+  else clearSticky("japanese-dictionary");
+  if (status === "private" && previous && previous !== "private")
+    notice(tr("Private mode is on, so Rufin does not download the Japanese dictionary"));
 }
 
 // The lyrics on show with how they show, as core prepared them, and the panes that draw them:
@@ -713,6 +740,15 @@ function updateVolumeIcon() {
 
 let volumeEditing = false;
 
+// Moves the volume one volume step up (1) or down (-1), as GTK's keys and wheel do.
+function stepVolume(direction) {
+  if ($("volume").disabled) return;
+  const step = Number($("volume").dataset.step) / 100;
+  $("volume").value = Math.min(1, Math.max(0, Number($("volume").value) + direction * step));
+  run(() => setVolume(false));
+  run(() => setVolume(true));
+}
+
 let volumeRequest = null;
 
 let sendingVolume = false;
@@ -733,11 +769,18 @@ async function setVolume(persist) {
   }
 }
 
-// The fullscreen player shows the bar's cover, and the dynamic background is drawn from it.
+// The fullscreen player's cover and strip show the bar's cover, and the dynamic background and
+// the bar's accent are drawn from it.
 function mirrorCover() {
-  const copy = () => [...$("mini-cover").children].map((node) => node.cloneNode(true));
+  // The picture of what plays has its own place: output.js moves it.
+  const copy = () =>
+    [...$("mini-cover").children].filter((node) => !node.matches(".output-picture")).map((node) => node.cloneNode(true));
   $("fullscreen-cover").replaceChildren(...copy());
-  $("fullscreen-backdrop").replaceChildren(...[...copy(), ...copy()].filter((node) => node.tagName === "IMG"));
+  $("fullscreen-strip-cover").replaceChildren(...copy());
+  const images = [...copy(), ...copy()].filter((node) => node.tagName === "IMG");
+  for (const image of images) image.addEventListener("load", toneBar, { once: true });
+  $("fullscreen-backdrop").replaceChildren(...images);
+  toneBar();
 }
 
 function init() {
@@ -749,10 +792,15 @@ function init() {
     run(showSettings);
   });
   $("close-fullscreen").addEventListener("click", closeFullscreen);
-  $("fullscreen-pane").addEventListener("click", switchPane);
-  for (const toggle of $("fullscreen-views").querySelectorAll("[data-view]")) toggle.addEventListener("click", () => toggleView(toggle.dataset.view));
+  for (const toggle of $("fullscreen-player").querySelectorAll("[data-pane]")) toggle.addEventListener("click", () => togglePane(toggle.dataset.pane));
+  $("fullscreen-customize").addEventListener("click", () => {
+    const popover = $("fullscreen-settings-popover");
+    if (popover.matches(":popover-open")) return popover.hidePopover();
+    run(showSettings);
+    openPopup(popover, $("fullscreen-customize"), "start");
+  });
   // Video: every track with a video plays it, until it is turned off again.
-  for (const toggle of [$("player-video"), $("fullscreen-video")]) toggle.addEventListener("click", () => run(async () => {
+  $("fullscreen-video").addEventListener("click", () => run(async () => {
     const video = state.playback?.current?.video;
     if (video == null) return;
     await api("/preferences", "POST", { operation: "set", path: "/playback/video_mode", value: !video });
@@ -766,6 +814,13 @@ function init() {
     if (state.playback?.current)
       run(() => showQueueMenu(state.playback.current, $("player-menu")));
   });
+  // A right-click or long press on the fullscreen player's cover or strip opens the same menu.
+  for (const node of [$("fullscreen-cover-box"), $("fullscreen-strip")])
+    node.addEventListener("contextmenu", (event) => {
+      if (!state.playback?.current) return;
+      event.preventDefault();
+      run(() => showQueueMenu(state.playback.current, node, event));
+    });
   const panel = lyricsPane($("lyrics"));
   new ResizeObserver(() => scrollLyrics(panel)).observe($("lyrics"));
   $("lyrics-settings").addEventListener("click", () =>
@@ -819,12 +874,9 @@ function init() {
   $("volume").addEventListener("change", () => run(() => setVolume(true)));
   // A wheel notch moves the volume by the volume step, as GTK's slider does.
   $("volume").addEventListener("wheel", (event) => {
-    if (!event.deltaY) return;
+    if (!event.deltaY || $("volume").disabled) return;
     event.preventDefault();
-    const step = Number($("volume").dataset.step) / 100;
-    $("volume").value = Math.min(1, Math.max(0, Number($("volume").value) - Math.sign(event.deltaY) * step));
-    run(() => setVolume(false));
-    run(() => setVolume(true));
+    stepVolume(-Math.sign(event.deltaY));
   }, { passive: false });
   $("volume").addEventListener("pointerdown", () => {
     volumeEditing = true;
@@ -857,19 +909,6 @@ function init() {
     seeking = false;
     seekPreview = null;
     updatePosition();
-  });
-  document.addEventListener("keydown", (event) => {
-    if (
-      event.code === "Space" &&
-      !event.defaultPrevented &&
-      !["INPUT", "TEXTAREA", "SELECT", "BUTTON", "SUMMARY"].includes(
-        event.target.tagName,
-      ) &&
-      !document.querySelector("dialog[open]")
-    ) {
-      event.preventDefault();
-      $("play-pause").click();
-    }
   });
   setInterval(() => {
     if (!document.hidden) updatePosition();
@@ -917,7 +956,7 @@ function showSleepPresets() {
       return preset;
     }),
   );
-  $("sleep-timer-value").max = kind === "minutes" ? 240 : 100;
+  $("sleep-timer-value").max = $("sleep-timer").dataset[kind === "minutes" ? "mostMinutes" : "mostTracks"];
   // The running timer's value, or 30 minutes or the end of this track.
   $("sleep-timer-value").value = sleepTimer?.kind === kind ? sleepTimer.value : kind === "minutes" ? 30 : 1;
   $("sleep-timer-value-label").textContent = kind === "minutes" ? tr("Minutes") : tr("Tracks");
@@ -1009,6 +1048,8 @@ export {
   restoreLyricsOffset,
   seek,
   setLyricsOffset,
+  stepVolume,
+  showDictionary,
   showLyrics,
   showLyricsStage,
   showModes,

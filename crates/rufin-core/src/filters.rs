@@ -81,6 +81,10 @@ impl ListFilters {
                 ),
             downloaded: offered.downloaded,
             videos: offered.videos,
+            no_album: matches!(
+                route,
+                Route::ArtistOtherTracks(_) | Route::AlbumArtistOtherTracks(_)
+            ),
             genres: offered
                 .genres
                 .iter()
@@ -130,7 +134,11 @@ pub fn filter_support(route: &Route, category: CollectionCategory) -> FilterSupp
         CollectionCategory::Artists => artists,
     };
     match route {
-        Route::Tracks | Route::ArtistTracks(_) | Route::AlbumArtistTracks(_) => tracks,
+        Route::Tracks
+        | Route::ArtistTracks(_)
+        | Route::AlbumArtistTracks(_)
+        | Route::ArtistOtherTracks(_)
+        | Route::AlbumArtistOtherTracks(_) => tracks,
         Route::ArtistFavoriteTracks(_) | Route::AlbumArtistFavoriteTracks(_) => FilterSupport {
             favorites: false,
             ..tracks
@@ -407,6 +415,21 @@ impl ListFilters {
             ListFilter::Added => added_title(self.added_days),
             ListFilter::Fidelity => fidelity_title(self.fidelity),
         }
+    }
+
+    /// The name a list saved with these filters starts with: what each filter keeps, as its
+    /// chip says it, joined. A value that reads on its own goes without its filter's name.
+    pub fn name(&self) -> String {
+        self.chips()
+            .into_iter()
+            .map(|chip| match chip.kind {
+                ListFilter::Genre | ListFilter::Year | ListFilter::Added | ListFilter::Fidelity => {
+                    self.value(chip.kind)
+                }
+                _ => chip.label,
+            })
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 
     /// A chip for each filter that is on, in the order the filters are listed.

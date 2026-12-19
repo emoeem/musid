@@ -1,6 +1,7 @@
+use parking_lot::Mutex;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 use secrets::{ConfigSecretStore, SecretError, SecretKey, SecretResult, SecretStore};
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,11 @@ impl Default for SecretStorageMode {
     all(unix, not(any(target_os = "android", target_vendor = "apple")))
 ))]
 fn default_secret_storage_mode() -> SecretStorageMode {
+    // A container has no keyring: its image keeps credentials in the settings file, on its
+    // data volume.
+    if std::env::var_os("RUFIN_SECRET_STORAGE").is_some_and(|value| value == "file") {
+        return SecretStorageMode::ConfigFile;
+    }
     SecretStorageMode::SystemKeyring
 }
 
@@ -72,7 +78,7 @@ impl KeyringSecretStore {
         in_memory: Option<String>,
         operation: impl Fn(&dyn SecretStore) -> SecretResult<Option<String>>,
     ) -> SecretResult<Option<String>> {
-        let mut cached = self.cached.lock().map_err(|_| SecretError::Locked)?;
+        let mut cached = self.cached.lock();
         let stored = self.settings.load();
         if stored.secret_scope_id != self.scope {
             return Err(SecretError::Backend("credential storage was reset".into()));
@@ -108,7 +114,7 @@ impl KeyringSecretStore {
 
     /// Save the current session's credentials only after the user confirms.
     pub(crate) fn save_to_file(&self) -> SecretResult<()> {
-        let cached = self.cached.lock().map_err(|_| SecretError::Locked)?;
+        let cached = self.cached.lock();
         if self.settings.load().secret_scope_id != self.scope {
             return Err(SecretError::Backend("credential storage was reset".into()));
         }
@@ -158,7 +164,7 @@ impl SecretStore for KeyringSecretStore {
 
     fn load_secret(&self, key: &SecretKey) -> SecretResult<Option<String>> {
         {
-            let cached = self.cached.lock().map_err(|_| SecretError::Locked)?;
+            let cached = self.cached.lock();
             if self.settings.load().secret_scope_id != self.scope {
                 return Err(SecretError::Backend("credential storage was reset".into()));
             }

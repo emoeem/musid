@@ -15,6 +15,7 @@ build = "build.rs"
 
 [features]
 development = ["app-identity/development"]
+nightly = ["app-identity/nightly"]
 
 [[bin]]
 name = "rufin"
@@ -24,6 +25,8 @@ path = "src/main.rs"
 rufin-controller.workspace = true
 rufin-core.workspace = true
 app-identity.workspace = true
+build-info.workspace = true
+cli.workspace = true
 desktop-integration.workspace = true
 gst-plugin-gtk4 = { workspace = true, features = ["gtk_v4_20"] }
 gstreamer.workspace = true
@@ -33,6 +36,7 @@ playback-gstreamer.workspace = true
 process-memory.workspace = true
 tracing.workspace = true
 ui.workspace = true
+parking_lot.workspace = true
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 gst-plugin-gtk4 = { workspace = true, features = ["waylandegl", "x11egl", "dmabuf"] }

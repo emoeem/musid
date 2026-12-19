@@ -1,0 +1,124 @@
+FROM registry.fedoraproject.org/fedora-minimal:45 AS tools
+
+# renovate: crate=ast-grep
+ARG AST_GREP_VERSION=0.51.3
+
+RUN dnf -y --setopt='*.countme=0' --setopt=install_weak_deps=False install cargo gcc gcc-c++ \
+    && cargo install --locked --root /opt/tools \
+        "ast-grep@${AST_GREP_VERSION}"
+
+FROM registry.fedoraproject.org/fedora-minimal:45
+
+LABEL org.opencontainers.image.source="https://github.com/rufin-app/rufin" \
+      org.opencontainers.image.description="Rufin development environment"
+
+# mutter, PipeWire, at-spi2-core and PyGObject run scripts/check.py's headless checks; fonts,
+# icons and Mesa draw the GTK client there.
+# The JDK and make build the Android app against the host's Android SDK.
+# RPM Fusion's FFmpeg decodes E-AC-3 and the other codecs Fedora's ffmpeg-free leaves out.
+RUN dnf -y --setopt='*.countme=0' install \
+        "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm" \
+    && dnf -y \
+        --setopt='*.countme=0' \
+        --setopt=install_weak_deps=False \
+        --setopt=tsflags=nodocs \
+        install --allowerasing \
+            adwaita-icon-theme \
+            appstream \
+            at-spi2-core \
+            bash \
+            bsdtar \
+            bubblewrap \
+            ca-certificates \
+            cargo \
+            cargo-deny \
+            clippy \
+            cmake \
+            curl \
+            dbus-daemon \
+            debugedit \
+            default-fonts-core-sans \
+            desktop-file-utils \
+            docker-cli \
+            fakeroot \
+            ffmpeg-libs \
+            file \
+            findutils \
+            flatpak \
+            flatpak-builder \
+            gcc \
+            gettext \
+            git-core \
+            glib-networking \
+            gstreamer1-plugin-libav \
+            gstreamer1-plugins-bad-free \
+            gstreamer1-plugins-bad-free-extras \
+            gstreamer1-plugins-base \
+            gstreamer1-plugins-good \
+            gstreamer1-plugins-ugly-free \
+            gzip \
+            java-25-openjdk-devel \
+            jq \
+            just \
+            make \
+            mesa-dri-drivers \
+            mutter \
+            ninja-build \
+            pacman \
+            perl-interpreter \
+            pipewire \
+            pipewire-gstreamer \
+            pkgconf-pkg-config \
+            'pkgconfig(alsa)' \
+            'pkgconfig(gdk-pixbuf-2.0)' \
+            'pkgconfig(glib-2.0)' \
+            'pkgconfig(gstreamer-1.0)' \
+            'pkgconfig(gstreamer-allocators-1.0)' \
+            'pkgconfig(gstreamer-app-1.0)' \
+            'pkgconfig(gstreamer-audio-1.0)' \
+            'pkgconfig(gstreamer-controller-1.0)' \
+            'pkgconfig(gstreamer-gl-1.0)' \
+            'pkgconfig(gstreamer-gl-egl-1.0)' \
+            'pkgconfig(gstreamer-gl-wayland-1.0)' \
+            'pkgconfig(gstreamer-pbutils-1.0)' \
+            'pkgconfig(gstreamer-tag-1.0)' \
+            'pkgconfig(gstreamer-video-1.0)' \
+            'pkgconfig(gtk4)' \
+            'pkgconfig(libadwaita-1)' \
+            python3-gobject \
+            rust \
+            rustfmt \
+            rustup \
+            shadow-utils \
+            tar \
+            wavpack \
+            which \
+            wireplumber \
+            xz \
+            zstd \
+    && dnf clean all \
+    && rm -rf /var/cache/dnf
+
+# Fedora's Rust has no Android targets, so Android builds use a rustup toolchain of the same version.
+RUN RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/rustup RUSTUP_INIT_SKIP_PATH_CHECK=yes \
+        rustup-init -y --no-modify-path \
+        --profile minimal --component clippy \
+        --default-toolchain "$(rustc --version | cut -d ' ' -f 2)" \
+        --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android \
+    && rm -rf /opt/rustup/downloads /opt/rustup/tmp
+
+COPY --from=tools /opt/tools/bin/ /usr/local/bin/
+
+RUN groupadd --gid 1000 rufin \
+    && useradd --uid 1000 --gid 1000 --create-home rufin \
+    && mkdir -p /workspace \
+    && chown rufin:rufin /workspace
+
+ENV DO_NOT_TRACK=1 \
+    HOME=/home/rufin \
+    USER=rufin
+
+USER rufin
+WORKDIR /workspace
+
+CMD ["bash"]

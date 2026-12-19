@@ -8,11 +8,19 @@ pub struct CommittedPreferences {
     pub player: PlayerPreferences,
     pub iroh_relay: super::IrohRelay,
     pub cast_network_interface: Option<String>,
+    /// The renderers added by address, as the user typed them.
+    pub cast_renderers: Vec<String>,
     /// The sidebar routes the tabs show, and the pins the Pins page shows.
     pub route_items: Vec<super::SidebarRouteItemSettings>,
     pub pins: Vec<super::SidebarPin>,
     /// The Size Home and every list share; none when a page has its own.
     pub page_size: Option<super::layout::DisplaySize>,
+    /// Controls: the keys, read as Android reads them, what a tap on a track (a double-click
+    /// with a mouse) does and what a middle-click on an item does.
+    pub shortcuts: super::shortcuts::ShortcutPage,
+    pub type_to_search: bool,
+    /// Percent of the volume range a volume key moves.
+    pub volume_step: u8,
 }
 
 /// Committed preferences for one observer. The first call returns the current value.
@@ -34,11 +42,15 @@ impl PreferenceSubscription {
             player: PlayerPreferences::from(&settings.ui),
             iroh_relay: settings.iroh_relay.clone().unwrap_or_default(),
             cast_network_interface: settings.ui.cast_network_interface.clone(),
+            cast_renderers: settings.ui.cast_renderers.clone(),
             route_items: settings.ui.sidebar.route_items.clone(),
             pins: (settings.ui.sidebar.pins_visible)
                 .then(|| settings.ui.sidebar.pins.clone())
                 .unwrap_or_default(),
             page_size: settings.ui.page_size(),
+            shortcuts: settings.ui.input.page(super::shortcuts::KeyPlatform::Other),
+            type_to_search: settings.ui.type_to_search_enabled,
+            volume_step: settings.ui.volume_step,
         })
     }
 }

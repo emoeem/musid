@@ -193,6 +193,21 @@ impl MixSettings {
 
 pub use library::{HomeBlockKind, HomeSectionKind};
 
+/// Whether, and how much of the library, Rufin measures from its audio: loudness, tempo,
+/// seekbar outlines and the rest of what one decode finds. A feature that uses a measurement
+/// asks for a form when it turns on while this is off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
+pub enum AnalysisForm {
+    /// Nothing is measured; what is stored stays in use.
+    #[default]
+    Off,
+    /// The playing track and the next few of the queue.
+    AsYouPlay,
+    /// Every track of the selected library, in the background.
+    WholeLibrary,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
@@ -210,6 +225,52 @@ pub struct RecentSearchResult {
     pub title: String,
     pub subtitle: String,
     pub artwork_binding: Option<Vec<u8>>,
+}
+
+/// Whose queue Rufin offers or restores when it starts: this device's own, the newest another
+/// device of the Connect profile left, one device's, or the queue a server keeps.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
+pub enum StartQueue {
+    Own,
+    #[default]
+    Newest,
+    Device {
+        device: String,
+    },
+    Server {
+        source: String,
+    },
+}
+
+/// Whether that queue is offered, restored paused by itself, or neither: Off only stops the
+/// offers, and the queue history keeps every queue to bring back.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
+pub enum StartRestore {
+    Off,
+    #[default]
+    Ask,
+    Automatic,
+}
+
+/// Where Search looks.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
+pub enum SearchScope {
+    /// The selected source: its server finds tracks, albums and artists, and Rufin's library
+    /// the rest, or all of them while the server does not answer.
+    #[default]
+    Live,
+    /// Rufin's library of every source.
+    Full,
+}
+
+impl SearchScope {
+    pub const ALL: [Self; 2] = [Self::Live, Self::Full];
 }
 
 macro_rules! preference_group {
@@ -233,11 +294,18 @@ macro_rules! preference_group {
 }
 
 preference_group!(#[cfg_attr(feature = "bindings", derive(uniffi::Record))] ApplicationPreferences, application, {
+    /// The page Rufin opens on.
     #[serde(default = "default_starting_page")]
     starting_page: SidebarRouteItem = default_starting_page() => set_starting_page;
+    /// Nothing goes online but the user's own sources: no scrobbles or play reports, no cover,
+    /// metadata or lyrics lookups, no update checks and no other downloads. Read through
+    /// `Settings::private`, which the first run's setup turns on too.
     private_mode: bool = false => set_private_mode;
+    /// A cast device gets a server's media through this device, not the server's own address.
     #[serde(default)]
     cast_proxy_enabled: bool = false => set_cast_proxy_enabled;
+    /// Covers, artist images, album types and tag suggestions are looked up in external
+    /// services. Off keeps to what the sources and files give.
     #[serde(default = "default_true")]
     external_metadata_enabled: bool = true => set_external_metadata_enabled;
     /// The album cover providers asked, in order; those left out are off.
@@ -249,8 +317,10 @@ preference_group!(#[cfg_attr(feature = "bindings", derive(uniffi::Record))] Appl
     /// The user's own fanart.tv key, sent beside Rufin's.
     #[serde(default)]
     fanart_api_key: String = String::new() => set_fanart_api_key;
+    /// A track shows its own cover where it has one, not its album's.
     #[serde(default)]
     prefer_distinct_track_covers: bool = false => set_prefer_distinct_track_covers;
+    /// Artists and albums sort by their sort tags instead of their names.
     #[serde(default)]
     use_sort_tags: bool = false => set_use_sort_tags;
     /// Files without an album artist tag share an album by their folder, not by their first
@@ -260,21 +330,45 @@ preference_group!(#[cfg_attr(feature = "bindings", derive(uniffi::Record))] Appl
     /// A file's lone artist value names its featured artists as artists of their own.
     #[serde(default = "default_true")]
     split_featured_artists: bool = true => set_split_featured_artists;
+    /// Storage's Artwork choice, Download Automatically: the artwork of everything in the
+    /// library is fetched ahead of time and kept. Off (Download Lazily) keeps only what was
+    /// shown. `source/download.rs` runs it.
     #[serde(default)]
     download_artwork_automatically: bool = false => set_download_artwork_automatically;
+    /// Storage's Lyrics choice, Download Automatically: the lyrics of every track in the
+    /// library are fetched ahead of time and kept. Off (Download Lazily) keeps only what was
+    /// shown. `source/download.rs` runs it.
     #[serde(default)]
     download_lyrics_automatically: bool = false => set_download_lyrics_automatically;
+    /// Each download in a folder a person chose gets an LRC file of the lyrics Rufin stores
+    /// for it, kept in step with them.
+    #[serde(default)]
+    copy_lyrics_to_downloads: bool = false => set_copy_lyrics_to_downloads;
+    /// The offer to keep a server's lyrics, made in lyrics search while automatic lyrics
+    /// downloads are off, was dismissed.
     #[serde(default)]
     lyrics_cache_prompt_dismissed: bool = false => set_lyrics_cache_prompt_dismissed;
+    /// Desktop: a notification for the track that starts playing.
     notifications_enabled: bool = false => set_notifications_enabled;
+    /// A toast says what a playback control did, such as a new transition mode or output.
     #[serde(default = "default_true")]
     control_notifications_enabled: bool = true => set_control_notifications_enabled;
+    /// A notification when a newer Rufin is found.
     #[serde(default = "default_true")]
     release_notifications_enabled: bool = true => set_release_notifications_enabled;
+    /// Hours between checks for a newer Rufin; at 0 only a check the user asks for runs.
     #[serde(default = "default_release_check_interval_hours")]
     release_check_interval_hours: u32 = default_release_check_interval_hours() => set_release_check_interval_hours;
     #[serde(default)]
     reduce_motion: bool = false => set_reduce_motion;
+    /// Whose queue Rufin offers or restores when it starts.
+    #[serde(default)]
+    start_queue: StartQueue = StartQueue::default() => set_start_queue;
+    #[serde(default)]
+    start_restore: StartRestore = StartRestore::default() => set_start_restore;
+    /// The servers this device's queue is saved to as it plays, by source id.
+    #[serde(default)]
+    server_queue_saves: Vec<String> = Vec::new() => set_server_queue_saves;
     /// Delete permanently on tracks and albums.
     #[serde(default)]
     allow_permanent_delete: bool = false => set_allow_permanent_delete;
@@ -282,10 +376,17 @@ preference_group!(#[cfg_attr(feature = "bindings", derive(uniffi::Record))] Appl
     /// with `SourceOwner::set_half_stars`, which publishes the sources again.
     #[serde(default)]
     half_stars: bool = false;
-    /// File sources write each rating into its file's tags. Set with
-    /// `SourceOwner::set_rating_writes`, which queues or drops the ratings to write.
+    /// A rating or a measured loudness or tempo is written into its file's tags when it
+    /// changes, on the sources that keep such values in files. Set with
+    /// `SourceOwner::set_tag_writes`, which drops the ratings still waiting when it turns off.
     #[serde(default)]
-    write_ratings: bool = false;
+    write_tags: bool = false;
+    #[serde(default)]
+    analysis_form: AnalysisForm = AnalysisForm::Off => set_analysis_form;
+    /// Android: whether the whole-library analysis waits until the device charges.
+    #[serde(default = "default_true")]
+    analysis_while_charging: bool = true => set_analysis_while_charging;
+    /// Downloaded tracks and albums carry a badge.
     #[serde(default = "default_true")]
     show_downloaded_badges: bool = true => set_show_downloaded_badges;
     /// Grids: a red corner on the covers of favorites.
@@ -309,16 +410,18 @@ preference_group!(#[cfg_attr(feature = "bindings", derive(uniffi::Record))] Appl
     /// Android: whether Rufin stays running, with a notification, while none of its screens shows.
     #[serde(default)]
     keep_running_in_background: bool = false => set_keep_running_in_background;
+    /// Auto DJ adds tracks when fewer than this many remain in the queue.
     #[serde(default = "default_auto_dj_refill_threshold")]
     auto_dj_refill_threshold: u8 = DEFAULT_AUTO_DJ_REFILL_THRESHOLD => set_auto_dj_refill_threshold;
     /// How many tracks one Auto DJ refill adds.
     #[serde(default = "default_auto_dj_refill_count")]
     auto_dj_refill_count: u8 = DEFAULT_AUTO_DJ_REFILL_COUNT => set_auto_dj_refill_count;
-    /// Whether radio and Auto DJ play Rufin's picks in place of the server's own. Off, the
-    /// server's play first and Rufin's fill what they leave short. Unset until a server that
-    /// recommends well is configured or the user chooses; unset reads as on.
+    /// The percent of radio and Auto DJ picks that are the seed's server's own, spread among
+    /// Rufin's; either side fills what the other leaves short, except that at 100 Rufin picks
+    /// only where the server answers nothing. Unset until a server that recommends well is
+    /// configured or the user chooses; unset reads as none.
     #[serde(default)]
-    override_server_recommendations: Option<bool> = None => set_override_server_recommendations;
+    server_recommendation_share: Option<u8> = None => set_server_recommendation_share;
     /// Whether Rufin's picks ask ListenBrainz for artists similar to the seed's.
     #[serde(default = "default_true")]
     auto_dj_similar_artists: bool = true => set_auto_dj_similar_artists;
@@ -327,8 +430,19 @@ preference_group!(#[cfg_attr(feature = "bindings", derive(uniffi::Record))] Appl
     /// Leaves tracks rated two stars or lower out of radio and Auto DJ.
     #[serde(default)]
     auto_dj_skip_low_rated: bool = false => set_auto_dj_skip_low_rated;
+    /// Whether Rufin's radio and Auto DJ picks prefer tracks near the tempo of the track they
+    /// follow.
+    #[serde(default = "default_true")]
+    auto_dj_steady_tempo: bool = true => set_auto_dj_steady_tempo;
+    /// The links to external sites that album and artist pages show.
     #[serde(default)]
     external_site_links: ExternalSiteLinkSettings = ExternalSiteLinkSettings::default() => set_external_site_links;
+    /// Where Search looks for titles and lyrics.
+    #[serde(default)]
+    search_scope: SearchScope = SearchScope::Live => set_search_scope;
+    /// Search's sections that show, in their order.
+    #[serde(default = "default_search_sections")]
+    search_sections: Vec<library::SearchSection> = default_search_sections();
     #[serde(default)]
     home_blocks: Vec<HomeBlockKind> = default_home_blocks();
     #[serde(default)]
@@ -336,6 +450,7 @@ preference_group!(#[cfg_attr(feature = "bindings", derive(uniffi::Record))] Appl
     /// Home's Quick mix entries, in their order.
     #[serde(default = "super::quick_mix::default_quick_mix")]
     quick_mix: Vec<super::quick_mix::QuickMixEntry> = super::quick_mix::default_quick_mix();
+    /// Which entries item menus show.
     #[serde(default)]
     context_menu: ContextMenuSettings = ContextMenuSettings::default() => set_context_menu;
     #[serde(default)]
@@ -349,6 +464,7 @@ preference_group!(#[cfg_attr(feature = "bindings", derive(uniffi::Record))] Appl
 });
 
 preference_group!(#[cfg_attr(feature = "bindings", derive(uniffi::Record))] PlayerDisplayPreferences, player_display, {
+    /// Clearing the queue also drops the track that plays.
     #[serde(default)]
     clear_queue_includes_current: bool = false => set_clear_queue_includes_current;
     #[serde(default = "default_true")]
@@ -373,13 +489,22 @@ preference_group!(#[cfg_attr(feature = "bindings", derive(uniffi::Record))] Play
     fullscreen_auto_hide_seconds: f64 = default_fullscreen_auto_hide_seconds();
     #[serde(default = "default_lyrics_panel_visible")]
     fullscreen_lyrics_visible: bool = true => set_fullscreen_lyrics_visible;
+    /// Hovering the fullscreen player's lyrics shows only their scrollbar, not their tools.
+    #[serde(default)]
+    fullscreen_hide_lyrics_controls: bool = false;
     #[serde(default = "default_lyrics_panel_visible")]
     fullscreen_current_lyrics_line_visible: bool = true => set_fullscreen_current_lyrics_line_visible;
-    #[serde(default = "default_lyrics_panel_visible")]
-    fullscreen_visualizer_visible: bool = true => set_fullscreen_visualizer_visible;
+    /// The visualizer fills the fullscreen player under everything else.
+    #[serde(default)]
+    fullscreen_visualizer_visible: bool = false => set_fullscreen_visualizer_visible;
     /// The fullscreen player shows lyrics and the visualizer under the cover, not beside it.
     #[serde(default)]
     fullscreen_lyrics_under_cover: bool = false => set_fullscreen_lyrics_under_cover;
+    /// A click on a playing video plays or pauses it (a tap on a touch screen shows its
+    /// controls).
+    #[serde(default = "default_true")]
+    video_click_toggles_playback: bool = true => set_video_click_toggles_playback;
+    /// The seek bar draws the track's waveform, which audio analysis measures.
     #[serde(default)]
     seekbar_waveform_enabled: bool = false => set_seekbar_waveform_enabled;
 });
@@ -397,47 +522,35 @@ preference_group!(#[derive(Eq)] AppearancePreferences, appearance, {
     language: String = default_language_preference() => set_language;
 });
 
-/// A view the fullscreen player shows beside the cover.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FullscreenView {
-    Lyrics,
-    Queue,
-    Related,
-    Equalizer,
-}
-
-impl FullscreenView {
-    pub const ALL: [Self; 4] = [Self::Lyrics, Self::Queue, Self::Related, Self::Equalizer];
-
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Lyrics => "lyrics",
-            Self::Queue => "queue",
-            Self::Related => "related",
-            Self::Equalizer => "equalizer",
-        }
-    }
-}
-
-/// How the fullscreen player's pane was left, so it opens the same way.
+/// Which of the fullscreen player's panes were open when it was left, so it opens the same way.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct FullscreenPaneSettings {
-    /// The view beside the cover; none shows the cover alone.
-    pub view: Option<FullscreenView>,
-    /// The view has the player to itself.
-    pub view_only: bool,
-    /// Lyrics and the visualizer show while they sit under the cover.
-    pub lyrics_under_shown: bool,
+    pub lyrics: bool,
+    pub queue: bool,
 }
 
 impl Default for FullscreenPaneSettings {
     fn default() -> Self {
         Self {
-            view: Some(FullscreenView::Queue),
-            view_only: false,
-            lyrics_under_shown: false,
+            lyrics: true,
+            queue: true,
+        }
+    }
+}
+
+impl FullscreenPaneSettings {
+    /// The pane state as it was saved before the player could show its panes together: one view
+    /// (Lyrics, Queue, Related or Equalizer) beside the cover, and lyrics shown under it.
+    pub(crate) fn from_legacy(legacy: &serde_json::Value) -> Self {
+        let view = legacy.get("view").and_then(serde_json::Value::as_str);
+        let under = legacy
+            .get("lyrics_under_shown")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        Self {
+            lyrics: view == Some("lyrics") || under,
+            queue: view == Some("queue"),
         }
     }
 }
@@ -463,10 +576,20 @@ pub struct Settings {
     pub sidebar: SidebarSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cast_network_interface: Option<String>,
+    /// UPnP renderers added by address, as the user typed them: a description URL, an IP address
+    /// or a host name. Discovery can't find them; Rufin reaches them directly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cast_renderers: Vec<String>,
+    /// The UPnP renderers that play the engine's own stream, by output id: "Play through Rufin".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cast_live_renderers: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_notification_seen_version: Option<String>,
     #[serde(default)]
     pub automatic_updates_enabled: bool,
+    /// The log records every detail of Rufin's own work, from the start of each session.
+    #[serde(default)]
+    pub debug_logging: bool,
     #[serde(flatten)]
     pub lyrics: LyricsSettings,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -486,6 +609,8 @@ pub struct Settings {
     pub start_minimized: bool,
     #[serde(default = "default_true")]
     pub type_to_search_enabled: bool,
+    #[serde(default)]
+    pub input: super::shortcuts::InputSettings,
     #[serde(flatten)]
     pub rich_presence: RichPresenceSettings,
     #[serde(default)]
@@ -532,8 +657,11 @@ impl Default for Settings {
             layout: LayoutSettings::default(),
             sidebar: SidebarSettings::default(),
             cast_network_interface: None,
+            cast_live_renderers: Vec::new(),
+            cast_renderers: Vec::new(),
             release_notification_seen_version: None,
             automatic_updates_enabled: false,
+            debug_logging: false,
             lyrics: LyricsSettings::default(),
             downloads: Vec::new(),
             show_bottom_bar_rating: false,
@@ -543,6 +671,7 @@ impl Default for Settings {
             keep_running_after_close: false,
             start_minimized: false,
             type_to_search_enabled: true,
+            input: super::shortcuts::InputSettings::default(),
             rich_presence: RichPresenceSettings::default(),
             lastfm_api_key: String::new(),
             auto_dj_enabled: true,
@@ -585,10 +714,11 @@ impl Settings {
         self.application.notifications_enabled
     }
 
-    /// Whether radio and Auto DJ play Rufin's picks without asking the seed's server for its
-    /// own.
-    pub fn overrides_server_recommendations(&self) -> bool {
-        self.application.override_server_recommendations != Some(false)
+    /// The percent of radio and Auto DJ picks that are the seed's server's own.
+    pub fn server_recommendation_share(&self) -> u8 {
+        self.application
+            .server_recommendation_share
+            .unwrap_or_default()
     }
 
     /// Whether nothing may go online: private mode is on, or the first run's setup is open.
@@ -632,6 +762,9 @@ impl Settings {
             .application
             .auto_dj_refill_threshold
             .clamp(MIN_AUTO_DJ_REFILL_THRESHOLD, MAX_AUTO_DJ_REFILL_THRESHOLD);
+        if let Some(share) = &mut self.application.server_recommendation_share {
+            *share = (*share).min(100);
+        }
         self.application.auto_dj_refill_count = self
             .application
             .auto_dj_refill_count
@@ -673,6 +806,7 @@ impl Settings {
             self.window_height = None;
         }
         sanitize_home_blocks(&mut self.application.home_blocks);
+        sanitize_search_sections(&mut self.application.search_sections);
         self.application.home.sanitize();
         sanitize_downloads(&mut self.downloads);
     }
@@ -797,6 +931,25 @@ impl Settings {
 
 pub type SettingsHandle = Arc<super::SettingsOwner>;
 
+pub fn default_search_sections() -> Vec<library::SearchSection> {
+    use library::SearchSection;
+    vec![
+        SearchSection::Tracks,
+        SearchSection::Albums,
+        SearchSection::Artists,
+        SearchSection::Genres,
+        SearchSection::Playlists,
+    ]
+}
+
+/// Keeps the first of each section, and the default ones when none is left.
+fn sanitize_search_sections(sections: &mut Vec<library::SearchSection>) {
+    dedupe(sections);
+    if sections.is_empty() {
+        *sections = default_search_sections();
+    }
+}
+
 pub fn default_home_blocks() -> Vec<HomeBlockKind> {
     HomeBlockKind::all().to_vec()
 }
@@ -831,6 +984,9 @@ fn dedupe<T: PartialEq + Copy>(providers: &mut Vec<T>) {
     });
 }
 
+/// Where the server share's slider is marked, in percent; it moves in fives.
+pub const SERVER_RECOMMENDATION_SHARE_MARKS: [u8; 5] = [0, 25, 50, 75, 100];
+pub const SERVER_RECOMMENDATION_SHARE_STEP: u8 = 5;
 pub const MIN_VOLUME_STEP: u8 = 1;
 pub const MAX_VOLUME_STEP: u8 = 20;
 pub const DEFAULT_VOLUME_STEP: u8 = 5;
@@ -1013,7 +1169,7 @@ mod tests {
         }
         let restored: Settings = serde_json::from_value(old).unwrap();
         assert!(restored.player_display.fullscreen_lyrics_visible);
-        assert!(restored.player_display.fullscreen_visualizer_visible);
+        assert!(!restored.player_display.fullscreen_visualizer_visible);
         assert!(restored.player_display.fullscreen_dynamic_background);
         for choice in 0..16 {
             let settings = Settings {

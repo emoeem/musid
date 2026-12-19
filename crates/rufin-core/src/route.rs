@@ -1,3 +1,6 @@
+//! The pages a client can open, each a `Route`, and how the sidebar names and draws the ones it
+//! lists.
+
 pub mod detail_links;
 
 use library::{GenreKey, MoodKey, PlaylistKey, SmartPlaylistKey};
@@ -49,11 +52,14 @@ pub enum Route {
     ArtistDiscography(String),
     ArtistTracks(String),
     ArtistFavoriteTracks(String),
+    /// An artist's tracks on no album.
+    ArtistOtherTracks(String),
     AlbumArtists,
     AlbumArtistDetail(String),
     AlbumArtistDiscography(String),
     AlbumArtistTracks(String),
     AlbumArtistFavoriteTracks(String),
+    AlbumArtistOtherTracks(String),
     Genres,
     GenreDetail(GenreKey),
     Moods,

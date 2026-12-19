@@ -1,3 +1,5 @@
+//! The `rufin` executable: process setup, the language, and then the GTK client or, with
+//! `--headless`, the headless runtime from `rufin-controller`.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use rufin_core::{app, diagnostics, paths};
@@ -6,11 +8,7 @@ use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::process::{Command, ExitCode};
 #[cfg(target_os = "macos")]
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
-use tracing::info;
+use std::{ffi::OsString, fs, path::PathBuf};
 
 mod video;
 
@@ -18,14 +16,18 @@ const UPDATED_RESTART_VERSION_ENV: &str = "RUFIN_UPDATED_RESTART_VERSION";
 
 fn main() -> ExitCode {
     process_memory::configure_allocator();
+    if let Some(result) = cli::run(env::args_os().skip(1)) {
+        return result;
+    }
     let headless = env::args_os().nth(1).as_deref() == Some(OsStr::new("--headless"));
     #[cfg(target_os = "windows")]
     if headless {
         desktop_integration::Platform::attach_parent_console();
     }
     #[cfg(target_os = "macos")]
-    if let Some(result) = restart_in_macos_bundle() {
-        return result;
+    if let Err(error) = prepare_macos_bundle() {
+        let _ = writeln!(io::stderr().lock(), "Could not prepare Rufin: {error}");
+        return ExitCode::FAILURE;
     }
     #[cfg(unix)]
     playback_gstreamer::force_http1();
@@ -41,7 +43,7 @@ fn main() -> ExitCode {
         None => false,
     };
     let settings = app::startup_settings(&paths::roots());
-    let language = localization::process_language(&settings.load().ui.appearance.language)
+    let language = localization::process_locale(&settings.load().ui.appearance.language)
         .filter(|language| env::var("LANGUAGE").ok().as_deref() != Some(language.as_str()));
     if let Some(language) = language {
         // GTK takes the launch token out of the environment when it loads, so starting the
@@ -64,11 +66,20 @@ fn main() -> ExitCode {
     if let Err(error) = localization::initialize() {
         let _ = writeln!(io::stderr().lock(), "Could not initialize gettext: {error}");
     }
-    let (diagnostics, _stderr_guard) = diagnostics::Diagnostics::install(paths::state_dir());
+    let (diagnostics, _stderr_guard) = diagnostics::Diagnostics::install(
+        paths::state_dir(),
+        diagnostics::Build::new(
+            build_info::VERSION,
+            build_info::DESCRIBE,
+            build_info::PACKAGE,
+            diagnostics::Client::Gtk,
+        ),
+        settings.load().ui.debug_logging,
+    );
     let _desktop_platform = desktop_integration::Platform::initialize();
-    info!("starting Rufin native shell");
 
     let initial_settings = settings.load().ui.clone();
+    let language_preference = initial_settings.appearance.language.clone();
     let picture = video::picture_host();
     let bootstrap = move || async move {
         app::runtime_inputs(
@@ -84,7 +95,10 @@ fn main() -> ExitCode {
     let runtime = match app::worker_runtime() {
         Ok(runtime) => runtime,
         Err(error) => {
-            return finish_storage_reset(ui::run_startup_error_application(error.to_string()));
+            return finish_storage_reset(
+                ui::run_startup_error_application(error.to_string(), &language_preference),
+                &language_preference,
+            );
         }
     };
     let result = {
@@ -99,13 +113,13 @@ fn main() -> ExitCode {
         // Wait for file workers too; deleting data while they run can recreate it.
         drop(runtime);
         drop(_stderr_guard);
-        return finish_storage_reset(result);
+        return finish_storage_reset(result, &language_preference);
     }
     runtime.shutdown_timeout(std::time::Duration::from_secs(1));
     result.code
 }
 
-fn finish_storage_reset(mut result: ui::ApplicationExit) -> ExitCode {
+fn finish_storage_reset(mut result: ui::ApplicationExit, language_preference: &str) -> ExitCode {
     loop {
         let Some(reset) = result.storage_reset else {
             return result.code;
@@ -115,7 +129,7 @@ fn finish_storage_reset(mut result: ui::ApplicationExit) -> ExitCode {
             .and_then(|()| restart_after_storage_reset().map_err(|error| error.to_string()));
         match reset {
             Ok(code) => return code,
-            Err(error) => result = ui::run_startup_error_application(error),
+            Err(error) => result = ui::run_startup_error_application(error, language_preference),
         }
     }
 }
@@ -145,7 +159,7 @@ fn restart_with_language(language: &str, updated_restart: bool) -> Option<ExitCo
         .env("LANGUAGE", language);
     if updated_restart {
         // The helper has already acknowledged this version before the language relaunch.
-        command.env(UPDATED_RESTART_VERSION_ENV, env!("CARGO_PKG_VERSION"));
+        command.env(UPDATED_RESTART_VERSION_ENV, build_info::VERSION);
     }
     match command.spawn() {
         Ok(mut child) => {
@@ -177,51 +191,30 @@ fn restart_with_language(language: &str, updated_restart: bool) -> Option<ExitCo
     }
 }
 
+/// Points GLib, GTK and GStreamer at the bundle's own modules and data. This sets the
+/// environment in place instead of starting the process again: macOS ties the menu bar's status
+/// items to the process LaunchServices started, and stops showing them once it executes anew.
 #[cfg(target_os = "macos")]
-fn restart_in_macos_bundle() -> Option<ExitCode> {
-    const BUNDLE_ENVIRONMENT_READY: &str = "RUFIN_MACOS_BUNDLE_ENVIRONMENT_READY";
-
-    if env::var_os(BUNDLE_ENVIRONMENT_READY).is_some() {
-        return None;
-    }
-    let executable = env::current_exe().ok()?;
-    let macos_dir = executable.parent()?;
-    let contents_dir = macos_dir.parent()?;
+fn prepare_macos_bundle() -> Result<(), String> {
+    let Some(executable) = env::current_exe().ok() else {
+        return Ok(());
+    };
+    let Some(macos_dir) = executable.parent() else {
+        return Ok(());
+    };
+    let Some(contents_dir) = macos_dir.parent() else {
+        return Ok(());
+    };
     if macos_dir.file_name() != Some(OsStr::new("MacOS"))
         || contents_dir.file_name() != Some(OsStr::new("Contents"))
     {
-        return None;
+        return Ok(());
     }
     let resources_dir = contents_dir.join("Resources");
-    let frameworks_dir = contents_dir.join("Frameworks");
-    if !resources_dir.is_dir() || !frameworks_dir.is_dir() {
-        return None;
+    if !resources_dir.is_dir() || !contents_dir.join("Frameworks").is_dir() {
+        return Ok(());
     }
 
-    Some(
-        match macos_bundle_command(&executable, macos_dir, &resources_dir, &frameworks_dir) {
-            Ok(mut command) => {
-                use std::os::unix::process::CommandExt as _;
-
-                let error = command.exec();
-                let _ = writeln!(io::stderr().lock(), "Could not start Rufin: {error}");
-                ExitCode::FAILURE
-            }
-            Err(error) => {
-                let _ = writeln!(io::stderr().lock(), "Could not prepare Rufin: {error}");
-                ExitCode::FAILURE
-            }
-        },
-    )
-}
-
-#[cfg(target_os = "macos")]
-fn macos_bundle_command(
-    executable: &Path,
-    macos_dir: &Path,
-    resources_dir: &Path,
-    frameworks_dir: &Path,
-) -> Result<Command, String> {
     let loader_dir = resources_dir.join("lib/gdk-pixbuf-2.0/loaders");
     let loader_cache = paths::project_cache_dir()
         .unwrap_or_else(|| env::temp_dir().join(app_identity::APP_ID))
@@ -263,46 +256,52 @@ fn macos_bundle_command(
                 .map(|cache_dir| cache_dir.join(&registry_file))
                 .unwrap_or_else(|| env::temp_dir().join(registry_file))
         });
-    let mut command = Command::new(executable);
-    command
-        .args(env::args_os().skip(1))
-        .env("RUFIN_MACOS_BUNDLE_ENVIRONMENT_READY", "1")
-        .env("GDK_PIXBUF_MODULEDIR", &loader_dir)
-        .env("GDK_PIXBUF_MODULE_FILE", loader_cache)
-        .env("GIO_MODULE_DIR", resources_dir.join("lib/gio/modules"))
-        .env(
+    let mut variables = vec![
+        ("GDK_PIXBUF_MODULEDIR", loader_dir.into_os_string()),
+        ("GDK_PIXBUF_MODULE_FILE", loader_cache.into_os_string()),
+        (
+            "GIO_MODULE_DIR",
+            resources_dir.join("lib/gio/modules").into_os_string(),
+        ),
+        (
             "GSETTINGS_SCHEMA_DIR",
-            resources_dir.join("share/glib-2.0/schemas"),
-        )
-        .env(
+            resources_dir
+                .join("share/glib-2.0/schemas")
+                .into_os_string(),
+        ),
+        (
             "GST_PLUGIN_SCANNER_1_0",
-            macos_dir.join("gst-plugin-scanner"),
-        )
-        .env("GST_PLUGIN_PATH", "")
-        .env("GST_PLUGIN_PATH_1_0", "")
-        .env(
+            macos_dir.join("gst-plugin-scanner").into_os_string(),
+        ),
+        ("GST_PLUGIN_PATH", OsString::new()),
+        ("GST_PLUGIN_PATH_1_0", OsString::new()),
+        (
             "GST_PLUGIN_SYSTEM_PATH_1_0",
-            resources_dir.join("lib/gstreamer-1.0"),
-        )
-        .env("RUFIN_LOCALEDIR", resources_dir.join("share/locale"))
-        .env("XDG_DATA_DIRS", resources_dir.join("share"));
+            resources_dir.join("lib/gstreamer-1.0").into_os_string(),
+        ),
+        (
+            "RUFIN_LOCALEDIR",
+            resources_dir.join("share/locale").into_os_string(),
+        ),
+        (
+            "XDG_DATA_DIRS",
+            resources_dir.join("share").into_os_string(),
+        ),
+    ];
     if registry_path
         .parent()
         .is_some_and(|parent| fs::create_dir_all(parent).is_ok())
     {
-        command.env("GST_REGISTRY_1_0", registry_path);
+        variables.push(("GST_REGISTRY_1_0", registry_path.into_os_string()));
     }
-    let library_path = match env::var_os("DYLD_LIBRARY_PATH") {
-        Some(existing) if !existing.is_empty() => {
-            let mut paths = vec![frameworks_dir.to_path_buf()];
-            paths.extend(env::split_paths(&existing));
-            env::join_paths(paths)
-                .map_err(|error| format!("could not prepare the library path: {error}"))?
+    for (name, value) in variables {
+        // SAFETY: No other thread exists yet to read or change the environment.
+        #[allow(unsafe_code)]
+        unsafe {
+            env::set_var(name, value);
         }
-        _ => frameworks_dir.as_os_str().to_owned(),
-    };
-    command.env("DYLD_LIBRARY_PATH", library_path);
-    Ok(command)
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -318,7 +317,7 @@ fn updated_restart_argument() -> Option<Result<(), String>> {
         if arguments.next().is_some() {
             return Err("Usage: rufin --updated-restart VERSION".to_string());
         }
-        if version != OsStr::new(env!("CARGO_PKG_VERSION")) {
+        if version != OsStr::new(build_info::VERSION) {
             return Err(
                 "The reopened Rufin version does not match the installed update.".to_string(),
             );

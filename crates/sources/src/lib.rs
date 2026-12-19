@@ -33,6 +33,7 @@ pub use jellyfin_emby::ServerKind;
 pub use listen_moe::{ListenMoeSong, listen_moe_feed, listen_moe_songs};
 mod remote_http;
 mod remote_json;
+pub mod smart_rules;
 mod subsonic;
 
 /// What a test's Catalog committed since the last call, merged as the one publication clients
@@ -111,15 +112,16 @@ pub(crate) async fn searched(
     let page = source
         .live_search(catalog, query, [Some(0); 3], None)
         .await
+        .unwrap()
         .unwrap();
     let mut searched = Searched {
         tracks: Vec::new(),
         albums: Vec::new(),
         artists: Vec::new(),
     };
-    for (kind, keys) in page.keys.iter().enumerate() {
+    for (section, keys) in library::SearchSection::SERVER.into_iter().zip(&page.keys) {
         let rows = catalog
-            .search_rows(kind, keys, None, true, &library::ReadCancellation::new())
+            .search_rows(section, keys, None, true, &library::ReadCancellation::new())
             .await
             .unwrap();
         for row in rows {
@@ -313,9 +315,10 @@ pub use file::discovery::{DiscoveryHost, DiscoverySession, install_discovery_hos
 pub use file::documents::{
     DocumentEntry, DocumentHost, DocumentPage, DocumentReader, DocumentRoot, copy_document,
     create_document, create_document_directories, create_document_directory, delete_document,
-    document_holds, document_identity, document_root, find_document, find_document_child,
-    install_document_host, list_documents, open_document_input, rename_document,
-    resolve_document_relative, resolve_document_stream, save_document, stat_document,
+    document_excluded_folder, document_holds, document_host_path, document_identity,
+    document_label, document_root, find_document, find_document_child, install_document_host,
+    list_documents, open_document_input, rename_document, resolve_document_stream, save_document,
+    stat_document,
 };
 pub use file::documents::{
     read_document_image, read_document_prefix, read_document_track_reference,
@@ -323,11 +326,15 @@ pub use file::documents::{
 pub use file::local::media::{
     local_access_locator, local_media_identity_path, read_local_track_reference,
 };
+pub use file::local::scan::LOCAL_PARSER_VERSION;
 pub use file::media::{FileGrouping, regroup_file_source, set_file_grouping};
 pub use file::metadata::read_embedded_lyrics;
 pub use file::playlist::{
-    import_local_playlist_file, playlist_file_is_non_audio, playlist_file_revision,
+    PlaylistFolders, import_document_playlist_file, import_local_playlist_file,
+    playlist_file_is_non_audio, playlist_file_revision,
 };
+pub use file::remote::reader::holds_video_track;
+pub use file::remote::scan::PARSER_VERSION as REMOTE_PARSER_VERSION;
 pub use file::remote::smb::list_smb_shares;
 pub use file::remote::webdav::nextcloud::authorize_nextcloud;
 pub use file::remote::{
@@ -343,10 +350,11 @@ pub use musid::{
     MusidBrowseTrack, MusidChartSummary, MusidLoginState, MusidPlaylistCategoryInfo,
     MusidPlaylistSummary, MusidProviderInfo, MusidProviderStatus, MusidQrPoll, MusidQrPollState,
     MusidQrSession, musid_browse_playlists, musid_enabled_summary, musid_list_charts, musid_logout,
-    musid_lx_import_file, musid_lx_import_script, musid_lx_import_url, musid_lx_import_voicefox,
-    musid_lx_move, musid_lx_reload, musid_lx_remove, musid_lx_set_enabled, musid_lx_set_prefer,
-    musid_lx_state, musid_playlist_categories, musid_poll_qr_login, musid_provider_statuses,
-    musid_providers, musid_set_cookies, musid_start_qr_login, musid_start_wechat_qr_login,
+    musid_lx_import_file, musid_lx_import_script, musid_lx_import_url, musid_lx_import_url_public,
+    musid_lx_import_voicefox, musid_lx_move, musid_lx_reload, musid_lx_remove,
+    musid_lx_set_enabled, musid_lx_set_prefer, musid_lx_state, musid_playlist_categories,
+    musid_poll_qr_login, musid_provider_statuses, musid_providers, musid_set_cookies,
+    musid_start_qr_login, musid_start_wechat_qr_login,
 };
 pub use musid_lx::{MusidLxScriptInfo, MusidLxState};
 pub use operations::{
@@ -363,7 +371,7 @@ pub use plex::{
     PlexQueuePlacement, PlexQueueWindow, plex_queue_write_batches,
 };
 pub use plex::{PlexBrowserLogin, PlexConnection, PlexLogin, PlexProfile, PlexServer};
-pub use subsonic::{SubsonicAuthentication, SubsonicFlavor};
+pub use subsonic::{ServerQueue, SubsonicAuthentication, SubsonicFlavor};
 
 /// What a server-made share link holds besides its item.
 #[derive(Clone, Debug, Default)]

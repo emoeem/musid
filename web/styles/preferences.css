@@ -285,7 +285,7 @@ label.pref-label {
 .theme-errors {
   margin: 0;
   padding: 0 12px 12px;
-  color: var(--destructive, #e01b24);
+  color: var(--destructive-color);
   font-size: 12px;
   white-space: pre-wrap;
   user-select: text;
@@ -306,9 +306,14 @@ label.pref-label {
 .pref-summary strong {
   font-size: 22px;
 }
-#right-panel.without-queue :is(#queue, #room-chat, #queue-lyrics-divider),
+#right-panel.without-queue :is(#queue, #room-chat, #queue-select-bar, #queue-lyrics-divider),
 #right-panel.without-lyrics :is(#lyrics-panel, #queue-lyrics-divider) {
   display: none;
+}
+/* Without the queue its tabs and Up next's row stay, and Queues takes the queue's room while it
+   shows. */
+#right-panel.without-queue #queue-panel:not([data-tab="queues"]) {
+  flex: none;
 }
 
 @media (max-width: 640px) {
@@ -368,7 +373,7 @@ label.pref-label {
   display: none;
 }
 .pref-group-header button.destructive {
-  color: var(--destructive, #e01b24);
+  color: var(--destructive-color);
 }
 .pref-group-header p.pref-note {
   margin: 0;
@@ -405,7 +410,7 @@ button.pref-row:hover {
   font-weight: 600;
 }
 .pref-action.destructive {
-  color: var(--destructive, #e01b24);
+  color: var(--destructive-color);
 }
 .pref-quality {
   display: block;
@@ -529,10 +534,10 @@ button.pref-row:hover {
 }
 .quick-mix-chip.added .icon-button {
   background: var(--blue);
-  color: #fff;
+  color: var(--accent-foreground);
 }
 .quick-mix-chip.added .icon-button:hover {
-  background: color-mix(in srgb, var(--blue) 85%, #fff);
+  background: color-mix(in srgb, var(--blue) 90%, var(--accent-foreground));
 }
 .quick-mix-chip:has(> .quick-mix-handle) {
   cursor: grab;
@@ -576,6 +581,7 @@ button.pref-row:hover {
   width: 64px;
 }
 a.pref-row {
+  background: transparent;
   color: var(--text);
   text-decoration: none;
 }
@@ -726,7 +732,7 @@ a.pref-row:hover {
   height: 7px;
   flex: none;
   border-radius: 50%;
-  background: #2ec27e;
+  background: var(--success-color);
 }
 .integration-hero {
   display: flex;
@@ -839,3 +845,80 @@ a.pref-row:hover {
   height: 28px;
   padding: 6px;
 }
+/* Bit-perfect playback: an output's row opens as GTK's expander row, its rows shaded under it. */
+.bit-perfect-output + .bit-perfect-output {
+  box-shadow: inset 0 1px var(--border-color, var(--line));
+}
+.bit-perfect-output > summary {
+  list-style: none;
+  cursor: pointer;
+  font-weight: normal;
+}
+.bit-perfect-output > summary::-webkit-details-marker {
+  display: none;
+}
+.bit-perfect-output > summary .icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  transition: transform 150ms;
+}
+.bit-perfect-output[open] > summary .icon {
+  transform: rotate(180deg);
+}
+.bit-perfect-output > .pref-row:not(summary) {
+  background: color-mix(in srgb, currentColor 3%, transparent);
+}
+/* Its rates: one the output plays is tinted like an applied filter, one left out is struck through. */
+.rate-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+button.rate-toggle {
+  min-height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--border-color, var(--line));
+  color: var(--muted);
+  text-decoration: line-through;
+}
+button.rate-toggle:hover {
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+button.rate-toggle[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: none;
+  color: var(--accent);
+  text-decoration: none;
+}
+button.rate-toggle[aria-pressed="true"]:hover {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+/* Controls: GTK's rows, which take GNOME Settings' keyboard shortcuts: the key as dim
+   text (the accent's "Press keys" while a row listens), a clear button that slides in while a
+   key is set, and the edit icon. */
+.shortcut-row { cursor: pointer; }
+.shortcut-text { color: var(--muted); text-align: end; }
+.shortcut-row > .icon { flex: none; width: 16px; height: 16px; margin-inline-start: 6px; }
+.shortcut-clear { display: flex; justify-content: flex-end; flex: none; width: 0; margin-inline-start: -12px; overflow: hidden; transition: width 250ms ease, margin 250ms ease; }
+.shortcut-clear.shown { width: 34px; margin-inline-start: 0; }
+.shortcut-clear .icon-button { flex: none; width: 34px; height: 34px; border-radius: 50%; }
+.reduce-motion .shortcut-clear { transition: none; }
+.shortcut-text.listening { color: var(--accent); }
+.shortcut-kept {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
+/* The queue source's picker, as GTK's: the chosen source's icon and name, then a small chevron. */
+.pref-picker { font-weight: 600; }
+.pref-picker > .icon:last-child { width: 12px; height: 12px; }

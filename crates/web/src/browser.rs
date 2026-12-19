@@ -45,7 +45,7 @@ async fn translations() -> Response<Body> {
 #[derive(Template)]
 #[template(path = "index.html")]
 struct Index<'a> {
-    pub version: &'static str,
+    pub version: String,
     pub avatars: &'static [rufin_core::room::RoomAvatarSet],
     pub page: &'a Page,
 }
@@ -145,6 +145,9 @@ struct Shown<'a> {
     rating: Option<i64>,
     /// Whether its stars take halves, as its source rates.
     half_stars: bool,
+    /// A Search page's track's lyrics that a lyrics search matched, each part with whether it
+    /// matched.
+    lyrics: Vec<(String, bool)>,
 }
 
 /// A row's JSON for the page's script: what the API lists for it, with `art` its pictures'
@@ -284,6 +287,7 @@ impl<'a> Shown<'a> {
             row,
             rating,
             half_stars,
+            lyrics: Vec::new(),
         }
     }
 
@@ -477,7 +481,7 @@ struct HeadLink {
 }
 
 /// The address of the picture core names `icon`: a site's or a source's.
-fn link_image(icon: &str) -> Option<String> {
+pub(super) fn link_image(icon: &str) -> Option<String> {
     match icon.strip_prefix("app.rufin.rufin.")?.split_once('.')? {
         ("external", site) => Some(format!("/site-icons/{site}")),
         ("source", "opensubsonic") => Some("/source-icons/subsonic".to_owned()),
@@ -848,8 +852,11 @@ pub(super) fn showcase(
     .map_err(internal)
 }
 
-/// An artist page's favorite tracks, rows of the page that lists them.
-struct Favorites<'a> {
+/// An artist page's track section, rows of the page that lists them: `kind` names it to the
+/// script.
+struct TrackSection<'a> {
+    kind: &'static str,
+    title: String,
     rows: Vec<Shown<'a>>,
     columns: Vec<Column>,
     /// Their page as the script reads it, and a link that opens it.
@@ -862,8 +869,19 @@ struct Favorites<'a> {
 struct Library<'a> {
     /// The page's header, with its first rows.
     head: Option<Head<'a>>,
-    /// An artist page's favorite tracks, when it has any, with its first rows.
-    favorites: Option<Favorites<'a>>,
+    /// A Search page's stations, as the Radio page's cards, Compact cards as it chose; `add`
+    /// is what the + of one Rufin lists says.
+    stations: Vec<StationCard<'a>>,
+    compact: bool,
+    add: String,
+    /// What the page says when it lists nothing.
+    empty: String,
+    /// A Search page's mode, section and tabs as JSON, as [`page::search_json`] gives them;
+    /// empty on other pages.
+    search: String,
+    form: &'a Form,
+    /// An artist page's track sections that have tracks, with its first rows.
+    sections: Vec<TrackSection<'a>>,
     rows: Vec<Shown<'a>>,
     columns: Vec<Column>,
     cards: bool,
@@ -920,8 +938,9 @@ pub(super) fn library(
     let settings = products.settings.load();
     let token = &opened.token;
     let fields = page::fields(products, token);
-    let cards = page::cards(&token.route);
+    let cards = token.cards();
     let header = opened.header.as_ref();
+    let search = page::search_json(opened);
     let shown =
         |list: &page::PageToken, rows: &[Row], fields: &[LibraryField], offset, menu: &str| {
             let rows = rows.iter().enumerate().map(|(position, row)| {
@@ -943,6 +962,13 @@ pub(super) fn library(
             rows.collect::<Vec<_>>()
         };
     let mut rows = shown(token, &opened.rows, &fields, opened.offset, "library");
+    for (row, lyrics) in rows.iter_mut().zip(&opened.lyrics) {
+        row.lyrics = lyrics.as_ref().map_or_else(Vec::new, |lyrics| {
+            (lyrics.parts.iter())
+                .map(|part| (part.text.clone(), part.highlighted))
+                .collect()
+        });
+    }
     // An album's discs and an artist's release groups head the rows they start at.
     let disc_titles = match header {
         Some(library::Header::Album(album)) => album.metadata.disc_titles.as_slice(),
@@ -962,22 +988,39 @@ pub(super) fn library(
     for row in &mut rows {
         row.heading = headings.remove(&row.index);
     }
-    let favorites = page::favorites_page(token)
-        .filter(|_| opened.offset == 0 && !opened.favorites.is_empty())
-        .map(|page| {
+    let sections = rufin_core::view::ArtistTrackSection::ALL
+        .into_iter()
+        .filter(|_| opened.offset == 0)
+        .filter_map(|section| {
+            let rows = &opened.sections[section as usize];
+            let page = page::section_page(token, section).filter(|_| !rows.is_empty())?;
             let fields = page::fields(products, &page);
-            Favorites {
-                rows: shown(&page, &opened.favorites, &fields, 0, "favorite"),
+            let (kind, context) = match section {
+                rufin_core::view::ArtistTrackSection::Favorites => ("favorites", "favorite"),
+                rufin_core::view::ArtistTrackSection::Other => ("other", "other"),
+            };
+            Some(TrackSection {
+                kind,
+                title: localization::tr(
+                    rufin_core::settings::presentation::artist_track_section_title(section),
+                ),
+                rows: shown(&page, rows, &fields, 0, context),
                 columns: columns(&fields, None),
                 href: link(&HashMap::from([("page".to_owned(), page.anew().json())])),
                 page: page.json(),
-            }
-        });
+            })
+        })
+        .collect();
     let (sort, descending) = opened.view.order();
     let list = token.list();
+    // Search results keep their ranking: the page offers no order.
+    let (sort_shown, sorts) = match search {
+        Some(_) => ("definition", Vec::new()),
+        None => (sort_name(list, sort), translated_sorts(list)),
+    };
     Library {
         head: page_head(products, &settings, opened, form),
-        favorites,
+        sections,
         rows,
         // Search results keep their ranking.
         columns: if cards {
@@ -996,12 +1039,26 @@ pub(super) fn library(
         title: page::title(products, token, header),
         back: page::parent(token).map_or_else(String::new, |parent| parent.json()),
         section: page::section(&token.route),
-        sort: sort_name(list, sort),
+        sort: sort_shown,
         descending,
-        sorts: json!(translated_sorts(list)).to_string(),
-        total: total
-            .then(|| opened.view.len().to_string())
+        sorts: json!(sorts).to_string(),
+        // A Search page's count grows as its server finds more: it comes with every window.
+        total: (total || search.is_some())
+            .then(|| opened.total().to_string())
             .unwrap_or_default(),
+        stations: (opened.stations.iter())
+            .map(|station| StationCard::new(products, station))
+            .collect(),
+        compact: settings.application.radio.compact_cards,
+        add: localization::tr("Add"),
+        // As GTK's Search page: what to do before a query, and what an empty section says.
+        empty: localization::tr(match search {
+            Some(_) if token.options.filter.trim().is_empty() => "Type to search",
+            Some(_) => "No matching tracks",
+            None => "No results",
+        }),
+        search: search.map(|search| search.to_string()).unwrap_or_default(),
+        form,
         name: match header {
             Some(library::Header::Playlist(playlist)) => playlist.name.clone(),
             _ => String::new(),
@@ -1017,8 +1074,9 @@ pub(super) fn library(
             let set = token.options.filters.offered(&token.route, category);
             json!({
                 "support": rufin_core::filters::filter_support(&token.route, category),
-                "savable": rufin_core::saved::SavedList::of(&token.route, &token.options).is_some(),
+                "savable": rufin_core::saved::SavedList::of(token.source.as_ref(), &token.route, &token.options).is_some(),
                 "chips": set.chips(),
+                "name": set.name(),
                 "comparisons": rufin_core::filters::rating_operator_titles(),
                 "set": set,
             })
@@ -1445,8 +1503,22 @@ pub(super) fn routes() -> Router<ProductHandles> {
         .route("/", get(index))
         .route("/session", post(access::login))
         .route("/session/logout", post(access::logout))
+        .route("/session/first-visit", post(access::first_visit))
         .route("/session/quick-connect", get(access::quick_connect_status))
         .route("/translations.js", get(translations))
+        .route("/manifest.webmanifest", get(manifest))
+        .route(
+            "/icons/rufin-512.png",
+            get(|| async {
+                asset(
+                    "image/png",
+                    include_bytes!(
+                        "../../../resources/icons/hicolor/512x512/apps/app.rufin.rufin.png"
+                    )
+                    .as_slice(),
+                )
+            }),
+        )
         .route("/icons/{name}", get(icon))
         .route("/source-icons/{kind}", get(source_icon))
         .route("/site-icons/{site}", get(site_icon))
@@ -1470,6 +1542,36 @@ pub(super) fn routes() -> Router<ProductHandles> {
                 )
             }),
         )
+        .layer(axum::middleware::from_fn(unchanged_files))
+}
+
+/// The page's files are checked on each load, and come again only when a new build changed them.
+async fn unchanged_files(request: Request<Body>, next: axum::middleware::Next) -> Response<Body> {
+    let headers = request.headers().clone();
+    let response = next.run(request).await;
+    let tag = response.headers().get(hyper::header::ETAG).cloned();
+    tag.and_then(|tag| super::not_modified(&headers, tag.to_str().ok()?, ASSET_CACHE))
+        .unwrap_or(response)
+}
+
+/// What a phone or desktop installs when the page is added to its home screen: Rufin, opening
+/// as an app of its own.
+async fn manifest() -> Response<Body> {
+    asset(
+        "application/manifest+json",
+        json!({
+            "name": "Rufin",
+            "short_name": "Rufin",
+            "start_url": "/",
+            "scope": "/",
+            "display": "standalone",
+            "icons": [
+                {"src": "/icons/rufin.svg", "sizes": "any", "type": "image/svg+xml"},
+                {"src": "/icons/rufin-512.png", "sizes": "512x512", "type": "image/png"},
+            ],
+        })
+        .to_string(),
+    )
 }
 
 async fn web_file(uri: hyper::Uri) -> Result<Response<Body>, Error> {
@@ -1535,10 +1637,31 @@ async fn site_icon(
     })
 }
 
-fn asset(kind: &'static str, bytes: impl Into<Body>) -> Response<Body> {
+const ASSET_CACHE: &str = "no-cache";
+
+/// The layout the shell resolves, with how the fullscreen player was last arranged: in the page
+/// a signed-in browser gets, and in the appearance a page that signs in later reads.
+pub(super) fn page_layout(settings: &rufin_core::settings::app::Settings) -> Value {
+    let mut layout = serde_json::to_value(&settings.layout).unwrap_or_default();
+    layout["fullscreen_lyrics"] = json!(settings.player_display.fullscreen_lyrics_visible);
+    layout["fullscreen_lyrics_under"] =
+        json!(settings.player_display.fullscreen_lyrics_under_cover);
+    layout["fullscreen_pane"] = json!(settings.fullscreen_pane);
+    layout["show_video"] = json!(settings.playback.show_video);
+    layout["video_in_sidebar"] = json!(settings.playback.video_in_sidebar);
+    // Where the visualizer shows: the right panel's arrangement, and the fullscreen player.
+    layout["visualizer_panel"] = json!(settings.visualizer_panel_visible);
+    layout["right_panel"] = json!(settings.right_panel);
+    layout["fullscreen_visualizer"] = json!(settings.player_display.fullscreen_visualizer_visible);
+    layout["bar_video_widest"] = json!(rufin_core::settings::presentation::BAR_VIDEO_WIDEST);
+    layout
+}
+
+fn asset(kind: &'static str, bytes: impl AsRef<[u8]> + Into<Body>) -> Response<Body> {
     Response::builder()
         .header("content-type", kind)
-        .header("cache-control", "no-cache")
+        .header("cache-control", ASSET_CACHE)
+        .header("etag", super::entity_tag(&[bytes.as_ref()]))
         .header("x-content-type-options", "nosniff")
         .body(bytes.into())
         .expect("asset headers")
@@ -1603,6 +1726,8 @@ fn navigation_routes(
 /// The whole page, for browsers without scripts and the first paint.
 struct Page {
     pub connected: bool,
+    /// The first browser of a headless Rufin given no token signs in with one click.
+    pub first_visit: bool,
     /// The Quick Connect code a browser that is not signed in shows, and its seconds left.
     pub quick_connect: Option<(String, u64)>,
     pub appearance: Value,
@@ -1737,6 +1862,11 @@ impl Page {
     pub fn current_selection(&self) -> String {
         json!({"kind":"track", "uri":self.controls["current"]["track"]["uri"], "favorite":!self.current_favorite}).to_string()
     }
+    /// The queue's count, as its Up next row names it.
+    pub fn queue_count_text(&self) -> String {
+        localization::track_count_text(self.queue_total as u64)
+    }
+
     pub fn position_time(&self) -> String {
         rufin_core::settings::presentation::format_duration((self.position / 1000) as u32)
     }
@@ -1782,6 +1912,12 @@ impl Page {
     pub fn sleep_tracks(&self) -> String {
         join_counts(&rufin_core::playback::SLEEP_TIMER_TRACKS)
     }
+    pub fn sleep_most_minutes(&self) -> u32 {
+        rufin_core::playback::SLEEP_TIMER_MOST_MINUTES
+    }
+    pub fn sleep_most_tracks(&self) -> u32 {
+        rufin_core::playback::SLEEP_TIMER_MOST_TRACKS
+    }
     pub fn repeat_title(&self) -> String {
         localization::tr(match self.controls["repeat"].as_str() {
             Some("all") => "Repeat all",
@@ -1824,6 +1960,7 @@ async fn index(
     };
     let mut page = Page {
         connected: csrf.is_some(),
+        first_visit: csrf.is_none() && auth.first_visit_open(),
         quick_connect,
         appearance: if csrf.is_some() {
             catalog::appearance_data(&products)
@@ -1873,14 +2010,7 @@ async fn index(
     };
     if page.connected {
         let settings = products.settings.load();
-        // The layout the shell resolves, with how the fullscreen player was last arranged.
-        let mut layout = serde_json::to_value(&settings.layout).map_err(internal)?;
-        layout["fullscreen_lyrics"] = json!(settings.player_display.fullscreen_lyrics_visible);
-        layout["fullscreen_lyrics_under"] =
-            json!(settings.player_display.fullscreen_lyrics_under_cover);
-        layout["fullscreen_pane"] = json!(settings.fullscreen_pane);
-        layout["show_video"] = json!(settings.playback.show_video);
-        page.layout = layout.to_string();
+        page.layout = page_layout(&settings).to_string();
         page.private_mode = settings.application.private_mode;
         page.queue_size = size_style(
             settings
@@ -1992,8 +2122,10 @@ async fn index(
                         .map(|parent| link(&HashMap::from([("page".to_owned(), parent.json())])));
                     page.sort = sort_name(list, sort);
                     page.descending = descending;
-                    page.sorts = translated_sorts(list)
-                        .into_iter()
+                    // Search results keep their ranking: the page offers no order.
+                    let searched = opened.token.route == rufin_core::route::Route::Search;
+                    page.sorts = (translated_sorts(list).into_iter())
+                        .filter(|_| !searched)
                         .map(|(name, title)| (name, title, name == page.sort))
                         .collect();
                     page.play = opened.view.members().is_some();
@@ -2003,7 +2135,8 @@ async fn index(
                         target.insert("offset".into(), offset.saturating_sub(48).to_string());
                         page.previous = Some(link(&target));
                     }
-                    if opened.offset + opened.rows.len() < opened.view.len() {
+                    let read = opened.rows.len() + opened.stations.len();
+                    if opened.offset + read < opened.total() {
                         target.insert("offset".into(), (offset + 48).to_string());
                         page.next = Some(link(&target));
                     }
@@ -2026,7 +2159,7 @@ async fn index(
         }
     }
     let html = Index {
-        version: env!("CARGO_PKG_VERSION"),
+        version: products.diagnostics.build().version_line(),
         avatars: rufin_core::room::avatar_sets(),
         page: &page,
     }

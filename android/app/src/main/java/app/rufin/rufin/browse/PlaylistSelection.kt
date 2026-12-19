@@ -3,8 +3,6 @@ package app.rufin.rufin.browse
 import app.rufin.rufin.shared.library.PlaylistFolderMember
 import app.rufin.rufin.shared.rufin_core.Route
 import app.rufin.rufin.shared.rufin_core.addToPlaylistFolder
-import app.rufin.rufin.shared.rufin_core.deletePlaylist
-import app.rufin.rufin.shared.rufin_core.deletePlaylistFolder
 import app.rufin.rufin.shared.rufin_core.removeFromPlaylistFolder
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -43,6 +41,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -283,17 +282,7 @@ internal fun PlaylistListSelectMode(model: RufinConnection, browse: BrowseConnec
                 deleting = false
                 val doomed = pickedItems().filter { library?.menu(it.row)?.delete == true }
                 model.runAction {
-                    val owner = model.sourceOwner ?: return@runAction
-                    model.connectedService().runtime.value!!.getOrThrow().source().use { source ->
-                        doomed.forEach { item ->
-                            val row = item.row
-                            when {
-                                row.playlistFolder != null -> deletePlaylistFolder(owner, row.playlistFolder!!.folderKey)
-                                row.smartPlaylist != null -> library?.deleteSmartPlaylist(row.smartPlaylist!!.smartPlaylistKey)
-                                else -> (row.route as? Route.PlaylistDetail)?.let { deletePlaylist(source, it.v1) }
-                            }
-                        }
-                    }
+                    deletePlaylistRows(model, library, doomed.map { it.row })
                     picked = Picked()
                 }
             }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text(translate("Delete")) } },
@@ -472,12 +461,13 @@ internal fun SelectionMark(picked: Boolean) {
     }
 }
 
-/** A Select mode's or an edited playlist's bar of actions, floating over the list's foot. */
+/** A Select mode's or an edited playlist's bar of actions, floating over the list's foot, [vertical] off its edges:
+ *  none where it takes the place of a foot of its own height. */
 @Composable
-internal fun SelectBar(modifier: Modifier, content: @Composable RowScope.() -> Unit) {
+internal fun SelectBar(modifier: Modifier, vertical: Dp = 14.dp, content: @Composable RowScope.() -> Unit) {
     // On a tablet or an unfolded phone it keeps a phone's width, centred, so its actions stay together.
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Surface(Modifier.padding(horizontal = 12.dp, vertical = 14.dp).widthIn(max = 560.dp).fillMaxWidth().height(64.dp),
+        Surface(Modifier.padding(horizontal = 12.dp, vertical = vertical).widthIn(max = 560.dp).fillMaxWidth().height(64.dp),
             shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 8.dp) {
             Row(Modifier.fillMaxSize().padding(horizontal = 4.dp), content = content)
         }

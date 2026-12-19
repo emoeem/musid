@@ -1,10 +1,11 @@
 //! Source-owned HTTP byte access for existing playback and download consumers.
 //! URLs carry an observed path; Library remains the owner of media identity.
 
+use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 use bytes::Bytes;
 use futures_util::TryStreamExt;
@@ -151,40 +152,8 @@ impl FileInputServer {
         self.spool(key, response, media_uri).await
     }
 
-    /// The stream a decoder reads of a file in `format`, as the scan found it. DSDIFF is whole
-    /// in a temporary file: its demuxer reads the chunks after the sound data, then seeks back
-    /// to it, which a stream cannot.
-    pub async fn decoder_stream(
-        self: &Arc<Self>,
-        path: &str,
-        revision: &str,
-        media_uri: &str,
-        format: Option<&str>,
-    ) -> SourceResult<audio_processing::ResolvedStream> {
-        let stream = self.playback_stream(path, revision, media_uri).await?;
-        if !format.is_some_and(|format| format.eq_ignore_ascii_case("dff"))
-            || !stream.uri().starts_with("http:")
-        {
-            return Ok(stream);
-        }
-        let key = (path.to_owned(), revision.to_owned());
-        if let Some(file) = self.spooled(&key) {
-            return temporary_stream(file, media_uri);
-        }
-        let response = reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .map_err(|e| SourceError::Network(e.to_string()))?
-            .get(stream.uri())
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|e| SourceError::Network(e.without_url().to_string()))?;
-        self.spool(key, response, media_uri).await
-    }
-
     fn spooled(&self, key: &(String, String)) -> Option<Arc<tempfile::TempPath>> {
-        let mut spooled = self.spooled.lock().unwrap_or_else(|p| p.into_inner());
+        let mut spooled = self.spooled.lock();
         spooled.retain(|_, file| file.strong_count() > 0);
         spooled.get(key).and_then(Weak::upgrade)
     }
@@ -206,10 +175,7 @@ impl FileInputServer {
             .map_err(io_error)?;
         drop(file);
         let path = Arc::new(path);
-        self.spooled
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(key, Arc::downgrade(&path));
+        self.spooled.lock().insert(key, Arc::downgrade(&path));
         temporary_stream(path, media_uri)
     }
 }

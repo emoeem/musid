@@ -8,17 +8,21 @@ pub use equalizer::{
 };
 mod connect;
 mod continuation;
+mod joins;
+mod output_check;
 mod plex;
 mod preview;
 mod queue;
 mod room;
 mod sleep_timer;
 pub(crate) mod state;
+mod video_controls;
 pub use commands::*;
 pub use sleep_timer::{
-    SLEEP_TIMER_MINUTES, SLEEP_TIMER_TRACKS, SleepTimerPresets, SleepTimerRequest, SleepTimerText,
-    sleep_timer_presets, sleep_timer_text,
+    SLEEP_TIMER_MINUTES, SLEEP_TIMER_MOST_MINUTES, SLEEP_TIMER_MOST_TRACKS, SLEEP_TIMER_TRACKS,
+    SleepTimerPresets, SleepTimerRequest, SleepTimerText, sleep_timer_presets, sleep_timer_text,
 };
+pub use video_controls::{VideoCaption, chapter_title, video_caption};
 #[cfg(test)]
 mod queue_tests;
 
@@ -41,14 +45,14 @@ pub fn seek_preview_matches_position(target_millis: u64, position_millis: u64) -
 }
 
 use crate::string_error;
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::features::follow;
 use crate::runtime::VisualizerPublication;
 use crate::scrobbling::Scrobbler;
 use actor::{Playback, WeakPlayback};
-use async_channel::{Receiver, Sender as EventSender, TrySendError};
 use library::QueueUpdate;
 use library::{Catalog, Change, ListenWrite, ReadCancellation};
 use playback::{
@@ -58,7 +62,6 @@ use queue::Sequence;
 use state::{AutoDjRequest, ClockSample, Command};
 use tracing::{debug, warn};
 
-use crate::loudness::LoudnessAnalysisOwner;
 use crate::lyrics::LyricsService;
 use crate::settings::SettingsFile;
 use crate::source::SourceOwner;
@@ -73,11 +76,12 @@ pub struct PlaybackOwner {
     settings: SettingsFile,
     runtime: tokio::runtime::Handle,
     pub updates: playback::PlaybackUpdates,
-    visualizer_events: EventSender<crate::runtime::VisualizerPublication>,
-    visualizer_drain: Receiver<VisualizerPublication>,
+    /// The latest levels the engine measured, for every view that draws them.
+    visualizer: tokio::sync::watch::Sender<Arc<VisualizerPublication>>,
+    /// The views that draw the levels now: the engine measures while there are any.
+    visualizer_observers: Mutex<usize>,
     waveform: Arc<WaveformOwner>,
     video_previews: Arc<VideoPreviewOwner>,
-    pub(crate) loudness: Arc<LoudnessAnalysisOwner>,
     pub(crate) lyrics: Arc<LyricsService>,
     audio_outputs: fn() -> Vec<playback::AudioOutput>,
     scrobbler: Arc<Scrobbler>,
@@ -97,6 +101,8 @@ pub struct PlaybackOwner {
             + Sync,
     >,
     cast: playback_cast::CastManager,
+    /// The UPnP renderer that plays the engine's own stream, while it is the output.
+    live_renderer: Mutex<Option<playback_cast::LiveRenderer>>,
     output: Mutex<playback::PlaybackOutput>,
     plex_targets: Mutex<std::collections::HashMap<String, playback_cast::plex::PlexPlayer>>,
     plex: Mutex<Option<Arc<plex::PlexPlayback>>>,
@@ -115,6 +121,10 @@ pub struct PlaybackOwner {
     station_feed: Mutex<Option<(playback::RunId, tokio::task::AbortHandle)>>,
     /// The Listening overview's background track.
     preview: Mutex<preview::Preview>,
+    /// The output checked for bit-perfect playback, on a backend of its own.
+    output_check: Mutex<output_check::OutputCheck>,
+    /// Playback holds an output for bit-perfect playback, where no preview plays.
+    holds_output: std::sync::atomic::AtomicBool,
 }
 
 enum PlaybackStoreWork {
@@ -169,16 +179,12 @@ async fn follow_source(
                 if !crate::runtime::SelectedLibrary::same(now.as_ref(), selected.as_ref(), true) {
                     selected = now;
                     owner.library_changed(None);
-                    if owner.ebu_r128() {
-                        owner.loudness.library_changed();
-                    }
+                    owner.source.library_analysis_changed();
                 }
                 let now = mappings(&owner);
                 if now != mapped {
                     mapped = now;
-                    if let Err(error) = owner.stream_inputs_changed() {
-                        debug!(%error, "could not resolve streams again");
-                    }
+                    owner.stream_inputs_changed();
                 }
             }
             changed = operation.changed() => {
@@ -190,7 +196,7 @@ async fn follow_source(
                     return;
                 };
                 if switching {
-                    owner.loudness.cancel();
+                    owner.source.cancel_library_analysis();
                 }
             }
         }
@@ -202,7 +208,7 @@ fn enqueue_queue_save(
     sender: &async_channel::Sender<PlaybackStoreWork>,
     update: QueueUpdate,
 ) {
-    let mut pending = pending.lock().unwrap_or_else(|p| p.into_inner());
+    let mut pending = pending.lock();
     if let Some(current) = pending.as_mut() {
         current.coalesce(update);
     } else {
@@ -216,7 +222,7 @@ async fn save_pending_queue(
     pending: &Mutex<Option<QueueUpdate>>,
     failed: &mut Option<QueueUpdate>,
 ) -> library::LibraryResult<()> {
-    let pending = pending.lock().unwrap_or_else(|p| p.into_inner()).take();
+    let pending = pending.lock().take();
     let update = match (failed.take(), pending) {
         (Some(mut older), Some(newer)) => {
             older.coalesce(newer);
@@ -321,7 +327,7 @@ impl PlaybackOwner {
             }
             Server::Message { text } => {
                 if let Some(active) = self.active() {
-                    let _ = active.command(Command::ServerMessage(text));
+                    active.command(Command::ServerMessage(text));
                 }
                 return;
             }
@@ -332,8 +338,6 @@ impl PlaybackOwner {
         catalog: Arc<Catalog>,
         settings: SettingsFile,
         runtime: tokio::runtime::Handle,
-        visualizer_events: EventSender<crate::runtime::VisualizerPublication>,
-        visualizer_drain: Receiver<VisualizerPublication>,
         waveform: Arc<WaveformOwner>,
         video_previews: Arc<VideoPreviewOwner>,
         lyrics: Arc<LyricsService>,
@@ -361,16 +365,15 @@ impl PlaybackOwner {
         let owner = Arc::new_cyclic(|this| Self {
             this: this.clone(),
             catalog,
-            loudness: LoudnessAnalysisOwner::new(
-                runtime.clone(),
-                settings.clone(),
-                Arc::clone(&source),
-            ),
             settings,
             runtime: runtime.clone(),
             updates: playback::PlaybackUpdates::default(),
-            visualizer_events,
-            visualizer_drain,
+            visualizer: tokio::sync::watch::channel(Arc::new(VisualizerPublication {
+                run: RunId::new(0),
+                levels: Vec::new(),
+            }))
+            .0,
+            visualizer_observers: Mutex::new(0),
             waveform,
             video_previews,
             lyrics,
@@ -384,6 +387,7 @@ impl PlaybackOwner {
             report_sender,
             monotonic_origin: Instant::now(),
             start_backend: Box::new(start_backend),
+            live_renderer: Mutex::new(None),
             cast: playback_cast::CastManager::new(
                 ui.application.cast_proxy_enabled,
                 ui.cast_network_interface,
@@ -399,6 +403,8 @@ impl PlaybackOwner {
             sought_cover: Mutex::default(),
             station_feed: Mutex::default(),
             preview: Mutex::default(),
+            output_check: Mutex::default(),
+            holds_output: Default::default(),
         });
         let weak = Arc::downgrade(&owner);
         // The queue restores after the Catalog loaded, so the first full pass has nothing to
@@ -416,10 +422,25 @@ impl PlaybackOwner {
             },
         );
         let (kept, heard) = (owner.source.downloads().stream_cache_copies(), weak.clone());
+        owner.cast.set_added_renderers(&ui.cast_renderers);
         owner.runtime.spawn(async move {
-            while let (Ok(media_uri), Some(owner)) = (kept.recv().await, heard.upgrade()) {
+            while let (Ok(news), Some(owner)) = (kept.recv().await, heard.upgrade()) {
+                // A track of the near queue can be analysed from its copy now, or from its
+                // server where no copy is coming.
+                owner.source.analyze_near_again();
+                if let (crate::downloads::CacheNews::Kept(media_uri), Some(active)) =
+                    (news, owner.active())
+                {
+                    active.post(move |player, _| player.copy_kept(&media_uri));
+                }
+            }
+        });
+        let (measured, heard) = (owner.source.measured_tracks(), weak.clone());
+        owner.runtime.spawn(async move {
+            while let (Ok(track), Some(owner)) = (measured.recv().await, heard.upgrade()) {
+                owner.waveform.read_again(track);
                 if let Some(active) = owner.active() {
-                    (active.downgrade()).post(move |player, _| player.copy_kept(&media_uri));
+                    active.post(move |player, _| player.track_measured(track));
                 }
             }
         });
@@ -427,8 +448,7 @@ impl PlaybackOwner {
         owner.runtime.spawn(async move {
             while let (Ok(tracks), Some(owner)) = (deleted.recv().await, heard.upgrade()) {
                 if let Some(active) = owner.active() {
-                    (active.downgrade())
-                        .post(move |player, sample| player.tracks_deleted(&tracks, sample));
+                    active.post(move |player, sample| player.tracks_deleted(&tracks, sample));
                 }
             }
         });
@@ -527,7 +547,7 @@ impl PlaybackOwner {
     /// loaded, so the first rows come first. The backend starts then, or for the first play.
     pub(crate) fn start(self: &Arc<Self>) {
         let (playback, receiver) = actor::channel();
-        *self.active.lock().unwrap_or_else(|p| p.into_inner()) = Some(playback.clone());
+        *self.active.lock() = Some(playback.clone());
         let owner = Arc::downgrade(self);
         let catalog = Arc::clone(&self.catalog);
         self.runtime.spawn(async move {
@@ -572,22 +592,28 @@ impl PlaybackOwner {
                 warn!(%error, "could not start playback");
                 return;
             }
-            playback
-                .downgrade()
-                .post(|player, _| player.start_backend());
+            playback.post(|player, _| player.start_backend());
         });
     }
 
     fn take_active(&self) -> Option<Playback> {
-        let active = self.active.lock().unwrap_or_else(|p| p.into_inner()).take();
-        self.loudness.cancel();
+        let active = self.active.lock().take();
+        self.source.cancel_library_analysis();
         self.publish_current_media(None);
         self.updates.clear();
         active
     }
 
-    fn publish(&self, projection: PlaybackProjection, current_media_changed: bool) {
-        if projection.view.transport.effective_state() == playback::TransportStatus::Playing {
+    fn publish(&self, mut projection: PlaybackProjection, current_media_changed: bool) {
+        projection.view.controls.output_setup = self.output_setup();
+        // Whatever starts playing here stops the preview first: a held output opens only once
+        // nothing else plays to it.
+        if matches!(
+            projection.view.transport.effective_state(),
+            playback::TransportStatus::Resolving
+                | playback::TransportStatus::Buffering
+                | playback::TransportStatus::Playing
+        ) {
             self.stop_preview();
         }
         if current_media_changed {
@@ -597,11 +623,8 @@ impl PlaybackOwner {
     }
 
     fn publish_visualizer(&self, run: RunId, levels: Vec<f64>) {
-        let frame = VisualizerPublication { run, levels };
-        if let Err(TrySendError::Full(frame)) = self.visualizer_events.try_send(frame) {
-            let _ = self.visualizer_drain.try_recv();
-            let _ = self.visualizer_events.try_send(frame);
-        }
+        self.visualizer
+            .send_replace(Arc::new(VisualizerPublication { run, levels }));
     }
 
     fn save_queue(&self, state: QueueUpdate) {
@@ -666,9 +689,7 @@ impl PlaybackOwner {
                     && !moves.is_empty()
                     && let Some(active) = self.active()
                 {
-                    active
-                        .downgrade()
-                        .post(move |player, sample| player.saved_membership(&moves, sample));
+                    active.post(move |player, sample| player.saved_membership(&moves, sample));
                 }
             }
         }
@@ -729,7 +750,12 @@ impl PlaybackOwner {
             return;
         }
         let seed = library::RadioSeed::Track(request.anchor_media_uri.clone());
-        let candidates = self.candidates(seed, request.requested_count, Default::default());
+        let candidates = self.picks(
+            seed,
+            library::SteadyTempo::QueueEnd,
+            request.requested_count,
+            Default::default(),
+        );
         let (room, this) = (self.room(), self.this.clone());
         self.runtime.spawn(async move {
             let mut candidates = candidates.await;
@@ -828,8 +854,8 @@ impl PlaybackOwner {
             request.quality = self.settings.stream_quality();
         }
         // With the stream cache on, a stream is kept whole while it plays.
-        let buffer =
-            stream_buffer_directory().filter(|_| self.settings.load().ui.stream_cache_limit() > 0);
+        let buffer = crate::downloads::stream_buffer_directory()
+            .filter(|_| self.settings.load().ui.stream_cache_limit() > 0);
         let paired = video.is_some();
         async move {
             let track = match video {
@@ -901,6 +927,7 @@ impl PlaybackOwner {
         run: RunId,
         occurrence: Arc<playback::QueueRow>,
         request: StreamRequest,
+        next: bool,
     ) -> tokio::task::JoinHandle<()> {
         // The request names the track's paired video when that plays in the track's place.
         let video =
@@ -912,6 +939,9 @@ impl PlaybackOwner {
                 settings.ui.playback.show_video && settings.ui.playback.video_mode
             };
         let track = self.track_stream(occurrence.track.track_key, video, picture, request);
+        let catalog = Arc::clone(&self.catalog);
+        // Only Rufin's own player plays on into the next file.
+        let next = next && self.playback_output().is_local();
         // A cast receiver shows the cover the cache holds.
         let cast_artwork = (!self.playback_output().is_local()).then(|| {
             (
@@ -940,13 +970,18 @@ impl PlaybackOwner {
                 playback.post(move |player, sample| match result {
                     Ok(stream) => {
                         player.stream_loading(run, sample);
-                        player.stream_resolved(run, stream)
+                        player.stream_resolved(run, stream, None)
                     }
                     Err(error) => player.stream_failed(run, error, sample),
                 });
                 return;
             }
-            let result = track.await.map(|(mut stream, playable, lyrics_subtitles)| {
+            let result = track.await;
+            let sound = match &result {
+                Ok((_, playable, _)) => measured_sound(&catalog, playable).await,
+                Err(_) => None,
+            };
+            let result = result.map(|(mut stream, playable, lyrics_subtitles)| {
                 if paired && stream.content_type.is_none() {
                     // The format that plays is the video's, not the track's.
                     stream.content_type = (playable.format.as_deref()).map(|format| {
@@ -977,11 +1012,34 @@ impl PlaybackOwner {
                 }
                 stream
             });
+            // The player plays on into a track that comes next only when its file holds no
+            // video track. A transcode is audio alone.
+            let result = match result {
+                Ok(mut stream) if next && !stream.video && !stream.transcoded() => {
+                    stream.video_track = sources::holds_video_track(&stream.stream).await;
+                    Ok(stream)
+                }
+                result => result,
+            };
             playback.post(move |player, sample| match result {
-                Ok(stream) => player.stream_resolved(run, stream),
+                Ok(stream) => player.stream_resolved(run, stream, sound),
                 Err(error) => player.stream_failed(run, error, sample),
             });
         })
+    }
+
+    /// Reads what is stored of a track's loudness and sound again, for the run that plays
+    /// the track or is about to.
+    fn read_measured(&self, playback: WeakPlayback, run: RunId, track: library::TrackKey) {
+        let catalog = Arc::clone(&self.catalog);
+        self.runtime.spawn(async move {
+            let Ok(Some(playable)) = catalog.playable(track).await else {
+                return;
+            };
+            let sound = measured_sound(&catalog, &playable).await;
+            let loudness = track_loudness(&playable);
+            playback.post(move |player, _| player.measured(run, loudness, sound));
+        });
     }
 
     /// What a committed settings change means for playback, in the order it applies.
@@ -995,6 +1053,9 @@ impl PlaybackOwner {
         {
             self.waveform
                 .settings_changed(self.current_media().map(|media| self.waveform_media(media)));
+        }
+        if !crate::analysis::near_wanted(previous) && crate::analysis::near_wanted(current) {
+            self.source.analyze_near_again();
         }
         // The player saves its own volume and mute; only an edit of the rest, the output
         // included, concerns it.
@@ -1019,7 +1080,7 @@ impl PlaybackOwner {
                 != current.playback.stream_cache_skips_local
         {
             // The stream cache follows other tracks on mobile data, or other sources.
-            let _ = self.stream_inputs_changed();
+            self.stream_inputs_changed();
         }
         if previous.application.cast_proxy_enabled != current.application.cast_proxy_enabled {
             self.cast
@@ -1028,6 +1089,9 @@ impl PlaybackOwner {
         if previous.cast_network_interface != current.cast_network_interface {
             self.cast
                 .set_network_interface(current.cast_network_interface.clone());
+        }
+        if previous.cast_renderers != current.cast_renderers {
+            self.cast.set_added_renderers(&current.cast_renderers);
         }
         if previous.application.auto_dj_refill_threshold
             != current.application.auto_dj_refill_threshold
@@ -1049,7 +1113,7 @@ impl PlaybackOwner {
         let Some(active) = self.active() else {
             return;
         };
-        let _ = active.command(Command::StreamInputsChanged);
+        active.command(Command::StreamInputsChanged);
         let Some(media) = self.current_media() else {
             return;
         };
@@ -1059,7 +1123,7 @@ impl PlaybackOwner {
             if let Ok(Some(playable)) = catalog.playable(track.track_key).await
                 && playable.stream_encoding(before) != playable.stream_encoding(after)
             {
-                let _ = active.command(Command::ResolveCurrentAgain(track.media_uri.clone()));
+                active.command(Command::ResolveCurrentAgain(track.media_uri.clone()));
             }
         });
     }
@@ -1069,35 +1133,39 @@ impl PlaybackOwner {
         (self.settings.load().ui).stream_cache_ahead(self.settings.metered())
     }
 
+    /// The playing track and the ones after it, for analysis.
+    pub(crate) fn analyze_near(&self, tracks: Vec<library::TrackKey>) {
+        self.source.analyze_near(tracks);
+    }
+
     pub(crate) fn play_ahead(
         &self,
         playing: Option<library::TrackKey>,
+        whole: Option<bool>,
         upcoming: Vec<library::TrackKey>,
     ) {
-        self.source.downloads().play_ahead(playing, upcoming);
+        self.source.downloads().play_ahead(playing, whole, upcoming);
     }
 
-    pub(crate) fn stream_inputs_changed(&self) -> Result<(), String> {
-        let active = self
-            .active()
-            .ok_or_else(|| "Playback is unavailable".to_string())?;
-        active
-            .command(Command::StreamInputsChanged)
-            .map_err(string_error)
+    /// A track's own file, read whole while it streams, is in `file` until its stream closes.
+    pub(crate) fn keep_streamed(&self, media_uri: String, file: &std::path::Path) {
+        self.source.downloads().keep_streamed(media_uri, file);
+    }
+
+    pub(crate) fn stream_inputs_changed(&self) {
+        if let Some(active) = self.active() {
+            active.command(Command::StreamInputsChanged);
+        }
     }
     /// Committed Changes the queue hears, or None after a lag.
     pub(crate) fn library_changed(&self, changes: Option<Vec<Arc<Change>>>) {
         if let Some(active) = self.active() {
-            active.downgrade().post(move |player, _| {
+            active.post(move |player, _| {
                 player.library_changed(changes.as_deref());
             });
         }
     }
 
-    pub(crate) fn ebu_r128(&self) -> bool {
-        self.settings.load().ui.playback.loudness_normalization
-            == playback::LoudnessNormalization::EbuR128
-    }
     pub(crate) fn current_media(&self) -> Option<Arc<playback::CurrentMedia>> {
         self.updates
             .current()
@@ -1106,10 +1174,7 @@ impl PlaybackOwner {
     }
 
     fn active(&self) -> Option<Playback> {
-        self.active
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
+        self.active.lock().clone()
     }
 
     /// The songs the playing radio station announced since it was tuned in, newest first.
@@ -1132,14 +1197,7 @@ impl PlaybackOwner {
         let Some(binding) = library::station_song_cover(&song.0, &song.1) else {
             return;
         };
-        if self
-            .sought_cover
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .replace(song.clone())
-            .as_ref()
-            == Some(&song)
-        {
+        if self.sought_cover.lock().replace(song.clone()).as_ref() == Some(&song) {
             return;
         }
         let artwork = self.source.artwork().clone();
@@ -1165,10 +1223,7 @@ impl PlaybackOwner {
                 let stream = library::station_stream(&media.id.media_uri)?;
                 Some((media.id.run?, sources::listen_moe_feed(&stream)?))
             });
-        let mut followed = self
-            .station_feed
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut followed = self.station_feed.lock();
         if followed.as_ref().map(|(run, _)| *run) == wanted.map(|(run, _)| run) {
             return;
         }
@@ -1220,16 +1275,57 @@ impl PlaybackOwner {
 
     fn waveform_media(&self, media: Arc<playback::CurrentMedia>) -> WaveformMedia {
         WaveformMedia {
-            request: StreamRequest::new(
-                (&media.row.track).media_uri.clone(),
-                waveform_quality(self.settings.stream_quality()),
-            ),
             media,
             source: Arc::clone(&self.source),
             catalog: Arc::clone(&self.catalog),
         }
     }
 
+    /// Turns Auto DJ on or off, or with `None` the other way from what it is.
+    fn auto_dj(&self, enabled: Option<bool>) {
+        // In a room Auto DJ is the room's, turned on and off by its host.
+        if let Some(room) = self.room() {
+            return match room.hosting() {
+                true => room.ask(crate::room::Ask::AutoDj {
+                    on: enabled.unwrap_or_else(|| !room.read(|shared| shared.modes.auto_dj)),
+                }),
+                false => self.own(Command::OperationFailed(localization::tr(
+                    "Only the host turns Auto DJ on or off",
+                ))),
+            };
+        }
+        if self.rufin.lock().is_some()
+            && let Some(projection) = self.current_projection()
+        {
+            self.send_cast_auto_dj(enabled.unwrap_or(!projection.view.controls.auto_dj_enabled));
+            return;
+        }
+        let (value, threshold) = self
+            .settings
+            .edit(|stored| {
+                stored.ui.auto_dj_enabled = enabled.unwrap_or(!stored.ui.auto_dj_enabled);
+                Ok((
+                    stored.ui.auto_dj_enabled,
+                    stored.ui.application.auto_dj_refill_threshold,
+                ))
+            })
+            .unwrap_or_else(|error| {
+                warn!(%error, "could not save Auto DJ setting");
+                (false, 1)
+            });
+        self.send(Command::SetAutoDj {
+            enabled: value,
+            refill_threshold: usize::from(threshold),
+        })
+    }
+    /// Returns once the player has handled every command sent before this call and has
+    /// published what they changed. A command a room or another device carries out is theirs
+    /// to answer.
+    pub fn settle(&self) {
+        if let Some(active) = self.active() {
+            let _ = active.projection();
+        }
+    }
     pub(crate) fn current_projection(&self) -> Option<PlaybackProjection> {
         self.updates.current().map(|view| PlaybackProjection {
             view: (*view).clone(),
@@ -1252,11 +1348,7 @@ impl PlaybackOwner {
             command
         };
         if let Some(active) = self.active() {
-            active.downgrade().post(move |player, sample| {
-                if let Err(error) = player.handle_command(command, sample) {
-                    player.report_error(error.to_string());
-                }
-            });
+            active.command(command);
         }
     }
 
@@ -1265,7 +1357,7 @@ impl PlaybackOwner {
         output: &playback::PlaybackOutput,
     ) -> Result<Box<dyn PlaybackBackend>, String> {
         match output {
-            playback::PlaybackOutput::Local => {
+            playback::PlaybackOutput::Local | playback::PlaybackOutput::Stream(_) => {
                 (self.start_backend)(self.processing_receiver(output))
             }
             playback::PlaybackOutput::Remote(output) => self
@@ -1282,15 +1374,30 @@ impl PlaybackOwner {
         selected: playback::PlaybackOutput,
         cancelled: Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<(), String> {
-        if *self.output.lock().unwrap_or_else(|p| p.into_inner()) == selected {
+        // A renderer set to play through Rufin plays the engine's own stream.
+        let live_route = live_route_of(&selected).filter(|_| {
+            matches!(&selected, playback::PlaybackOutput::Remote(output)
+                if self.settings.load().ui.cast_live_renderers.contains(&output.id))
+        });
+        let current = self.output.lock().clone();
+        if current == selected
+            || live_route
+                .as_deref()
+                .is_some_and(|stream| current.stream_device() == Some(stream))
+        {
             return Ok(());
         }
-        if self
-            .rufin
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .is_some()
-        {
+        let live = match (&selected, &live_route) {
+            (playback::PlaybackOutput::Remote(output), Some(_)) => {
+                Some(self.cast.live_renderer(output)?)
+            }
+            _ => None,
+        };
+        let selected = match &live {
+            Some(live) => playback::PlaybackOutput::Stream(live.output().clone()),
+            None => selected,
+        };
+        if self.rufin.lock().is_some() {
             self.leave_rufin(cancelled.clone())?;
             if selected.is_local() {
                 self.equalizer_output_changed(
@@ -1302,12 +1409,7 @@ impl PlaybackOwner {
         if matches!(&selected, playback::PlaybackOutput::Remote(output) if output.protocol == playback::RemoteOutputProtocol::RufinConnect)
         {
             // The Plex player's queue comes back here first, and goes on from here.
-            if self
-                .plex
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_some()
-            {
+            if self.plex.lock().is_some() {
                 self.leave_plex(cancelled.clone())?;
             }
             self.select_rufin(selected, cancelled)?;
@@ -1320,12 +1422,7 @@ impl PlaybackOwner {
             self.equalizer_output_changed(self.settings.load().ui.playback.audio_output.as_deref());
             return Ok(());
         }
-        if self
-            .plex
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .is_some()
-        {
+        if self.plex.lock().is_some() {
             self.leave_plex(cancelled)?;
             if selected.is_local() {
                 self.equalizer_output_changed(
@@ -1341,9 +1438,90 @@ impl PlaybackOwner {
         active
             .replace_backend(selected.clone(), backend)
             .map_err(string_error)?;
-        *self.output.lock().unwrap_or_else(|p| p.into_inner()) = selected;
+        *self.output.lock() = selected;
+        // The renderer left, if one played the stream, stops; the one chosen starts on it.
+        let left = std::mem::replace(&mut *self.live_renderer.lock(), live);
+        drop(left);
+        if let Some(live) = &*self.live_renderer.lock()
+            && let Err(error) = live.restart()
+        {
+            warn!(%error, "the renderer did not start the stream");
+        }
         self.equalizer_output_changed(self.settings.load().ui.playback.audio_output.as_deref());
         Ok(())
+    }
+
+    /// Whether the UPnP renderer `output` plays the engine's own stream (Play through Rufin).
+    /// The renderer that plays now goes over to the route chosen.
+    pub fn set_live_route(&self, output: playback::RemoteOutput, live: bool) -> Result<(), String> {
+        let id = output.id.clone();
+        self.settings
+            .update(|stored| {
+                stored
+                    .ui
+                    .cast_live_renderers
+                    .retain(|renderer| *renderer != id);
+                if live {
+                    stored.ui.cast_live_renderers.push(id.clone());
+                }
+                Ok(())
+            })
+            .map_err(|error| error.to_string())?;
+        let id = live_route_of(&playback::PlaybackOutput::Remote(output.clone()));
+        let playing = {
+            let current = self.output.lock();
+            *current == playback::PlaybackOutput::Remote(output.clone())
+                || id
+                    .as_deref()
+                    .is_some_and(|id| current.stream_device() == Some(id))
+        };
+        if playing {
+            self.select_output(
+                playback::PlaybackOutput::Remote(output),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// What the engine was told goes to the renderer that plays its stream: it plays and pauses
+    /// with it, and starts the stream again where the user moved, dropping what it holds.
+    pub(crate) fn follow_live_renderer(&self, command: &playback::BackendCommand) {
+        if self.live_renderer.lock().is_none() {
+            return;
+        }
+        let restart = matches!(
+            command,
+            playback::BackendCommand::Start { .. } | playback::BackendCommand::Seek { .. }
+        );
+        let play = matches!(command, playback::BackendCommand::Play { .. });
+        let pause = matches!(
+            command,
+            playback::BackendCommand::Pause { .. } | playback::BackendCommand::FadeOut { .. }
+        );
+        if !(restart || play || pause) {
+            return;
+        }
+        let Some(owner) = self.this.upgrade() else {
+            return;
+        };
+        // The renderer answers over the network: the player does not wait for it.
+        self.runtime.spawn_blocking(move || {
+            let live = owner.live_renderer.lock();
+            let Some(live) = live.as_ref() else {
+                return;
+            };
+            let result = if restart {
+                live.restart()
+            } else if play {
+                live.play()
+            } else {
+                live.pause()
+            };
+            if let Err(error) = result {
+                warn!(%error, "the renderer did not follow playback");
+            }
+        });
     }
     fn clock_sample(&self) -> ClockSample {
         let now = SystemTime::now();
@@ -1361,6 +1539,11 @@ impl PlaybackOwner {
 }
 
 impl PlaybackOwner {
+    /// Plays what `request` names. Nearly everything that starts playing ends here, and each
+    /// client reaches it from several places, not one: a page's rows (`View::play`,
+    /// `View::play_all`), an item outside a page (`SourceHandle::play_target`, `play_uri`), a
+    /// selection, a station (`stations::play`), a mix and a Quick mix. Two things do not: a
+    /// radio from an item (`play_radio`) and a row of the queue itself (`activate`).
     pub fn play_selection(&self, request: PlayRequest) {
         if self.play_room(&request) {
             return;
@@ -1374,7 +1557,7 @@ impl PlaybackOwner {
         let Some(active) = self.active() else {
             return;
         };
-        active.downgrade().post(move |player, sample| {
+        active.post(move |player, sample| {
             if let Err(error) = player.play(request, sample) {
                 player.report_error(error.to_string());
             }
@@ -1387,15 +1570,6 @@ impl PlaybackOwner {
 
 #[cfg_attr(feature = "bindings", uniffi::export)]
 impl PlaybackOwner {
-    /// Why the stream cache cannot leave out the sources on the local network: none of them
-    /// says where its server is there. None when one does.
-    pub fn stream_cache_local_refusal(&self) -> Option<String> {
-        let settings = self.settings.load();
-        let mut sources = settings.sources.configured.iter();
-        (!sources.any(|source| source.configuration.knows_local_address()))
-            .then(|| localization::tr("You need to configure a local address"))
-    }
-
     /// Whether the device's network is metered, as mobile data is: streams are then asked
     /// for the quality chosen for it.
     pub fn set_metered(&self, metered: bool) {
@@ -1409,7 +1583,20 @@ impl PlaybackOwner {
             );
         } else if settings.ui.stream_cache_ahead(was) != settings.ui.stream_cache_ahead(metered) {
             // The stream cache fetches another number of tracks ahead on this network.
-            let _ = self.stream_inputs_changed();
+            self.stream_inputs_changed();
+        }
+        if was != metered {
+            // Analysis streams only where the network is not metered.
+            self.source.library_analysis_changed();
+            self.source.analyze_near_again();
+        }
+    }
+
+    /// Whether the device runs on battery, which the whole-library analysis may wait out.
+    pub fn set_on_battery(&self, on_battery: bool) {
+        if self.settings.on_battery() != on_battery {
+            self.settings.set_on_battery(on_battery);
+            self.source.library_analysis_changed();
         }
     }
     pub fn remove(&self, position: usize) {
@@ -1436,9 +1623,22 @@ impl PlaybackOwner {
 }
 
 impl PlaybackOwner {
+    /// The tracks a radio of `seed` plays. A steady tempo is the seed's.
     pub fn candidates(
         &self,
         seed: library::RadioSeed,
+        requested: usize,
+        cancellation: library::ReadCancellation,
+    ) -> impl std::future::Future<Output = Result<Vec<library::TrackKey>, String>> + Send + 'static + use<>
+    {
+        self.picks(seed, library::SteadyTempo::Seed, requested, cancellation)
+    }
+
+    /// Radio and Auto DJ picks for `seed`, near `steady_tempo` where the user keeps a tempo.
+    fn picks(
+        &self,
+        seed: library::RadioSeed,
+        steady_tempo: library::SteadyTempo,
         requested: usize,
         cancellation: library::ReadCancellation,
     ) -> impl std::future::Future<Output = Result<Vec<library::TrackKey>, String>> + Send + 'static + use<>
@@ -1452,6 +1652,7 @@ impl PlaybackOwner {
                 source,
                 selected,
                 seed,
+                steady_tempo,
                 requested,
                 &cancellation,
             )
@@ -1507,14 +1708,47 @@ impl PlaybackOwner {
     pub fn seek_millis(&self, millis: u64) {
         self.send(Command::Seek(millis))
     }
+    /// Moves the position by `millis` from where playback is now, within the track.
+    pub fn seek_by(&self, millis: i64) {
+        let Some(projection) = self.current_projection() else {
+            return;
+        };
+        let transport = &projection.view.transport;
+        if transport.current.is_none() || transport.duration_millis == 0 {
+            return;
+        }
+        let now = self.observed(Some(&projection));
+        self.seek_millis(
+            now.position_ms
+                .saturating_add_signed(millis)
+                .min(now.duration_ms),
+        );
+    }
     pub fn set_volume(&self, volume: f64) {
         self.send(Command::SetVolume(volume))
     }
     pub fn persist_volume(&self, volume: f64) {
         self.send(Command::PersistVolume(volume))
     }
+    /// Moves the volume by `change` of its range from what the player shows, as a volume key
+    /// does: a muted player sounds again, and this device keeps the new volume.
+    pub fn adjust_volume(&self, change: f64) {
+        if let Some(view) = self.updates.current() {
+            let volume = (view.controls.volume + change).clamp(0.0, 1.0);
+            self.set_volume(volume);
+            if self.playback_output().is_local() {
+                self.persist_volume(volume);
+            }
+        }
+    }
     pub fn set_muted(&self, muted: bool) {
         self.send(Command::SetMuted(muted))
+    }
+    /// Mutes or unmutes from what the player shows, and says which it asked for.
+    pub fn toggle_mute(&self) -> Option<bool> {
+        let muted = !self.updates.current()?.controls.muted;
+        self.set_muted(muted);
+        Some(muted)
     }
     pub fn set_shuffle(&self, enabled: bool) {
         // A room's modes are the room's: this device keeps its own for after.
@@ -1530,6 +1764,12 @@ impl PlaybackOwner {
             enabled,
             seed: random_u64(),
         })
+    }
+    /// Turns shuffle the other way from what the player shows.
+    pub fn toggle_shuffle(&self) {
+        if let Some(view) = self.updates.current() {
+            self.set_shuffle(!view.controls.shuffle_enabled);
+        }
     }
     /// Moves on from the repeat mode the player shows, wherever it plays.
     pub fn cycle_repeat(&self) {
@@ -1550,51 +1790,17 @@ impl PlaybackOwner {
         self.send(Command::SetRepeat(repeat))
     }
     pub fn toggle_auto_dj(&self) {
-        // In a room Auto DJ is the room's, turned on and off by its host.
-        if let Some(room) = self.room() {
-            return match room.hosting() {
-                true => room.ask(crate::room::Ask::AutoDj {
-                    on: !room.read(|shared| shared.modes.auto_dj),
-                }),
-                false => self.own(Command::OperationFailed(localization::tr(
-                    "Only the host turns Auto DJ on or off",
-                ))),
-            };
-        }
-        if self
-            .rufin
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .is_some()
-            && let Some(projection) = self.current_projection()
-        {
-            self.send_cast_auto_dj(!projection.view.controls.auto_dj_enabled);
-            return;
-        }
-        let (value, threshold) = self
-            .settings
-            .edit(|stored| {
-                stored.ui.auto_dj_enabled = !stored.ui.auto_dj_enabled;
-                Ok((
-                    stored.ui.auto_dj_enabled,
-                    stored.ui.application.auto_dj_refill_threshold,
-                ))
-            })
-            .unwrap_or_else(|error| {
-                warn!(%error, "could not save Auto DJ setting");
-                (false, 1)
-            });
-        self.send(Command::SetAutoDj {
-            enabled: value,
-            refill_threshold: usize::from(threshold),
-        })
+        self.auto_dj(None)
+    }
+    pub fn set_auto_dj(&self, enabled: bool) {
+        self.auto_dj(Some(enabled))
     }
     pub fn set_sleep_timer(&self, request: SleepTimerRequest) {
         self.send(Command::SetSleepTimer(request))
     }
-    pub fn set_visualizer_enabled(&self, enabled: bool) {
+    fn set_visualizer_enabled(&self, enabled: bool) {
         if let Some(active) = self.active() {
-            active.downgrade().post(move |player, sample| {
+            active.post(move |player, sample| {
                 let _ = player.handle_command(Command::SetVisualizerEnabled(enabled), sample);
             });
         }
@@ -1606,7 +1812,7 @@ impl PlaybackOwner {
     /// Plays another audio track of the playing file, by its id.
     pub fn set_audio_track(&self, track: String) {
         if let Some(active) = self.active() {
-            active.downgrade().post(move |player, sample| {
+            active.post(move |player, sample| {
                 let _ = player.handle_command(Command::SetAudioTrack(track), sample);
             });
         }
@@ -1614,7 +1820,7 @@ impl PlaybackOwner {
     /// Plays a subtitle track of the playing file, by its id, or none.
     pub fn set_subtitle_track(&self, track: Option<String>) {
         if let Some(active) = self.active() {
-            active.downgrade().post(move |player, sample| {
+            active.post(move |player, sample| {
                 let _ = player.handle_command(Command::SetSubtitleTrack(track), sample);
             });
         }
@@ -1622,7 +1828,7 @@ impl PlaybackOwner {
     /// Whether a picture shows somewhere on this device.
     pub fn set_picture_enabled(&self, enabled: bool) {
         if let Some(active) = self.active() {
-            active.downgrade().post(move |player, sample| {
+            active.post(move |player, sample| {
                 let _ = player.handle_command(Command::SetPictureEnabled(enabled), sample);
             });
         }
@@ -1637,10 +1843,7 @@ impl PlaybackOwner {
         self.cast.available_networks().unwrap_or_default()
     }
     pub fn playback_output(&self) -> playback::PlaybackOutput {
-        self.output
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
+        self.output.lock().clone()
     }
     pub fn discover_remote_outputs(&self) -> Result<Vec<playback::RemoteOutput>, String> {
         let mut outputs = self.cast.discover().unwrap_or_else(|error| {
@@ -1665,10 +1868,10 @@ impl PlaybackOwner {
         self.select_output(output, cancelled)
     }
     pub fn shutdown(&self) {
-        if let Some(receiver) = self.rufin.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        if let Some(receiver) = self.rufin.lock().take() {
             receiver.cancel();
         }
-        if let Some(plex) = self.plex.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        if let Some(plex) = self.plex.lock().take() {
             plex.cancel();
         }
         if let Some(active) = self.active() {
@@ -1684,12 +1887,6 @@ impl PlaybackOwner {
         }
         self.take_active();
     }
-}
-
-/// The quality the seekbar's waveform reads a track in. Its peaks need no more than the lowest
-/// rate, so a track its server encodes is not sent a second time at the listening rate.
-fn waveform_quality(quality: library::AudioQuality) -> library::AudioQuality {
-    crate::downloads::audio_quality_with_bitrate(quality, crate::downloads::AUDIO_BITRATES[0])
 }
 
 /// Opens a playable from the first usable of its download, its mapped file and its own local
@@ -1806,15 +2003,12 @@ where
         .window
         .filter(|_| chosen.is_some() || cue.is_some())
     {
-        return Ok(direct_stream(
-            chosen.unwrap_or_else(|| file_uri.to_owned()),
-            playable.format.as_deref(),
-        )
-        .await
-        .map_err(failure)?
-        .with_content_type(content_type)
-        .with_cached(cached)
-        .with_window(start, end));
+        return Ok(direct_stream(chosen.unwrap_or_else(|| file_uri.to_owned()))
+            .await
+            .map_err(failure)?
+            .with_content_type(content_type)
+            .with_cached(cached)
+            .with_window(start, end));
     }
     if let Some(uri) = chosen.or_else(|| library::normalize_direct_media_uri(file_uri)) {
         // A copy's rate is what its size comes to over the track.
@@ -1823,7 +2017,7 @@ where
             .filter(|_| from_download && playable.duration_millis > 0)
             .and_then(|copy| copy.size)
             .and_then(|size| u32::try_from(size * 8 / playable.duration_millis).ok());
-        return Ok(direct_stream(uri, playable.format.as_deref())
+        return Ok(direct_stream(uri)
             .await
             .map_err(failure)?
             .with_content_type(content_type)
@@ -1956,20 +2150,23 @@ fn look(uri: &str, size: Option<u64>) -> Found {
     }
 }
 
-async fn direct_stream(
-    uri: String,
-    format: Option<&str>,
-) -> Result<audio_processing::ResolvedStream, String> {
+async fn direct_stream(uri: String) -> Result<audio_processing::ResolvedStream, String> {
     if library::document_media_id(&uri).is_some() {
         return Err(sources::SourceError::NotFound.to_string());
     }
     if url::Url::parse(&uri).is_ok_and(|uri| uri.scheme() == "content") {
-        sources::resolve_document_stream(&uri, format)
+        sources::resolve_document_stream(&uri)
             .await
             .map_err(string_error)
     } else {
         Ok(audio_processing::ResolvedStream::new(uri))
     }
+}
+
+/// What analysis holds of the sound of a playable's audio.
+async fn measured_sound(catalog: &Catalog, playable: &library::Playable) -> Option<joins::Sound> {
+    let stored = catalog.playing_analysis(playable.audio_hash?).await;
+    joins::Sound::measured(&stored.ok()??)
 }
 
 /// The gains a playable carries, as the backend takes them.
@@ -1978,11 +2175,6 @@ pub(crate) fn track_loudness(playable: &library::Playable) -> playback::TrackLou
         track: playable.gains.track_loudness().map(Box::new),
         album: playable.gains.album_loudness().map(Box::new),
     }
-}
-
-/// Where the playing stream is kept whole while it plays; the player removes each file itself.
-fn stream_buffer_directory() -> Option<std::path::PathBuf> {
-    crate::paths::project_cache_dir().map(|cache| cache.join("stream-buffer"))
 }
 
 fn prepare_media_stream(
@@ -2037,11 +2229,11 @@ fn unix_seconds(now: SystemTime) -> i64 {
         .unwrap_or_default()
 }
 fn local_calendar_period(unix_seconds: i64) -> String {
-    glib::DateTime::from_unix_local(unix_seconds)
-        .or_else(|_| glib::DateTime::from_unix_utc(unix_seconds))
-        .and_then(|date| date.format("%Y-%m"))
+    crate::local_time::at(unix_seconds)
+        .or_else(|| glib::DateTime::from_unix_utc(unix_seconds).ok())
+        .and_then(|date| date.format("%Y-%m").ok())
         .map(|period| period.to_string())
-        .unwrap_or_else(|_| "1970-01".to_string())
+        .unwrap_or_else(|| "1970-01".to_string())
 }
 fn empty_clock_sample() -> ClockSample {
     ClockSample {
@@ -2287,6 +2479,25 @@ impl PlaybackOwner {
             .map_err(|error| PlaybackError::Message(error.to_string()))?
     }
 
+    /// Why the stream cache cannot leave out the sources on the local network: none of them
+    /// says where its server is there. None when one does.
+    pub async fn stream_cache_local_refusal(self: Arc<Self>) -> Option<String> {
+        let settings = self.settings.load();
+        let knows = self
+            .runtime
+            .spawn(async move {
+                for source in &settings.sources.configured {
+                    if source.configuration.knows_local_address().await {
+                        return true;
+                    }
+                }
+                false
+            })
+            .await
+            .unwrap_or(false);
+        (!knows).then(|| localization::tr("You need to configure a local address"))
+    }
+
     pub async fn queue_page(
         self: Arc<Self>,
         offset: u64,
@@ -2324,6 +2535,49 @@ impl PlaybackOwner {
             .map_err(|error| PlaybackError::Message(error.to_string()))?
     }
 
+    /// Play through Rufin, for the UPnP renderer `output`: see `set_live_route`.
+    pub async fn choose_live_route(
+        self: Arc<Self>,
+        output: playback::RemoteOutput,
+        live: bool,
+    ) -> Result<(), PlaybackError> {
+        let runtime = self.runtime.clone();
+        runtime
+            .spawn_blocking(move || {
+                self.set_live_route(output, live)
+                    .map_err(PlaybackError::Message)
+            })
+            .await
+            .map_err(|error| PlaybackError::Message(error.to_string()))?
+    }
+
+    /// The renderers added by address, as this device last reached them.
+    pub fn added_renderers(&self) -> Vec<playback::AddedRenderer> {
+        self.cast.added_renderers()
+    }
+
+    /// Asks the renderer at `entry` from this device, as the Add renderer dialog does.
+    pub async fn check_renderer(self: Arc<Self>, entry: String) -> playback::AddedRenderer {
+        let runtime = self.runtime.clone();
+        runtime
+            .spawn_blocking(move || self.cast.check_renderer(&entry))
+            .await
+            .unwrap_or_else(|error| playback::AddedRenderer {
+                entry: String::new(),
+                output: None,
+                error: Some(error.to_string()),
+            })
+    }
+
+    /// Whether the UPnP renderer `output` is set to play through Rufin.
+    pub fn plays_live_route(&self, output: playback::RemoteOutput) -> bool {
+        self.settings
+            .load()
+            .ui
+            .cast_live_renderers
+            .contains(&output.id)
+    }
+
     pub async fn choose_output(
         self: Arc<Self>,
         output: playback::PlaybackOutput,
@@ -2339,5 +2593,58 @@ impl PlaybackOwner {
             })
             .await
             .map_err(|error| PlaybackError::Message(error.to_string()))?
+    }
+}
+
+/// A view that draws the visualizer's levels; the engine stops measuring when the last goes.
+pub struct VisualizerObserver {
+    owner: std::sync::Weak<PlaybackOwner>,
+}
+
+impl Drop for VisualizerObserver {
+    fn drop(&mut self) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let mut observers = owner.visualizer_observers.lock();
+        *observers = observers.saturating_sub(1);
+        if *observers == 0 {
+            owner.set_visualizer_enabled(false);
+        }
+    }
+}
+
+/// The stream id a UPnP renderer's live route plays, for a renderer output.
+fn live_route_of(output: &playback::PlaybackOutput) -> Option<String> {
+    match output {
+        playback::PlaybackOutput::Remote(remote)
+            if remote.protocol == playback::RemoteOutputProtocol::Upnp =>
+        {
+            Some(format!(
+                "{}renderer:{}",
+                playback::STREAM_OUTPUT_PREFIX,
+                remote.id
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The visualizer's levels, for the views that draw them in Rust.
+impl PlaybackOwner {
+    /// The levels the engine measures, the latest first, while a view observes them.
+    pub fn visualizer_frames(&self) -> tokio::sync::watch::Receiver<Arc<VisualizerPublication>> {
+        self.visualizer.subscribe()
+    }
+    /// Keeps the engine measuring levels for one more view while the observer lives.
+    pub fn observe_visualizer(&self) -> VisualizerObserver {
+        let mut observers = self.visualizer_observers.lock();
+        *observers += 1;
+        if *observers == 1 {
+            self.set_visualizer_enabled(true);
+        }
+        VisualizerObserver {
+            owner: self.this.clone(),
+        }
     }
 }

@@ -10,21 +10,29 @@ mod catalog;
 mod connect;
 mod controller;
 mod equalizer;
+mod forwarded;
+mod language;
+mod local;
+mod logs;
 mod media;
 mod metadata;
+mod output;
 mod page;
 mod pins;
 mod playlists;
 mod preferences;
 mod scrobbling;
 mod search;
+mod shortcuts;
 mod smart_playlists;
 mod source;
 mod stations;
+mod visualizer;
 use access::{Authorization, BrowserSession};
 pub use controller::{
     Controller, ControllerSession, ControllerStatus, QuickConnectDevice, controller_addresses,
 };
+pub use local::{Local, Open, OpenRequest};
 
 use axum::{
     Extension, Router,
@@ -39,13 +47,14 @@ use futures_util::StreamExt;
 use http_body_util::{BodyExt, StreamBody};
 use hyper::{Request, Response, StatusCode, body::Frame};
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
+use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -74,11 +83,12 @@ fn artwork_previews<'a>(
                     rufin_core::artwork::ArtworkBinding::opaque(binding),
                     allow_external,
                 )
-                .map(|preview| {
-                    format!(
-                        "data:image/png;base64,{}",
-                        base64::engine::general_purpose::STANDARD.encode(preview.png.as_slice())
-                    )
+                .and_then(|preview| {
+                    Some(format!(
+                        "data:{};base64,{}",
+                        rufin_core::artwork::image_mime(&preview.bytes)?,
+                        base64::engine::general_purpose::STANDARD.encode(preview.bytes.as_slice())
+                    ))
                 })
         })
         .collect()
@@ -86,10 +96,12 @@ fn artwork_previews<'a>(
 
 /// The host binds the requested address and owns this future. Dropping it closes
 /// the listener and its connections, including live event subscriptions.
+/// With `first_visit`, the first browser signs in without the token, until one has.
 pub async fn serve(
     listener: TcpListener,
     products: ProductHandles,
     token: String,
+    first_visit: bool,
 ) -> std::io::Result<()> {
     if token.is_empty() {
         return Err(std::io::Error::new(
@@ -100,6 +112,9 @@ pub async fn serve(
     let authorization = Authorization::load(&token, products.settings.clone())
         .await
         .map_err(std::io::Error::other)?;
+    if first_visit {
+        authorization.allow_first_visit();
+    }
     serve_with(listener, products, authorization).await
 }
 
@@ -110,12 +125,22 @@ async fn serve_with(
 ) -> std::io::Result<()> {
     let router = routes()
         .merge(media::routes())
+        .merge(output::routes())
+        .merge(visualizer::routes())
         .merge(access::routes())
         .route_layer(middleware::from_fn_with_state(
             authorization.clone(),
             authorize,
         ))
         .merge(browser::routes())
+        .layer(middleware::from_fn_with_state(
+            products.clone(),
+            language::request_language,
+        ))
+        .layer(middleware::from_fn_with_state(
+            forwarded::TrustedProxies::from_env(),
+            forwarded::client_address,
+        ))
         .layer(Extension(authorization.clone()))
         .layer(Extension(Pages::default()))
         .layer(middleware::map_response(unframed))
@@ -219,9 +244,15 @@ fn routes() -> Router<ProductHandles> {
         .route("/api/queue/mood", post(queue_play))
         .route("/api/queue/smart-playlist", post(queue_play))
         .route("/api/queue/source", post(queue_play))
+        .route("/api/queue/search", get(queue_search))
         .route("/api/queue/activate", post(queue_activate))
         .route("/api/queue/item", delete(queue_remove).post(queue_remove))
         .route("/api/queue/clear", post(queue_clear))
+        .route("/api/queue/history", get(queue_history))
+        .route("/api/queue/history/servers", get(queue_history_servers))
+        .route("/api/queue/history/restore", post(queue_history_restore))
+        .route("/api/queue/history/save", post(queue_history_save))
+        .route("/api/queue/history/start", get(queue_history_start))
         .route("/api/playback/{action}", post(playback_command))
         .merge(source::routes())
         .merge(playlists::routes())
@@ -230,7 +261,9 @@ fn routes() -> Router<ProductHandles> {
         .merge(catalog::routes())
         .merge(connect::routes())
         .merge(equalizer::routes())
+        .merge(logs::routes())
         .merge(preferences::routes())
+        .merge(shortcuts::routes())
         .merge(scrobbling::routes())
         .merge(activity::routes())
         .merge(metadata::routes())
@@ -301,6 +334,40 @@ async fn queue_state(
     ))
 }
 
+/// The queue's rows that hold `q`, the whole queue searched as GTK's Search does, a page at a time
+/// from `offset`.
+async fn queue_search(
+    State(products): State<ProductHandles>,
+    Query(parameters): Query<HashMap<String, String>>,
+) -> Result<Response<Body>, Error> {
+    let offset = number(&parameters, "offset", 0)? as u64;
+    let filter = parameters.get("q").cloned().unwrap_or_default();
+    let page = products
+        .playback
+        .clone()
+        .queue_page(offset, library::QUEUE_CONTEXT_LIMIT as u32, filter)
+        .await
+        .map_err(internal)?;
+    let scope = page::PageToken::selected(&products);
+    Ok(json_response(
+        StatusCode::OK,
+        json!({
+            "total": page.total,
+            "rows": page.rows.iter().map(|row| queue_row_json(&products, &scope, row)).collect::<Vec<_>>(),
+        }),
+    ))
+}
+
+/// A queue row as the queue panel draws it.
+fn queue_row_json(
+    products: &ProductHandles,
+    scope: &page::PageToken,
+    row: &Arc<playback::QueueRow>,
+) -> Value {
+    json!({"position": row.position, "track": track_json(products, scope, &row.track, false),
+        "playlist_entry": rufin_core::playlists::queued_playlist_entry(&products.source, Arc::clone(row))})
+}
+
 fn queue_json(
     products: &ProductHandles,
     state: Option<&playback::PlaybackView>,
@@ -313,9 +380,9 @@ fn queue_json(
         let rows = state.queue_window.iter().skip(start).take(limit);
         let offset = rows.clone().next().map_or(0, |row| row.position);
         json!({
-            "total": state.queue.total, "current_index": state.queue.current_index, "loading": state.queue_loading,
-            "offset": offset, "window": rows.map(|row| json!({"position": row.position, "track": track_json(products, &scope, &row.track, false),
-                "playlist_entry": rufin_core::playlists::queued_playlist_entry(&products.source, Arc::clone(row))})).collect::<Vec<_>>()
+            "total": state.queue.total, "total_text": localization::track_count_text(state.queue.total as u64),
+            "current_index": state.queue.current_index, "loading": state.queue_loading,
+            "offset": offset, "window": rows.map(|row| queue_row_json(products, &scope, row)).collect::<Vec<_>>()
         })
     }).unwrap_or(json!({"total": 0, "current_index": null, "loading": false, "offset": 0, "window": []}))
 }
@@ -362,7 +429,16 @@ async fn list_page(
             |csrf| browser::radio(products, &token, &opened, csrf),
         );
     }
-    let mut opened = page::open(products, token, number(parameters, "offset", 0)?, limit).await?;
+    let offset = number(parameters, "offset", 0)?;
+    // A Search page's later windows and other tabs read the search the stream's page holds, so
+    // they list what it found and its server's next pages go on from there.
+    let held = read
+        .filter(|_| token.route == rufin_core::route::Route::Search)
+        .and_then(|read| pages.held(read.0, token.options.read?));
+    let mut opened = match held {
+        Some(view) => page::Opened::searched(token, view, offset, limit).await?,
+        None => page::open(products, token, offset, limit).await?,
+    };
     if let Some(read) = read {
         pages.show(
             read,
@@ -506,7 +582,7 @@ async fn queue_play(
         request = request.shuffled(true);
     }
     let queue = products.playback.clone();
-    tokio::task::spawn_blocking(move || {
+    crate::language::blocking(move || {
         if insert {
             return queue.insert_load(request.input, queue_drop_target(input.before, input.after));
         }
@@ -536,9 +612,86 @@ async fn queue_clear(State(products): State<ProductHandles>) -> Result<Response<
         .load()
         .player_display
         .clear_queue_includes_current;
-    tokio::task::spawn_blocking(move || queue.clear(include_current))
+    crate::language::blocking(move || queue.clear(include_current))
         .await
         .map_err(internal)?;
+    Ok(accepted())
+}
+
+/// The queue's history as core lists it. A row's track is the song its cover is read by.
+async fn queue_history(State(products): State<ProductHandles>) -> Result<Response<Body>, Error> {
+    let history = rufin_core::queue_history::list(&products)
+        .await
+        .map_err(internal)?;
+    let rows = |rows: &[rufin_core::queue_history::HistoryRow]| {
+        rows.iter()
+            .map(|row| {
+                let track = row.track.as_ref().map(|track| {
+                    json!({"uri":track.media_uri,
+                        "artwork_previews":artwork_previews(&products, track.artwork_binding.iter())})
+                });
+                json!({"id":row.id,"title":row.title,"subtitle":row.subtitle,"when":row.when,"track":track})
+            })
+            .collect::<Vec<_>>()
+    };
+    Ok(json_response(
+        StatusCode::OK,
+        json!({"devices":rows(&history.devices),"servers":history_servers(history.servers),"queues":rows(&history.queues)}),
+    ))
+}
+
+/// The history's server rows, each with the address of its icon's picture where it has one.
+fn history_servers(rows: Vec<rufin_core::queue_history::ServerRow>) -> Value {
+    rows.into_iter()
+        .map(|row| {
+            let image = browser::link_image(&row.icon);
+            let mut row = json!(row);
+            row["image"] = json!(image);
+            row
+        })
+        .collect()
+}
+
+/// The history's servers once each said what it keeps.
+async fn queue_history_start(
+    State(products): State<ProductHandles>,
+) -> axum::Json<rufin_core::queue_history::StartSettings> {
+    axum::Json(rufin_core::queue_history::start_settings(&products))
+}
+
+async fn queue_history_servers(
+    State(products): State<ProductHandles>,
+) -> Result<Response<Body>, Error> {
+    let history = rufin_core::queue_history::list(&products)
+        .await
+        .map_err(internal)?;
+    let rows = rufin_core::queue_history::server_rows(&products, history.servers).await;
+    Ok(json_response(StatusCode::OK, history_servers(rows)))
+}
+
+async fn queue_history_restore(
+    State(products): State<ProductHandles>,
+    request: Request<Body>,
+) -> Result<Response<Body>, Error> {
+    let id = body(request).await?;
+    rufin_core::queue_history::restore(&products, id)
+        .await
+        .map_err(bad_request)?;
+    Ok(accepted())
+}
+
+async fn queue_history_save(
+    State(products): State<ProductHandles>,
+    request: Request<Body>,
+) -> Result<Response<Body>, Error> {
+    #[derive(Deserialize)]
+    struct Input {
+        source: String,
+    }
+    let input: Input = body(request).await?;
+    rufin_core::queue_history::save_to_server(&products, input.source)
+        .await
+        .map_err(bad_request)?;
     Ok(accepted())
 }
 
@@ -549,7 +702,7 @@ async fn queue_activate(
     let products = &products;
     let input: QueuePosition = body(request).await?;
     let queue = products.playback.clone();
-    tokio::task::spawn_blocking(move || queue.activate(input.position))
+    crate::language::blocking(move || queue.activate(input.position))
         .await
         .map_err(internal)?;
     Ok(accepted())
@@ -559,11 +712,23 @@ async fn queue_remove(
     State(products): State<ProductHandles>,
     request: Request<Body>,
 ) -> Result<Response<Body>, Error> {
-    let position = body::<QueuePosition>(request).await?.position;
+    /// One entry, as a row's menu removes it, or the queue's selection.
+    #[derive(Deserialize)]
+    struct Input {
+        position: Option<usize>,
+        #[serde(default)]
+        positions: Vec<usize>,
+    }
+    let input = body::<Input>(request).await?;
     let queue = products.playback.clone();
-    tokio::task::spawn_blocking(move || queue.remove(position))
-        .await
-        .map_err(internal)?;
+    crate::language::blocking(move || match input.position {
+        Some(position) => queue.remove(position),
+        None => queue.remove_many(rufin_core::playback::QueueSelection::Positions(
+            input.positions,
+        )),
+    })
+    .await
+    .map_err(internal)?;
     Ok(accepted())
 }
 
@@ -571,73 +736,126 @@ async fn playback_command(
     State(products): State<ProductHandles>,
     request: Request<Body>,
 ) -> Result<Response<Body>, Error> {
-    let products = &products;
     let path = request.uri().path().to_owned();
     let transport = products.playback.clone();
     let action = path.trim_start_matches("/api/playback/").to_owned();
+    let wait = request.uri().query().is_some_and(|query| {
+        url::form_urlencoded::parse(query.as_bytes())
+            .any(|(key, value)| key == "wait" && value != "false")
+    });
     let value: Value = if matches!(
         action.as_str(),
-        "play" | "pause" | "stop" | "next" | "previous"
+        "play" | "pause" | "play-pause" | "stop" | "next" | "previous"
     ) {
         Value::Null
     } else {
         body(request).await?
     };
-    tokio::task::spawn_blocking(move || -> Result<(), Error> {
+    // What the player reports from here on is this command's, for a caller that waits.
+    let mut handled = wait.then(|| products.playback.updates.subscribe());
+    crate::language::blocking(move || -> Result<(), Error> {
+        let toggles = value.get("toggle").and_then(Value::as_bool) == Some(true);
         match action.as_str() {
             "play" => transport.play(),
             "pause" => transport.pause(),
+            "play-pause" => transport.play_pause(),
             "stop" => transport.stop(),
             "next" => transport.next(),
             "previous" => transport.previous(),
-            "auto-dj" => transport.toggle_auto_dj(),
+            "auto-dj" => match value.get("enabled").and_then(Value::as_bool) {
+                Some(enabled) => transport.set_auto_dj(enabled),
+                None => transport.toggle_auto_dj(),
+            },
             "sleep-timer" => transport.set_sleep_timer(sleep_timer_request(&value)?),
-            "seek" => transport.seek_millis(
-                value
-                    .get("position_ms")
-                    .and_then(Value::as_u64)
-                    .ok_or_else(|| bad_request("position_ms must be a nonnegative integer"))?,
-            ),
-            "volume" => {
-                let volume = value
-                    .get("volume")
-                    .and_then(Value::as_f64)
-                    .ok_or_else(|| bad_request("volume must be a number"))?;
-                if value
-                    .get("persist")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true)
-                {
-                    transport.persist_volume(volume);
-                } else {
-                    transport.set_volume(volume);
+            "seek" => match (
+                value.get("position_ms").and_then(Value::as_u64),
+                value.get("offset_ms").and_then(Value::as_i64),
+            ) {
+                (Some(position), None) => transport.seek_millis(position),
+                (None, Some(offset)) => transport.seek_by(offset),
+                _ => {
+                    return Err(bad_request(
+                        "Send position_ms, a nonnegative integer, or offset_ms, an integer",
+                    ));
                 }
+            },
+            "volume" => match (
+                value.get("volume").and_then(Value::as_f64),
+                value.get("change").and_then(Value::as_f64),
+            ) {
+                (Some(volume), None) => {
+                    if value
+                        .get("persist")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true)
+                    {
+                        transport.persist_volume(volume);
+                    } else {
+                        transport.set_volume(volume);
+                    }
+                }
+                (None, Some(change)) => transport.adjust_volume(change),
+                _ => return Err(bad_request("Send volume or change, a number")),
+            },
+            "mute" if toggles => {
+                transport.toggle_mute();
             }
             "mute" => transport.set_muted(
                 value
                     .get("muted")
                     .and_then(Value::as_bool)
-                    .ok_or_else(|| bad_request("muted must be true or false"))?,
+                    .ok_or_else(|| bad_request("Send muted, true or false, or toggle: true"))?,
             ),
+            "shuffle" if toggles => transport.toggle_shuffle(),
             "shuffle" => transport.set_shuffle(
                 value
                     .get("enabled")
                     .and_then(Value::as_bool)
-                    .ok_or_else(|| bad_request("enabled must be true or false"))?,
+                    .ok_or_else(|| bad_request("Send enabled, true or false, or toggle: true"))?,
             ),
-            "repeat" => transport.set_repeat(match value.get("mode").and_then(Value::as_str) {
-                Some("off") => playback::QueueRepeatMode::Off,
-                Some("one") => playback::QueueRepeatMode::One,
-                Some("all") => playback::QueueRepeatMode::All,
-                _ => return Err(bad_request("Repeat mode must be off, one or all")),
-            }),
+            "repeat" => match value.get("mode").and_then(Value::as_str) {
+                Some("off") => transport.set_repeat(playback::QueueRepeatMode::Off),
+                Some("one") => transport.set_repeat(playback::QueueRepeatMode::One),
+                Some("all") => transport.set_repeat(playback::QueueRepeatMode::All),
+                Some("cycle") => transport.cycle_repeat(),
+                _ => return Err(bad_request("Repeat mode must be off, one, all or cycle")),
+            },
             _ => return Err(error(StatusCode::NOT_FOUND, "Route not found")),
+        }
+        if wait {
+            transport.settle();
         }
         Ok(())
     })
     .await
     .map_err(internal)??;
-    Ok(accepted())
+    let Some(handled) = handled.as_mut() else {
+        return Ok(accepted());
+    };
+    // The player has published by now, so what it reported is already waiting.
+    let failure = futures_util::FutureExt::now_or_never(handled.recv())
+        .and_then(Result::ok)
+        .flatten()
+        .and_then(|publication| {
+            publication
+                .notices
+                .into_iter()
+                .find_map(|notice| match notice {
+                    playback::PlaybackNotice::OperationFailed(error) => Some(error),
+                    _ => None,
+                })
+        });
+    match failure {
+        Some(failure) => Err(error(StatusCode::CONFLICT, failure)),
+        None => Ok(json_response(
+            StatusCode::OK,
+            playback_json(
+                &products,
+                products.playback.updates.current().as_deref(),
+                true,
+            ),
+        )),
+    }
 }
 
 #[derive(Deserialize)]
@@ -652,34 +870,7 @@ struct QueuePosition {
 
 async fn body<T: serde::de::DeserializeOwned>(mut request: Request<Body>) -> Result<T, Error> {
     if let Some(SubmittedForm(fields)) = request.extensions_mut().remove::<SubmittedForm>() {
-        let mut value = match fields.get("payload") {
-            Some(payload) => {
-                match serde_json::from_str::<serde_json::Map<String, Value>>(payload) {
-                    Ok(value) => Value::Object(value),
-                    Err(error) => return Err(bad_request(error)),
-                }
-            }
-            None => json!({}),
-        };
-        for (name, text) in &fields {
-            if matches!(name.as_str(), "csrf" | "return" | "payload") {
-                continue;
-            }
-            value[name] = if matches!(
-                name.as_str(),
-                "volume" | "position_ms" | "position" | "before" | "after"
-            ) {
-                match serde_json::from_str(text) {
-                    Ok(value) => value,
-                    Err(error) => return Err(bad_request(error)),
-                }
-            } else if name == "library" && text.is_empty() {
-                Value::Null
-            } else {
-                Value::String(text.clone())
-            };
-        }
-        return serde_json::from_value(value).map_err(bad_request);
+        return form_input(fields);
     }
     let bytes = request
         .into_body()
@@ -688,6 +879,51 @@ async fn body<T: serde::de::DeserializeOwned>(mut request: Request<Body>) -> Res
         .map_err(bad_request)?
         .to_bytes();
     serde_json::from_slice(&bytes).map_err(bad_request)
+}
+
+/// `body` for a route that takes a large payload on purpose (the musid LX script import and
+/// cookies): the request body is read up to `limit` bytes and no further, whatever the client sends.
+async fn body_up_to<T: serde::de::DeserializeOwned>(
+    mut request: Request<Body>,
+    limit: usize,
+) -> Result<T, Error> {
+    if let Some(SubmittedForm(fields)) = request.extensions_mut().remove::<SubmittedForm>() {
+        return form_input(fields);
+    }
+    let bytes = axum::body::to_bytes(request.into_body(), limit)
+        .await
+        .map_err(bad_request)?;
+    serde_json::from_slice(&bytes).map_err(bad_request)
+}
+
+/// The input of a form post: its `payload` field as JSON, overlaid with the other posted fields.
+fn form_input<T: serde::de::DeserializeOwned>(fields: HashMap<String, String>) -> Result<T, Error> {
+    let mut value = match fields.get("payload") {
+        Some(payload) => match serde_json::from_str::<serde_json::Map<String, Value>>(payload) {
+            Ok(value) => Value::Object(value),
+            Err(error) => return Err(bad_request(error)),
+        },
+        None => json!({}),
+    };
+    for (name, text) in &fields {
+        if matches!(name.as_str(), "csrf" | "return" | "payload") {
+            continue;
+        }
+        value[name] = if matches!(
+            name.as_str(),
+            "volume" | "position_ms" | "position" | "before" | "after"
+        ) {
+            match serde_json::from_str(text) {
+                Ok(value) => value,
+                Err(error) => return Err(bad_request(error)),
+            }
+        } else if name == "library" && text.is_empty() {
+            Value::Null
+        } else {
+            Value::String(text.clone())
+        };
+    }
+    serde_json::from_value(value).map_err(bad_request)
 }
 
 fn required<'a>(parameters: &'a HashMap<String, String>, key: &str) -> Result<&'a str, Error> {
@@ -713,7 +949,7 @@ fn boolean(parameters: &HashMap<String, String>, key: &str) -> Result<bool, Erro
 }
 
 /// The `sort` names help.json documents, and the field each one names.
-const SORTS: [(&str, LibraryField); 26] = [
+const SORTS: [(&str, LibraryField); 30] = [
     ("position", LibraryField::RowIndex),
     ("title", LibraryField::Title),
     ("track_number", LibraryField::TrackNumber),
@@ -724,6 +960,7 @@ const SORTS: [(&str, LibraryField); 26] = [
     ("release_date", LibraryField::ReleaseDate),
     ("date_added", LibraryField::DateAdded),
     ("date_modified", LibraryField::DateModified),
+    ("date_favorited", LibraryField::DateFavorited),
     ("last_played", LibraryField::LastPlayed),
     ("play_count", LibraryField::PlayCount),
     ("rating", LibraryField::UserRating),
@@ -738,6 +975,9 @@ const SORTS: [(&str, LibraryField); 26] = [
     ("disc_number", LibraryField::DiscNumber),
     ("duration", LibraryField::Duration),
     ("favorite", LibraryField::Favorite),
+    ("loudness_range", LibraryField::LoudnessRange),
+    ("integrity", LibraryField::Integrity),
+    ("decoded_length", LibraryField::DecodedLength),
     ("track_count", LibraryField::SongCount),
     ("album_count", LibraryField::AlbumCount),
 ];
@@ -840,7 +1080,8 @@ fn playback_json(
             "contexts":match &current.row.provenance {
                 playback::QueueProvenance::Context { context_id, .. } => rufin_core::collection_context::playing_contexts(context_id).collect::<Vec<_>>(),
                 _ => Vec::new(),
-            },"run":current.id.run.map(playback::RunId::get),"track":track_json(products, &page::PageToken::selected(products), &current.row.track, include_preview),"labels":rufin_core::settings::presentation::now_playing_labels(Some(current), None),
+            },"run":current.id.run.map(playback::RunId::get),"track":track_json(products, &page::PageToken::selected(products), &current.row.track, include_preview),"labels":rufin_core::settings::presentation::now_playing_labels(Some(current), None),"output_check":rufin_core::settings::presentation::output_check(Some(current)),"output_verdict":rufin_core::settings::presentation::output_verdict(Some(current)).map(verdict_json),
+            "fixed_volume":current.stream.as_ref().is_some_and(|stream| stream.fixed_volume),
             "live":current.live.is_some(),"picture":live_picture(current),
             "video":rufin_core::playback::video_toggle(&products.settings.load(), Some(current)),
             "playlist_entry":rufin_core::playlists::queued_playlist_entry(&products.source, Arc::clone(&current.row))})),
@@ -848,8 +1089,29 @@ fn playback_json(
         "repeat":match state.controls.repeat_mode {playback::QueueRepeatMode::Off=>"off",playback::QueueRepeatMode::One=>"one",playback::QueueRepeatMode::All=>"all"},
         "queue_total":state.queue.total,"queue_loading":state.queue_loading,"refilling":state.transport.refilling(),"error":state.transport.error,
         "queue_revision":state.queue.revision,
-        "sleep_timer":state.controls.sleep_timer.map(sleep_timer_json)
+        "sleep_timer":state.controls.sleep_timer.map(sleep_timer_json),
+        "output_setup":state.controls.output_setup.as_ref().map(output_setup_json),
+        // Where it plays: the output button's label, and the stream a page plays as an output.
+        "output_title":(state.controls.playback_output != playback::PlaybackOutput::Local)
+            .then(|| rufin_core::settings::presentation::playback_output_title(&state.controls.playback_output, None)),
+        "stream_output":state.controls.playback_output.stream_device()
     })
+}
+
+/// The output being set up or checked for bit-perfect playback, with what the check found.
+fn output_setup_json(setup: &playback::OutputSetupView) -> Value {
+    match &setup.step {
+        playback::OutputSetupStep::Checking => json!({"output":setup.output,"step":"checking"}),
+        playback::OutputSetupStep::Checked { facts } => json!({
+            "output":setup.output,"step":"checked","facts":{
+                "offers":facts.offers,"result":facts.result,"holding":facts.holding,"volume":facts.volume,
+                "rates":facts.rates,"receiver_codecs":facts.receiver_codecs,"asks_receiver":facts.asks_receiver
+            }
+        }),
+        playback::OutputSetupStep::Failed { reason } => {
+            json!({"output":setup.output,"step":"failed","reason":reason})
+        }
+    }
 }
 
 /// The running timer with the texts GTK shows; the page counts `remaining_ms` down.
@@ -926,6 +1188,8 @@ fn event_response(body: Body) -> Response<Body> {
     Response::builder()
         .header("content-type", "text/event-stream")
         .header("cache-control", "no-store")
+        // nginx otherwise holds events back until its buffer fills.
+        .header("x-accel-buffering", "no")
         .body(body)
         .expect("static response headers")
 }
@@ -935,6 +1199,37 @@ fn bad_request(error: impl std::fmt::Display) -> Error {
 fn internal(error: impl std::fmt::Display) -> Error {
     self::error(StatusCode::INTERNAL_SERVER_ERROR, error)
 }
+/// An entity tag for `parts`, quoted as the header carries it.
+fn entity_tag(parts: &[&[u8]]) -> String {
+    let mut hasher = blake3::Hasher::new();
+    for part in parts {
+        hasher.update(&(part.len() as u64).to_le_bytes());
+        hasher.update(part);
+    }
+    let hex = hasher.finalize().to_hex();
+    format!("\"{}\"", hex.chars().take(32).collect::<String>())
+}
+
+/// Whether the browser already holds what `tag` names: then it gets "not modified" and no body.
+fn not_modified(
+    request: &hyper::HeaderMap,
+    tag: &str,
+    cache: &'static str,
+) -> Option<Response<Body>> {
+    let held = request.get(hyper::header::IF_NONE_MATCH)?.to_str().ok()?;
+    held.split(',')
+        .map(|entry| entry.trim().trim_start_matches("W/"))
+        .any(|entry| entry == tag || entry == "*")
+        .then(|| {
+            Response::builder()
+                .status(StatusCode::NOT_MODIFIED)
+                .header(hyper::header::ETAG, tag)
+                .header(hyper::header::CACHE_CONTROL, cache)
+                .body(Body::empty())
+                .expect("not modified headers")
+        })
+}
+
 fn json_response(status: StatusCode, value: Value) -> Response<Body> {
     Response::builder()
         .status(status)
@@ -1047,7 +1342,7 @@ fn publication_json(
                         playback::PlaybackNotice::RunStarted(run) => json!({"type":"run_started","run":run.get()}),
                         playback::PlaybackNotice::PositionDiscontinuity(position) => json!({"type":"position_discontinuity","run":position.run.get(),"position_ms":position.position_millis}),
                         playback::PlaybackNotice::OperationFailed(error) => json!({"type":"operation_failed","error":error}),
-                        playback::PlaybackNotice::ServerMessage(text) => json!({"type":"server_message","text":text}),
+                        playback::PlaybackNotice::Message(text) => json!({"type":"message","text":text}),
                         }).collect::<Vec<_>>().into();
     }
     value
@@ -1097,7 +1392,7 @@ impl Pages {
         token: &page::PageToken,
     ) -> Option<(u64, u64, bool)> {
         let stream = headers.get("x-rufin-events")?.to_str().ok()?.parse().ok()?;
-        let mut pages = self.0.lock().expect("event pages");
+        let mut pages = self.0.lock();
         let (reads, shown) = pages.get_mut(&stream)?;
         *reads += 1;
         Some((
@@ -1110,7 +1405,7 @@ impl Pages {
     }
 
     fn show(&self, (stream, place, _): (u64, u64, bool), token: page::PageToken, page: Reads) {
-        let mut pages = self.0.lock().expect("event pages");
+        let mut pages = self.0.lock();
         if let Some((reads, shown)) = pages.get_mut(&stream)
             && *reads == place
         {
@@ -1118,8 +1413,16 @@ impl Pages {
         }
     }
 
+    /// The View of the page `stream` shows, when it is the read `read`.
+    fn held(&self, stream: u64, read: u64) -> Option<Arc<rufin_core::view::View>> {
+        match self.page(stream)? {
+            Reads::View(view) if view.read() == read => Some(view),
+            _ => None,
+        }
+    }
+
     fn page(&self, stream: u64) -> Option<Reads> {
-        let pages = self.0.lock().expect("event pages");
+        let pages = self.0.lock();
         pages
             .get(&stream)
             .and_then(|(_, shown)| Some(shown.as_ref()?.1.clone()))
@@ -1134,7 +1437,7 @@ struct Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        self.pages.0.lock().expect("event pages").remove(&self.id);
+        self.pages.0.lock().remove(&self.id);
     }
 }
 
@@ -1160,7 +1463,7 @@ async fn events(
             .map(|opened| (opened.token, Reads::View(opened.view))),
         Err(_) => None,
     };
-    pages.0.lock().expect("event pages").insert(id, (0, page));
+    pages.0.lock().insert(id, (0, page));
     let stream = Stream { id, pages };
     let receivers = (
         products.playback.updates.subscribe(),
@@ -1181,6 +1484,8 @@ async fn events(
         products.lyrics.save_failures(),
         products.downloads.subscribe(),
         products.downloads.status().toast_revision,
+        products.lyrics.dictionary_status(),
+        search_settings(&products.settings.load()),
     );
     let stream = futures_util::stream::unfold(
         receivers,
@@ -1203,6 +1508,8 @@ async fn events(
             mut save_failures,
             downloads,
             mut download_toast,
+            mut dictionary,
+            mut search,
         )| async move {
             let values = if first {
                 let publication = playback.recv().await.ok()?;
@@ -1217,6 +1524,7 @@ async fn events(
                 );
                 value["appearance"] = json!(*appearance.borrow_and_update());
                 value["waveform"] = media::waveform_json(&waveform.borrow_and_update());
+                value["japanese_dictionary"] = media::dictionary_json(&dictionary.borrow_and_update());
                 pins = sidebar.borrow_and_update().ui.sidebar.clone();
                 lyrics_display = value["lyrics"]["display"].clone();
                 value["pins_changed"] = json!(true);
@@ -1243,6 +1551,10 @@ async fn events(
                     },
                     changed = appearance.changed() => { changed.ok()?; vec![json!({"appearance":*appearance.borrow_and_update()})] },
                     changed = waveform.changed() => { changed.ok()?; vec![json!({"waveform":media::waveform_json(&waveform.borrow_and_update())})] },
+                    changed = dictionary.changed() => {
+                        changed.ok()?;
+                        vec![json!({"japanese_dictionary":media::dictionary_json(&dictionary.borrow_and_update())})]
+                    },
                     // Lyrics that could not be written to the track's source.
                     failed = save_failures.recv() => match failed {
                         Ok((media_id, message)) => vec![json!({"lyrics_save_failed":{"media_uri":media_id.media_uri,"message":message}})],
@@ -1260,7 +1572,17 @@ async fn events(
                             Some(Reads::Radio(_)) => pinned,
                             None => false,
                         };
-                        let mut values = if reread { vec![json!({"page_refresh":"reread"})] } else { Vec::new() };
+                        // A Search page searches again where Search now looks and with the
+                        // sections it now shows, as a source change opens it again.
+                        let searched = search_settings(&now.ui);
+                        let research = searched != search
+                            && matches!(stream.pages.page(stream.id), Some(Reads::View(view)) if *view.route() == rufin_core::route::Route::Search);
+                        search = searched;
+                        let mut values = match (research, reread) {
+                            (true, _) => vec![json!({"page_refresh":"reopen"})],
+                            (false, true) => vec![json!({"page_refresh":"reread"})],
+                            (false, false) => Vec::new(),
+                        };
                         if pinned { pins = now.ui.sidebar.clone(); values.push(json!({"pins_changed":true})) }
                         // How the lyrics show changes without new lyrics.
                         let display = media::lyrics_display_json(&now.ui.lyrics.preferences);
@@ -1292,7 +1614,7 @@ async fn events(
                 (
                     playback, source, sources, lyrics, appearance, sidebar, catalog, products,
                     false, previous, pins, stream, signed_in, lyrics_display, waveform,
-                    save_failures, downloads, download_toast,
+                    save_failures, downloads, download_toast, dictionary, search,
                 ),
             ))
         },
@@ -1305,6 +1627,19 @@ async fn events(
         }))
     });
     event_response(Body::new(StreamBody::new(stream)))
+}
+
+/// Where Search looks and the sections it shows, which a shown Search page searches with.
+fn search_settings(
+    settings: &rufin_core::settings::app::Settings,
+) -> (
+    rufin_core::settings::app::SearchScope,
+    Vec<library::SearchSection>,
+) {
+    (
+        settings.application.search_scope,
+        settings.application.search_sections.clone(),
+    )
 }
 
 /// A source operation with what it says, as GTK words it.
@@ -1405,4 +1740,65 @@ fn playback_event_json(
     }
     *previous = publication.map(|publication| publication.view);
     value
+}
+
+/// A status line beside the Bit-perfect switch: its lead, colored by `tone` ("unchanged",
+/// "altered" or "plain"), and what follows it.
+fn verdict_json(line: rufin_core::settings::presentation::VerdictLine) -> serde_json::Value {
+    use rufin_core::settings::presentation::VerdictTone;
+    let tone = match line.tone {
+        VerdictTone::Unchanged => "unchanged",
+        VerdictTone::Altered => "altered",
+        VerdictTone::Plain => "plain",
+    };
+    json!({"label": line.label, "tone": tone, "detail": line.detail})
+}
+
+#[cfg(test)]
+mod body_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_body_over_its_limit_is_refused_before_it_is_read() {
+        let limit = 11 * 1024 * 1024;
+        let request = Request::builder()
+            .method("POST")
+            .body(Body::from(vec![b'x'; limit + 1]))
+            .expect("request");
+        let error = body_up_to::<Value>(request, limit)
+            .await
+            .expect_err("over the limit");
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn a_body_within_its_limit_is_read_whole() {
+        let limit = 11 * 1024 * 1024;
+        let request = Request::builder()
+            .method("POST")
+            .body(Body::from(vec![b'x'; limit]))
+            .expect("request");
+        // Eleven mebibytes of JSON do not parse; the point is that all of them were read.
+        let error = body_up_to::<Value>(request, limit)
+            .await
+            .expect_err("not JSON");
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn a_form_post_is_taken_from_its_fields_whatever_the_limit() {
+        let mut request = Request::builder()
+            .method("POST")
+            .body(Body::empty())
+            .expect("request");
+        let mut fields = HashMap::new();
+        fields.insert(
+            "payload".to_owned(),
+            r#"{"code":"const source = 1;"}"#.to_owned(),
+        );
+        fields.insert("csrf".to_owned(), "token".to_owned());
+        request.extensions_mut().insert(SubmittedForm(fields));
+        let input: Value = body_up_to(request, 1).await.expect("form input");
+        assert_eq!(input, json!({"code": "const source = 1;"}));
+    }
 }

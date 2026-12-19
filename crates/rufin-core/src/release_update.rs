@@ -6,10 +6,11 @@
 
 mod install;
 
+use parking_lot::Mutex;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::runtime::{ReleaseHistory, ReleaseNote, ReleaseUpdate};
@@ -20,13 +21,17 @@ use tracing::debug;
 use self::install::{InstallOutcome, ReleaseInstaller};
 use crate::settings::SettingsFile;
 
-/// Musid's own releases. Upstream Rufin's would replace this build with one without Musid.
-const GITHUB_RELEASES_URL: &str =
-    "https://api.github.com/repos/emoeem/rufin/releases?per_page=5";
 /// What a Musid release tag starts with, so it never passes for an upstream `v` tag.
 const RELEASE_TAG_PREFIX: &str = "musid-v";
 /// Musid brings nothing that verifies an update, so a new version is announced, not installed.
 const INSTALLS_IN_PLACE: bool = false;
+
+fn github_releases_url() -> String {
+    format!(
+        "https://api.github.com/repos/{}/releases?per_page=5",
+        app_identity::RELEASES_REPOSITORY
+    )
+}
 const RELEASE_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -65,6 +70,7 @@ impl ReleaseUpdateOwner {
         runtime: tokio::runtime::Handle,
         events: Sender<ReleaseUpdate>,
         cache_path: PathBuf,
+        installed_version: &str,
         take_previous_update_result: bool,
     ) -> Arc<Self> {
         let cache = match read_release_cache(&cache_path) {
@@ -79,7 +85,7 @@ impl ReleaseUpdateOwner {
             .map(Path::to_path_buf)
             .unwrap_or_default();
         let installer = ReleaseInstaller::detect(cache_dir).filter(|_| INSTALLS_IN_PLACE);
-        let installed_version = env!("CARGO_PKG_VERSION").to_string();
+        let installed_version = installed_version.to_string();
         let previous_update_result = take_previous_update_result
             .then(install::take_previous_update_result)
             .flatten();
@@ -103,9 +109,9 @@ impl ReleaseUpdateOwner {
     }
 
     pub fn initial_history(&self) -> ReleaseHistory {
-        let installed_version = mutex_lock(&self.effective_installed_version).clone();
+        let installed_version = self.effective_installed_version.lock().clone();
         release_history(
-            &mutex_lock(&self.cache),
+            &self.cache.lock(),
             self.installer.is_some(),
             self.automatic_updates_supported(),
             &installed_version,
@@ -119,11 +125,11 @@ impl ReleaseUpdateOwner {
     }
 
     fn publish_previous_update_result(&self) {
-        let Some(result) = mutex_lock(&self.previous_update_result).take() else {
+        let Some(result) = self.previous_update_result.lock().take() else {
             return;
         };
         let target_version = result.version().to_string();
-        let installed_version = mutex_lock(&self.effective_installed_version).clone();
+        let installed_version = self.effective_installed_version.lock().clone();
         if let Some(update) = previous_update_feedback(result, &installed_version) {
             mark_release_notification_seen_best_effort(&self.settings, &target_version);
             let _ = self.events.try_send(update);
@@ -148,7 +154,7 @@ impl ReleaseUpdateOwner {
             return;
         }
         {
-            let mut refresh = mutex_lock(&self.refresh);
+            let mut refresh = self.refresh.lock();
             if let Some(request) = refresh.as_mut() {
                 request.automatically_update |= automatically_update;
                 request.feedback.extend(feedback);
@@ -188,17 +194,17 @@ impl ReleaseUpdateOwner {
             };
             let success = fetched.is_some();
             let refreshed = {
-                let previous = mutex_lock(&cache).clone();
+                let previous = cache.lock().clone();
                 release_cache_after_check(previous, fetched)
             };
             if let Err(error) = write_release_cache(&cache_path, &refreshed) {
                 debug!(%error, path = %cache_path.display(), "could not cache release history");
             }
-            *mutex_lock(&cache) = refreshed.clone();
+            *cache.lock() = refreshed.clone();
 
             let current_settings = settings.load();
-            let installed_version = mutex_lock(&effective_installed_version).clone();
-            let request = mutex_lock(&refresh).take().expect("active release check");
+            let installed_version = effective_installed_version.lock().clone();
+            let request = refresh.lock().take().expect("active release check");
             let automatic_update = request
                 .automatically_update
                 .then(|| {
@@ -267,9 +273,9 @@ impl ReleaseUpdateOwner {
             let _ = self.events.try_send(update);
             return;
         }
-        let installed_version = mutex_lock(&self.effective_installed_version).clone();
+        let installed_version = self.effective_installed_version.lock().clone();
         let available = release_update_available(
-            &mutex_lock(&self.cache),
+            &self.cache.lock(),
             self.installer.is_some(),
             &installed_version,
         ) == Some(version.as_str());
@@ -330,7 +336,7 @@ fn run_update(
             .and_then(|result| result);
         let update = match result {
             Ok(InstallOutcome::Updated { restart_required }) => {
-                *mutex_lock(&effective_installed_version) = version.clone();
+                *effective_installed_version.lock() = version.clone();
                 ReleaseUpdate::Updated {
                     version,
                     restart_required,
@@ -345,12 +351,6 @@ fn run_update(
             update_in_flight.store(false, Ordering::Release);
         }
     });
-}
-
-fn mutex_lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn previous_update_feedback(
@@ -502,15 +502,16 @@ fn fetch_github_release_update() -> Result<Option<FetchedReleaseUpdate>, String>
         .user_agent(format!("Rufin/{}", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|error| error.to_string())?;
+    let url = github_releases_url();
     debug!(
         service = "github",
         method = "GET",
-        public_url = GITHUB_RELEASES_URL,
+        public_url = url,
         "sending remote request"
     );
     let started = Instant::now();
     let response = client
-        .get(GITHUB_RELEASES_URL)
+        .get(url)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .send()
@@ -679,8 +680,9 @@ mod tests {
         FetchedReleaseUpdate, ReleaseCache, automatic_update_target,
         mark_release_notification_seen, previous_update_blocks_automatic, previous_update_feedback,
         read_release_cache, release_cache_after_check, release_check_allowed, release_history,
-        release_notification_due, release_notification_version, release_update_available,
-        release_update_from_github_json, release_version_is_newer, write_release_cache,
+        release_note_from_github_json, release_notification_due, release_notification_version,
+        release_update_available, release_update_from_github_json, release_version_is_newer,
+        write_release_cache,
     };
     use crate::runtime::{ReleaseNote, ReleaseUpdate};
     use crate::settings::SettingsFile;

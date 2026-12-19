@@ -10,8 +10,41 @@ use tracing::warn;
 
 use adw::prelude::*;
 use localization::tr;
-use rufin_core::settings::SettingsSection;
 use rufin_core::settings::app::{Settings, SettingsHandle};
+use rufin_core::settings::{AnalysisForm, SettingsSection};
+
+/// Runs `refresh` with the watched value when `widget` maps and after each change while it
+/// stays mapped.
+pub fn follow_while_mapped<T: Clone + 'static>(
+    widget: &impl IsA<gtk::Widget>,
+    subscribe: impl Fn() -> watch::Receiver<T> + 'static,
+    refresh: impl Fn(&T) + 'static,
+) {
+    let refresh = Rc::new(refresh);
+    let task = Rc::new(RefCell::new(None::<glib::JoinHandle<()>>));
+    let running = Rc::clone(&task);
+    widget.connect_map(move |_| {
+        let mut changes = subscribe();
+        // The value shows before the first frame; no borrow is held while it shows.
+        let value = changes.borrow_and_update().clone();
+        refresh(&value);
+        let refresh = Rc::clone(&refresh);
+        let next = glib::spawn_future_local(async move {
+            while changes.changed().await.is_ok() {
+                let value = changes.borrow_and_update().clone();
+                refresh(&value);
+            }
+        });
+        if let Some(previous) = running.replace(Some(next)) {
+            previous.abort();
+        }
+    });
+    widget.connect_unmap(move |_| {
+        if let Some(task) = task.borrow_mut().take() {
+            task.abort();
+        }
+    });
+}
 
 /// Runs `reset` when `button` is clicked and the user confirms putting a section back to its
 /// defaults.
@@ -120,6 +153,29 @@ impl SettingsState {
         field: impl Fn(&mut Settings) -> &mut bool + 'static,
         saved: impl Fn(&Settings) + 'static,
     ) {
+        self.bind_switch_on(row, warning_action, field, saved, false);
+    }
+
+    /// `bind_switch` for a switch that shows what audio analysis measures: turning it on while
+    /// analysis is off asks for a form first.
+    pub fn bind_analysis_switch(
+        self: &Rc<Self>,
+        row: &adw::SwitchRow,
+        warning_action: &'static str,
+        field: impl Fn(&mut Settings) -> &mut bool + 'static,
+        saved: impl Fn(&Settings) + 'static,
+    ) {
+        self.bind_switch_on(row, warning_action, field, saved, true);
+    }
+
+    fn bind_switch_on(
+        self: &Rc<Self>,
+        row: &adw::SwitchRow,
+        warning_action: &'static str,
+        field: impl Fn(&mut Settings) -> &mut bool + 'static,
+        saved: impl Fn(&Settings) + 'static,
+        analysed: bool,
+    ) {
         let field = Rc::new(field);
         row.set_active(*field(&mut self.current.borrow_mut()));
         let shown = row.downgrade();
@@ -131,11 +187,93 @@ impl SettingsState {
         });
         let state = Rc::clone(self);
         row.connect_active_notify(move |row| {
+            if analysed && row.is_active() && state.analysis_off() {
+                row.set_active(false);
+                let on = row.clone();
+                state.with_analysis(row, move || on.set_active(true));
+                return;
+            }
             if let Some(settings) = state.set_app_setting(warning_action, row.is_active(), &*field)
             {
                 saved(&settings);
             }
         });
+    }
+
+    pub fn analysis_off(&self) -> bool {
+        self.current.borrow().application.analysis_form == AnalysisForm::Off
+    }
+
+    /// Runs `then` once audio analysis is on: at once when it already is, otherwise after the user
+    /// picks a form in the dialog that explains it. Cancelling leaves analysis off and `then` unrun.
+    pub fn with_analysis(
+        self: &Rc<Self>,
+        parent: &impl IsA<gtk::Widget>,
+        then: impl Fn() + 'static,
+    ) {
+        if !self.analysis_off() {
+            then();
+            return;
+        }
+        let texts = rufin_core::settings::analysis_texts();
+        let forms = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        let as_you_play = gtk::CheckButton::builder()
+            .active(true)
+            .valign(gtk::Align::Center)
+            .build();
+        let whole_library = gtk::CheckButton::builder()
+            .group(&as_you_play)
+            .valign(gtk::Align::Center)
+            .build();
+        for (button, title, subtitle) in [
+            (&as_you_play, texts.as_you_play, texts.as_you_play_subtitle),
+            (
+                &whole_library,
+                texts.whole_library,
+                texts.whole_library_subtitle,
+            ),
+        ] {
+            let row = adw::ActionRow::builder()
+                .title(title)
+                .subtitle(subtitle)
+                .activatable_widget(button)
+                .build();
+            row.add_prefix(button);
+            forms.append(&row);
+        }
+        let confirm = adw::AlertDialog::builder()
+            .heading(texts.heading)
+            .body(texts.body)
+            .extra_child(&forms)
+            .build();
+        confirm.add_response("cancel", &tr("Cancel"));
+        confirm.add_response("turn-on", &texts.confirm);
+        confirm.set_response_appearance("turn-on", adw::ResponseAppearance::Suggested);
+        confirm.set_default_response(Some("turn-on"));
+        confirm.set_close_response("cancel");
+        crate::widgets::popup::hide_popover_while_open(&confirm, parent);
+        let settings = Rc::clone(self);
+        confirm.choose(
+            Some(parent),
+            None::<&gtk::gio::Cancellable>,
+            move |response| {
+                if response != "turn-on" {
+                    return;
+                }
+                let form = if whole_library.is_active() {
+                    AnalysisForm::WholeLibrary
+                } else {
+                    AnalysisForm::AsYouPlay
+                };
+                settings.set_app_setting("analysis form setting", form, |settings| {
+                    &mut settings.application.analysis_form
+                });
+                then();
+            },
+        );
     }
 
     /// Shows a saved number on `scale`, `factor` times it, as every writer commits it, and saves
@@ -177,31 +315,12 @@ impl SettingsState {
         widget: &impl IsA<gtk::Widget>,
         refresh: impl Fn(&Settings) + 'static,
     ) {
-        let refresh = Rc::new(refresh);
-        let task = Rc::new(RefCell::new(None::<glib::JoinHandle<()>>));
-        let running = Rc::clone(&task);
         let persistence = self.persistence.clone();
-        widget.connect_map(move |_| {
-            let mut changes = persistence.changes();
-            // The rows show the settings before the first frame.
-            let committed = Arc::clone(&changes.borrow_and_update());
-            refresh(&committed.ui);
-            let refresh = Rc::clone(&refresh);
-            let next = glib::spawn_future_local(async move {
-                while changes.changed().await.is_ok() {
-                    let committed = Arc::clone(&changes.borrow_and_update());
-                    refresh(&committed.ui);
-                }
-            });
-            if let Some(previous) = running.replace(Some(next)) {
-                previous.abort();
-            }
-        });
-        widget.connect_unmap(move |_| {
-            if let Some(task) = task.borrow_mut().take() {
-                task.abort();
-            }
-        });
+        follow_while_mapped(
+            widget,
+            move || persistence.changes(),
+            move |committed| refresh(&committed.ui),
+        );
     }
 
     /// Puts `section` back to its defaults; whether that changed anything.

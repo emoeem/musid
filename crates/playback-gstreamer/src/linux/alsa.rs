@@ -2,13 +2,16 @@
 //! takes, what the hardware runs at, its hardware volume and its removal.
 
 use super::{OutputTuple, SampleFormat};
+use alsa::ctl::{ElemId, ElemIface, ElemType, ElemValue};
 use alsa::mixer::{MilliBel, Selem, SelemChannelId, SelemId};
 use alsa::pcm::{Access, Format, HwParams};
 use alsa::{Ctl, Direction, Mixer, PCM, PollDescriptors, Round};
 use gstreamer as gst;
 use gstreamer::glib::{ControlFlow, IOCondition};
 use gstreamer::prelude::*;
+use playback::{DSD_RATES, DsdTuple, HeldFormat};
 use std::ops::RangeInclusive;
+use std::time::{Duration, Instant};
 
 /// Every rate music is published at; a device is asked for each exactly.
 const RATES: [u32; 17] = [
@@ -16,6 +19,14 @@ const RATES: [u32; 17] = [
     352800, 384000, 705600, 768000,
 ];
 const MAX_CHANNELS: u32 = 32;
+/// How ALSA groups DSD bits into words, with the bytes of a word: its rate counts words.
+const DSD_FORMATS: [(Format, u32); 5] = [
+    (Format::DSDU8, 1),
+    (Format::DSDU16LE, 2),
+    (Format::DSDU16BE, 2),
+    (Format::DSDU32LE, 4),
+    (Format::DSDU32BE, 4),
+];
 /// Linux's errno for a device another process has open.
 const EBUSY: i32 = 16;
 
@@ -49,7 +60,17 @@ impl AlsaDevice {
     /// The ALSA device behind a PulseAudio or PipeWire output, read when the output is taken;
     /// None for an output that is no ALSA card's (Bluetooth, network, virtual).
     pub fn for_output(output: &gst::Device) -> Option<Result<Self, alsa::Error>> {
-        let (index, device) = alsa_location(output.properties()?.as_ref())?;
+        // The audio servers name the card and device; GStreamer's own ALSA devices only in
+        // their sink's `hw:CARD,DEV`.
+        let (index, device) = output
+            .properties()
+            .and_then(|properties| alsa_location(properties.as_ref()))
+            .or_else(|| {
+                let sink = output.create_element(None).ok()?;
+                (sink.factory()?.name() == "alsasink")
+                    .then(|| hw_location(&sink.property::<String>("device")))
+                    .flatten()
+            })?;
         Some(
             Ctl::new(&format!("hw:{index}"), false).and_then(|ctl| Self::read(&ctl, index, device)),
         )
@@ -67,6 +88,90 @@ impl AlsaDevice {
     }
 }
 
+/// The alsa-lib device that sends what plays on a device to a receiver as IEC 61937 bursts,
+/// marked as data in the channel status, and whether it's HDMI. alsa-lib's own `hdmi:` and
+/// `iec958:` names set the status bits on the card when they open.
+#[derive(Clone, Debug)]
+pub struct BurstDevice {
+    pub pcm: String,
+    pub hdmi: bool,
+}
+
+impl BurstDevice {
+    /// The name alsasink opens to send bursts at `rate`.
+    pub fn pcm_name(&self, rate: u32) -> String {
+        // IEC 60958-3 consumer status: data, no copyright, original, the rate's code.
+        let code = match rate {
+            32_000 => 0x03,
+            44_100 => 0x00,
+            88_200 => 0x08,
+            96_000 => 0x0a,
+            176_400 => 0x0c,
+            192_000 => 0x0e,
+            _ => 0x02,
+        };
+        format!(
+            "{},AES0=0x06,AES1=0x82,AES2=0x00,AES3={code:#04x}",
+            self.pcm
+        )
+    }
+}
+
+/// `device`'s burst device: the `hdmi:` or `iec958:` name that opens it. Never a USB card's,
+/// whose `iec958:` is the plain PCM. Opens the device, so only while the card is held.
+pub fn burst_device(device: &AlsaDevice) -> Option<BurstDevice> {
+    let card = alsa::Card::new(i32::try_from(device.index).ok()?);
+    let ctl = Ctl::from_card(&card, false).ok()?;
+    if ctl.card_info().ok()?.get_driver().ok()? == "USB-Audio" {
+        return None;
+    }
+    alsa::device_name::HintIter::new_str(Some(&card), "pcm")
+        .ok()?
+        .filter_map(|hint| hint.name)
+        .filter(|name| name.starts_with("hdmi:") || name.starts_with("iec958:"))
+        .find(|name| {
+            PCM::new(name, Direction::Playback, true)
+                .and_then(|pcm| pcm.info())
+                .is_ok_and(|info| info.get_device() == device.device)
+        })
+        .map(|pcm| BurstDevice {
+            hdmi: pcm.starts_with("hdmi:"),
+            pcm,
+        })
+}
+
+/// Whether the display on HDMI `device` decodes CEA-861 audio format `code` at `rate`, as its
+/// ELD lists it; None where the card has no ELD for the device.
+pub fn display_decodes(device: &AlsaDevice, code: u8, rate: u32) -> Option<bool> {
+    let ctl = Ctl::new(&format!("hw:{}", device.index), false).ok()?;
+    let mut id = ElemId::new(ElemIface::PCM);
+    id.set_device(device.device);
+    id.set_name(c"ELD");
+    let mut value = ElemValue::new(ElemType::Bytes).ok()?;
+    value.set_id(&id);
+    ctl.elem_read(&mut value).ok()?;
+    let bit = [32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000]
+        .iter()
+        .position(|listed| *listed == rate)?;
+    Some(
+        short_audio_descriptors(value.get_bytes()?)
+            .any(|(format, rates)| format == code && rates & 1 << bit != 0),
+    )
+}
+
+/// The audio formats an ELD lists, each with its rate bits (CEA-861 short audio descriptors).
+fn short_audio_descriptors(eld: &[u8]) -> impl Iterator<Item = (u8, u8)> + '_ {
+    let (name, count) = match eld {
+        [_, _, _, _, name, counts, ..] => (usize::from(name & 0x1f), usize::from(counts >> 4)),
+        _ => (0, 0),
+    };
+    eld.get(20 + name..)
+        .unwrap_or_default()
+        .chunks_exact(3)
+        .take(count)
+        .map(|sad| (sad[0] >> 3 & 0x0f, sad[1]))
+}
+
 /// The card index and device number the audio server reports for one of its outputs.
 fn alsa_location(properties: &gst::StructureRef) -> Option<(u32, u32)> {
     let number = |keys: [&str; 2]| {
@@ -79,26 +184,16 @@ fn alsa_location(properties: &gst::StructureRef) -> Option<(u32, u32)> {
     ))
 }
 
-/// Every card's playback devices.
-pub fn playback_devices() -> Vec<AlsaDevice> {
-    alsa::card::Iter::new()
-        .filter_map(Result::ok)
-        .filter_map(|card| {
-            let index = u32::try_from(card.get_index()).ok()?;
-            let ctl = Ctl::from_card(&card, false).ok()?;
-            let devices = alsa::ctl::DeviceIter::new(&ctl)
-                .filter_map(|device| AlsaDevice::read(&ctl, index, device.try_into().ok()?).ok())
-                .collect::<Vec<_>>();
-            Some(devices)
-        })
-        .flatten()
-        .collect()
+/// The card and device of a `hw:CARD,DEV` name with numbers.
+fn hw_location(name: &str) -> Option<(u32, u32)> {
+    let (card, device) = name.strip_prefix("hw:")?.split_once(',')?;
+    Some((card.parse().ok()?, device.parse().ok()?))
 }
 
 /// The exact tuples `device` takes. Formats, channel counts and rates are asked together: a USB
 /// DAC's alt settings offer other rates per format. Opens the `hw:` device, so only while the
 /// card is held.
-pub fn probe(device: &AlsaDevice) -> Result<Vec<OutputTuple>, alsa::Error> {
+pub fn probe(device: &AlsaDevice) -> Result<(Vec<OutputTuple>, Vec<DsdTuple>), alsa::Error> {
     fn space(
         pcm: &PCM,
         format: SampleFormat,
@@ -112,30 +207,117 @@ pub fn probe(device: &AlsaDevice) -> Result<Vec<OutputTuple>, alsa::Error> {
         }
         Ok(params)
     }
-    // The audio server gives the name back first and closes the device a moment later.
-    let started = std::time::Instant::now();
-    let pcm = loop {
-        match PCM::new(&device.pcm_name(), Direction::Playback, true) {
-            Err(error)
-                if error.errno() == EBUSY
-                    && started.elapsed() < std::time::Duration::from_secs(2) =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(20));
+    let (tuples, dsd) = {
+        // The audio server gives the name back first and closes the device a moment later.
+        let started = std::time::Instant::now();
+        let pcm = loop {
+            match PCM::new(&device.pcm_name(), Direction::Playback, true) {
+                Err(error)
+                    if error.errno() == EBUSY
+                        && started.elapsed() < std::time::Duration::from_secs(2) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                result => break result?,
             }
-            result => break result?,
-        }
+        };
+        let tuples = join(
+            |format| {
+                let params = space(&pcm, format, None).ok()?;
+                let min = params.get_channels_min().ok()?;
+                let max = params.get_channels_max().ok()?.min(MAX_CHANNELS);
+                Some(u16::try_from(min).ok()?..=u16::try_from(max).ok()?)
+            },
+            |format, channels, rate| {
+                space(&pcm, format, Some(channels))
+                    .is_ok_and(|params| params.test_rate(rate).is_ok())
+            },
+        );
+        // A device takes DSD where its driver names a DSD format: alsasink then picks the
+        // grouping itself.
+        let dsd = dsd_tuples(|format, channels, rate| {
+            HwParams::any(&pcm).is_ok_and(|params| {
+                params.set_access(Access::RWInterleaved).is_ok()
+                    && params.set_format(format).is_ok()
+                    && params.set_channels(channels.into()).is_ok()
+                    && params.test_rate(rate).is_ok()
+            })
+        });
+        (tuples, dsd)
     };
-    Ok(join(
-        |format| {
-            let params = space(&pcm, format, None).ok()?;
-            let min = params.get_channels_min().ok()?;
-            let max = params.get_channels_max().ok()?.min(MAX_CHANNELS);
-            Some(u16::try_from(min).ok()?..=u16::try_from(max).ok()?)
-        },
-        |format, channels, rate| {
-            space(&pcm, format, Some(channels)).is_ok_and(|params| params.test_rate(rate).is_ok())
-        },
-    ))
+    // What the converter keeps of each format: a 24-bit converter in 32-bit slots takes
+    // 32-bit samples and drops their low byte. The device opens once at a time.
+    let bits = SampleFormat::ALL
+        .into_iter()
+        .filter(|format| tuples.iter().any(|tuple| tuple.format == *format))
+        .filter_map(|format| Some((format, significant_bits(&device.pcm_name(), format)?)))
+        .collect::<Vec<_>>();
+    let tuples = tuples
+        .into_iter()
+        .map(|tuple| OutputTuple {
+            valid_bits: bits
+                .iter()
+                .find(|(format, _)| *format == tuple.format)
+                .map_or(tuple.valid_bits, |(_, valid)| {
+                    (*valid).min(tuple.valid_bits)
+                }),
+            ..tuple
+        })
+        .collect();
+    Ok((tuples, dsd))
+}
+
+/// The DSD a device takes, from whether it takes a word format with that many channels at a
+/// rate in words: one to six channels at each DSD rate, in any grouping.
+fn dsd_tuples(takes: impl Fn(Format, u16, u32) -> bool) -> Vec<DsdTuple> {
+    let mut tuples = Vec::new();
+    for channels in 1..=6 {
+        for rate in DSD_RATES {
+            if DSD_FORMATS
+                .into_iter()
+                .any(|(format, bytes)| takes(format, channels, rate / 8 / bytes))
+            {
+                tuples.push(DsdTuple { rate, channels });
+            }
+        }
+    }
+    tuples
+}
+
+/// The bits of `format` the device's converter takes, as its driver declares them; None
+/// where it doesn't.
+#[allow(unsafe_code)] // alsa-lib's hw_params, which the alsa crate doesn't read this from.
+fn significant_bits(pcm_name: &str, format: SampleFormat) -> Option<u8> {
+    use alsa_sys as sys;
+    let name = std::ffi::CString::new(pcm_name).ok()?;
+    let mut pcm = std::ptr::null_mut();
+    if unsafe {
+        sys::snd_pcm_open(
+            &raw mut pcm,
+            name.as_ptr(),
+            sys::SND_PCM_STREAM_PLAYBACK,
+            sys::SND_PCM_NONBLOCK as i32,
+        )
+    } < 0
+    {
+        return None;
+    }
+    let mut params = std::ptr::null_mut();
+    let bits = unsafe {
+        let bits = (sys::snd_pcm_hw_params_malloc(&raw mut params) >= 0
+            && sys::snd_pcm_hw_params_any(pcm, params) >= 0
+            && sys::snd_pcm_hw_params_set_access(pcm, params, sys::SND_PCM_ACCESS_RW_INTERLEAVED)
+                >= 0
+            && sys::snd_pcm_hw_params_set_format(pcm, params, alsa_format(format) as _) >= 0)
+            .then(|| sys::snd_pcm_hw_params_get_sbits(params));
+        if !params.is_null() {
+            sys::snd_pcm_hw_params_free(params);
+        }
+        sys::snd_pcm_close(pcm);
+        bits
+    };
+    bits.and_then(|bits| u8::try_from(bits).ok())
+        .filter(|bits| *bits > 0)
 }
 
 /// The tuples from a device's answers: the channel counts it takes in a format, and whether it
@@ -167,7 +349,7 @@ fn join(
 /// What the hardware runs at while alsasink has `device` open, as the kernel reports it; None
 /// while the device is closed or not set up. alsasink asks for the nearest rate and never
 /// compares, so this is how a wrong rate shows.
-pub fn readback(device: &AlsaDevice) -> Result<Option<OutputTuple>, String> {
+pub fn readback(device: &AlsaDevice) -> Result<Option<HeldFormat>, String> {
     let path = format!(
         "/proc/asound/card{}/pcm{}p/sub0/hw_params",
         device.index, device.device
@@ -176,7 +358,7 @@ pub fn readback(device: &AlsaDevice) -> Result<Option<OutputTuple>, String> {
     parse_hw_params(&text)
 }
 
-fn parse_hw_params(text: &str) -> Result<Option<OutputTuple>, String> {
+fn parse_hw_params(text: &str) -> Result<Option<HeldFormat>, String> {
     let text = text.trim();
     if text == "closed" || text == "no setup" {
         return Ok(None);
@@ -188,10 +370,15 @@ fn parse_hw_params(text: &str) -> Result<Option<OutputTuple>, String> {
     };
     let format = field("format")?;
     let Ok(alsa_format) = format.parse::<Format>();
-    let format = SampleFormat::ALL
+    let dsd = DSD_FORMATS
         .into_iter()
-        .find(|candidate| self::alsa_format(*candidate) == alsa_format)
-        .ok_or_else(|| format!("The hardware runs in {format}"))?;
+        .find(|(candidate, _)| *candidate == alsa_format);
+    let pcm = SampleFormat::ALL
+        .into_iter()
+        .find(|candidate| self::alsa_format(*candidate) == alsa_format);
+    if dsd.is_none() && pcm.is_none() {
+        return Err(format!("The hardware runs in {format}"));
+    }
     let channels = field("channels")?;
     let channels = channels
         .parse()
@@ -206,13 +393,25 @@ fn parse_hw_params(text: &str) -> Result<Option<OutputTuple>, String> {
     if den == 0 || num % den != 0 {
         return Err(format!("The hardware runs at {num}/{den} Hz"));
     }
-    Ok(Some(OutputTuple {
-        format,
-        valid_bits: format.bits(),
-        rate: num / den,
-        channels,
-        channel_mask: None,
-    }))
+    Ok(match (dsd, pcm) {
+        // ALSA counts DSD in words.
+        (Some((_, bytes)), _) => Some(HeldFormat::Dsd {
+            tuple: DsdTuple {
+                rate: num / den * bytes * 8,
+                channels,
+            },
+        }),
+        (None, Some(format)) => Some(HeldFormat::Pcm {
+            tuple: OutputTuple {
+                format,
+                valid_bits: format.bits(),
+                rate: num / den,
+                channels,
+                channel_mask: None,
+            },
+        }),
+        (None, None) => None,
+    })
 }
 
 /// A card's hardware volume: the simple mixer element that sets its level. Rufin's volume
@@ -226,7 +425,14 @@ pub struct HardwareVolume {
     /// The level and mute the card had when opened.
     base: i64,
     base_muted: bool,
+    /// The level written last, and when.
+    written: Option<(i64, Instant)>,
 }
+
+/// How long a card's amplifier takes to reach a level written to it while it plays nothing.
+/// An onboard Realtek ALC897, its level written 25 ms before a stream opened, still played
+/// near its former level after 100 ms of silence and at the new one after 150 ms.
+const SETTLE: Duration = Duration::from_millis(200);
 
 impl HardwareVolume {
     /// None for a card with no playback volume of its own.
@@ -264,6 +470,7 @@ impl HardwareVolume {
             mute,
             base: 0,
             base_muted: false,
+            written: None,
         };
         let element = volume.element()?;
         let base = match scale {
@@ -276,13 +483,24 @@ impl HardwareVolume {
     }
 
     /// The level the card had when opened, scaled by `gain`, a linear factor up to 1.
-    pub fn set_gain(&self, gain: f64) -> Result<(), alsa::Error> {
+    pub fn set_gain(&mut self, gain: f64) -> Result<(), alsa::Error> {
         let element = self.element()?;
         let value = self.scale.scaled(self.base, gain);
         match self.scale {
-            Scale::Db { .. } => element.set_playback_db_all(MilliBel(value), Round::Floor),
-            Scale::Raw { .. } => element.set_playback_volume_all(value),
+            Scale::Db { .. } => element.set_playback_db_all(MilliBel(value), Round::Floor)?,
+            Scale::Raw { .. } => element.set_playback_volume_all(value)?,
         }
+        if self.written.is_none_or(|(written, _)| written != value) {
+            self.written = Some((value, Instant::now()));
+        }
+        Ok(())
+    }
+
+    /// How long the card may still take to reach the level written last.
+    pub fn settling(&self) -> Duration {
+        self.written.map_or(Duration::ZERO, |(_, at)| {
+            SETTLE.saturating_sub(at.elapsed())
+        })
     }
 
     /// Whether the element has a switch; without one, a muted direct output sends silence.
@@ -349,7 +567,11 @@ impl Scale {
 
 /// Calls `removed` once when card `index` goes away, watching its control device from the
 /// thread-default main context. Volume and other control events are read and dropped.
-pub(super) fn watch_removal(index: u32, removed: impl FnOnce() + 'static) -> Result<(), String> {
+/// The watch is a source on the calling thread's own context, which that thread destroys.
+pub(super) fn watch_removal(
+    index: u32,
+    removed: impl FnOnce() + 'static,
+) -> Result<gstreamer::glib::Source, String> {
     let ctl = Ctl::new(&format!("hw:{index}"), true).map_err(|error| error.to_string())?;
     ctl.subscribe_events(true)
         .map_err(|error| error.to_string())?;
@@ -360,11 +582,17 @@ pub(super) fn watch_removal(index: u32, removed: impl FnOnce() + 'static) -> Res
             fds.len()
         ));
     };
-    let mut removed = Some(removed);
-    glib_unix::unix_fd_add_local(
+    // On the hold thread's own context: the default one belongs to the app's main loop.
+    let context = gstreamer::glib::MainContext::thread_default()
+        .ok_or("The card hold runs without its own main context")?;
+    let mut watched = gstreamer::glib::thread_guard::ThreadGuard::new((ctl, Some(removed)));
+    let source = glib_unix::fd_source_new(
         fd.fd,
         IOCondition::IN | IOCondition::ERR | IOCondition::HUP | IOCondition::NVAL,
+        Some("rufin-card-removal"),
+        gstreamer::glib::Priority::DEFAULT,
         move |_, condition| {
+            let (ctl, removed) = watched.get_mut();
             let gone = condition
                 .intersects(IOCondition::ERR | IOCondition::HUP | IOCondition::NVAL)
                 || loop {
@@ -386,7 +614,8 @@ pub(super) fn watch_removal(index: u32, removed: impl FnOnce() + 'static) -> Res
             ControlFlow::Break
         },
     );
-    Ok(())
+    source.attach(Some(&context));
+    Ok(source)
 }
 
 #[cfg(test)]
@@ -409,21 +638,54 @@ mod tests {
                        rate: 96000 (96000/1)\nperiod_size: 960\nbuffer_size: 19200\n";
         assert_eq!(
             parse_hw_params(running),
-            Ok(Some(tuple(SampleFormat::S32, 96000, 2)))
+            Ok(Some(HeldFormat::Pcm {
+                tuple: tuple(SampleFormat::S32, 96000, 2)
+            }))
         );
         let packed = running.replace("S32_LE", "S24_3LE");
         assert_eq!(
             parse_hw_params(&packed),
-            Ok(Some(tuple(SampleFormat::S24Packed, 96000, 2)))
+            Ok(Some(HeldFormat::Pcm {
+                tuple: tuple(SampleFormat::S24Packed, 96000, 2)
+            }))
         );
         assert_eq!(parse_hw_params("closed\n"), Ok(None));
         assert_eq!(parse_hw_params("no setup\n"), Ok(None));
         assert!(parse_hw_params(&running.replace("S32_LE", "FLOAT_LE")).is_err());
         assert_eq!(
             parse_hw_params(&running.replace("96000 (96000/1)", "44100 (88200/2)")),
-            Ok(Some(tuple(SampleFormat::S32, 44100, 2)))
+            Ok(Some(HeldFormat::Pcm {
+                tuple: tuple(SampleFormat::S32, 44100, 2)
+            }))
         );
         assert!(parse_hw_params(&running.replace("96000 (96000/1)", "6857 (48000/7)")).is_err());
+        // DSD64 in 32-bit words: ALSA's rate counts the words.
+        let dsd = running
+            .replace("S32_LE", "DSD_U32_BE")
+            .replace("96000 (96000/1)", "88200 (88200/1)");
+        assert_eq!(
+            parse_hw_params(&dsd),
+            Ok(Some(HeldFormat::Dsd {
+                tuple: DsdTuple {
+                    rate: 2_822_400,
+                    channels: 2
+                }
+            }))
+        );
+    }
+
+    #[test]
+    fn dsd_tuples_join_every_grouping_a_device_takes() {
+        // A converter that takes stereo DSD64 in 32-bit words and DSD128 in bytes.
+        let tuples = dsd_tuples(|format, channels, rate| {
+            channels == 2
+                && matches!(
+                    (format, rate),
+                    (Format::DSDU32BE, 88_200) | (Format::DSDU8, 705_600)
+                )
+        });
+        let dsd = |rate| DsdTuple { rate, channels: 2 };
+        assert_eq!(tuples, [dsd(2_822_400), dsd(5_644_800)]);
     }
 
     #[test]
@@ -450,6 +712,20 @@ mod tests {
                 tuple(SampleFormat::S24Packed, 96000, 2),
             ]
         );
+    }
+
+    #[test]
+    fn an_eld_lists_the_formats_a_display_decodes() {
+        // Version 2, 8-byte name, three descriptors: LPCM 2 ch, AC-3 6 ch, E-AC-3 8 ch.
+        let mut eld = vec![0x10, 0, 0x08, 0, 0x68, 0x30, 0, 0];
+        eld.resize(20, 0);
+        eld.extend(b"Receiver");
+        eld.extend([0x09, 0x07, 0x07, 0x15, 0x07, 0x50, 0x57, 0x06, 0x00]);
+        assert_eq!(
+            short_audio_descriptors(&eld).collect::<Vec<_>>(),
+            [(1, 0x07), (2, 0x07), (10, 0x06)]
+        );
+        assert_eq!(short_audio_descriptors(&[0; 36]).count(), 0);
     }
 
     #[test]

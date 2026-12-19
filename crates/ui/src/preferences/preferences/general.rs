@@ -13,8 +13,15 @@ use crate::widgets::forms::{controlled_selection_row, selection_row};
 use crate::widgets::scale::{
     install_scale_scroll_forwarding, install_sliding_value_bubble, install_value_reset,
 };
-use rufin_core::settings::app::{MAX_VOLUME_STEP, MIN_VOLUME_STEP};
-use std::{cell::Cell, rc::Rc};
+use rufin_core::settings::AnalysisForm;
+use rufin_core::settings::app::{
+    MAX_VOLUME_STEP, MIN_VOLUME_STEP, SERVER_RECOMMENDATION_SHARE_MARKS,
+    SERVER_RECOMMENDATION_SHARE_STEP,
+};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use crate::shell::shell::Shell;
 use adw::prelude::*;
@@ -32,12 +39,14 @@ pub fn playback_page(shell: &Rc<Shell>) -> gtk::Box {
     let app_settings = shell.settings.current.borrow().clone();
     let settings = app_settings.playback.clone();
     crate::objects!(builder, resource, {
+        start_group: adw::PreferencesGroup,
         transition_group: adw::PreferencesGroup,
         audio_fade_row: adw::SwitchRow,
         skip_unplayable_row: adw::SwitchRow,
         auto_dj_group: adw::PreferencesGroup,
         auto_dj_reset: gtk::Button,
-        server_recommendations_row: adw::SwitchRow,
+        server_recommendations_row: adw::ActionRow,
+        server_share: gtk::Scale,
         similar_artists_row: adw::SwitchRow,
         refill_row: adw::ActionRow,
         refill: gtk::SpinButton,
@@ -46,6 +55,7 @@ pub fn playback_page(shell: &Rc<Shell>) -> gtk::Box {
         refill_count_row: adw::ActionRow,
         refill_count: gtk::SpinButton,
         skip_low_rated_row: adw::SwitchRow,
+        steady_tempo_row: adw::SwitchRow,
         clear_queue_row: adw::SwitchRow,
         audio_group: adw::PreferencesGroup,
         speed_group: adw::PreferencesGroup,
@@ -61,11 +71,13 @@ pub fn playback_page(shell: &Rc<Shell>) -> gtk::Box {
         ebu_target_row: adw::ActionRow,
         ebu_target: gtk::Scale,
         output_row: adw::ActionRow,
+        bit_perfect_group: adw::PreferencesGroup,
     });
 
-    let (transition_row, crossfade_options) = transition_rows(&shell.player_ui, &settings, 220);
-    transition_group.add(&transition_row);
-    transition_group.add(&crossfade_options);
+    bind_start_group(shell, &start_group);
+    for row in transition_rows(shell, 220, true) {
+        transition_group.add(&row);
+    }
 
     let speed_row = playback_rate_row(&shell.player_ui, settings.playback_rate, 220);
     speed_group.add(&speed_row);
@@ -153,27 +165,51 @@ pub fn playback_page(shell: &Rc<Shell>) -> gtk::Box {
     });
     refill_row.set_activatable_widget(Some(&refill));
 
-    // The choice shows where a configured server recommends; unset reads as on.
-    server_recommendations_row.set_active(app_settings.overrides_server_recommendations());
+    // The share shows where a configured server recommends; unset reads as none.
     server_recommendations_row.set_visible(
         rufin_core::runtime::source::shows_server_recommendations(
             shell.source.configured.borrow().sources.clone(),
         ),
     );
+    let share_step = f64::from(SERVER_RECOMMENDATION_SHARE_STEP);
+    server_share.set_range(0.0, 100.0);
+    server_share.set_increments(share_step, 25.0);
+    install_scale_scroll_forwarding(&server_share);
+    install_sliding_value_bubble(&server_share, |value| format!("{value:.0}%"));
+    for mark in SERVER_RECOMMENDATION_SHARE_MARKS {
+        server_share.add_mark(
+            f64::from(mark),
+            gtk::PositionType::Bottom,
+            Some(&mark.to_string()),
+        );
+    }
+    server_share.set_value(f64::from(app_settings.server_recommendation_share()));
     let server_shell = Rc::clone(shell);
-    server_recommendations_row.connect_active_notify(move |row| {
-        // Unset stays unset while the switch shows what it reads as.
-        let active = row.is_active();
+    server_share.connect_value_changed(move |scale| {
+        let share = ((scale.value() / share_step).round() * share_step) as u8;
+        // Unset stays unset while the slider shows what it reads as.
         server_shell
             .settings
             .update_app_settings("Auto DJ setting", |settings| {
-                if settings.overrides_server_recommendations() == active {
+                if settings.server_recommendation_share() == share {
                     return false;
                 }
-                settings.application.override_server_recommendations = Some(active);
+                settings.application.server_recommendation_share = Some(share);
                 true
             });
     });
+    install_value_reset(
+        &server_share,
+        &server_share.adjustment(),
+        f64::from(
+            shell
+                .settings
+                .persistence
+                .load()
+                .default_server_recommendation_share(),
+        ),
+    );
+    server_recommendations_row.set_activatable_widget(Some(&server_share));
     auto_dj_group.add(&server_recommendations_row);
     shell.settings.bind_switch(
         &similar_artists_row,
@@ -236,8 +272,15 @@ pub fn playback_page(shell: &Rc<Shell>) -> gtk::Box {
         |_| {},
     );
     auto_dj_group.add(&skip_low_rated_row);
+    shell.settings.bind_switch(
+        &steady_tempo_row,
+        "Auto DJ setting",
+        |settings| &mut settings.application.auto_dj_steady_tempo,
+        |_| {},
+    );
+    auto_dj_group.add(&steady_tempo_row);
     let rows = (
-        server_recommendations_row.downgrade(),
+        server_share.downgrade(),
         refill.downgrade(),
         refill_count.downgrade(),
     );
@@ -249,8 +292,12 @@ pub fn playback_page(shell: &Rc<Shell>) -> gtk::Box {
         .settings
         .refresh_while_mapped(&auto_dj_group, move |settings| {
             let application = &settings.application;
-            if let Some(row) = rows.0.upgrade() {
-                row.set_active(settings.overrides_server_recommendations());
+            // A drag between two saved values stays where the pointer is.
+            let share = f64::from(settings.server_recommendation_share());
+            if let Some(scale) = rows.0.upgrade()
+                && (scale.value() - share).abs() >= share_step / 2.0
+            {
+                scale.set_value(share);
             }
             if let Some(spin) = rows.1.upgrade() {
                 spin.set_value(f64::from(application.auto_dj_refill_threshold));
@@ -335,6 +382,7 @@ pub fn playback_page(shell: &Rc<Shell>) -> gtk::Box {
     audio_group.add(&loudness_normalization_row);
     audio_group.add(&loudness_scope_row);
     audio_group.add(&ebu_target_row);
+    audio_group.add(&analysis_row(shell));
 
     let volume_scale_shell = Rc::clone(shell);
     let volume_scale_row = selection_row(
@@ -412,20 +460,55 @@ pub fn playback_page(shell: &Rc<Shell>) -> gtk::Box {
     let cache_shell = Rc::clone(shell);
     stream_cache_skips_local.connect_active_notify(move |row| {
         let skips = row.is_active();
-        // No source says where its server is on this network: the switch goes back.
-        if skips && let Some(refusal) = cache_shell.products.playback.stream_cache_local_refusal() {
-            row.set_active(false);
-            cache_shell.control_feedback.show_feedback_toast(refusal);
+        if !skips {
+            (cache_shell.player_ui)
+                .update_playback_settings(|settings| settings.stream_cache_skips_local = false);
             return;
         }
-        (cache_shell.player_ui)
-            .update_playback_settings(|settings| settings.stream_cache_skips_local = skips);
+        let (row, shell) = (row.downgrade(), Rc::clone(&cache_shell));
+        gtk::glib::spawn_future_local(async move {
+            let refusal = (shell.products.playback.clone())
+                .stream_cache_local_refusal()
+                .await;
+            // No source says where its server is on this network: the switch goes back.
+            if let Some(refusal) = refusal {
+                if let Some(row) = row.upgrade() {
+                    row.set_active(false);
+                }
+                shell.control_feedback.show_feedback_toast(refusal);
+                return;
+            }
+            (shell.player_ui)
+                .update_playback_settings(|settings| settings.stream_cache_skips_local = true);
+        });
     });
 
     let output_dropdown = audio_output_dropdown(&shell, 220);
     output_row.add_suffix(&output_dropdown);
     output_row.set_activatable_widget(Some(&output_dropdown));
     audio_group.add(&output_row);
+    super::bit_perfect::bind_bit_perfect_group(shell, &bit_perfect_group);
+
+    // A bit-perfect output leaves the rows that change the sound off and says why.
+    let processing = [
+        loudness_normalization_row.upcast_ref::<gtk::Widget>(),
+        loudness_scope_row.upcast_ref(),
+        ebu_target_row.upcast_ref(),
+        audio_fade_row.upcast_ref(),
+        speed_row.upcast_ref(),
+        pitch_row.upcast_ref(),
+    ]
+    .map(|row| row.downgrade());
+    let groups = [&audio_group, &speed_group].map(|group| group.downgrade());
+    shell.settings.refresh_while_mapped(&page, move |settings| {
+        let off = rufin_core::settings::playback_rows(settings.playback.clone()).processing_off;
+        for group in groups.iter().filter_map(|group| group.upgrade()) {
+            group.set_description(off.as_deref());
+        }
+        for row in processing.iter().filter_map(|row| row.upgrade()) {
+            row.set_sensitive(off.is_none());
+        }
+    });
 
     page
 }
@@ -478,48 +561,77 @@ pub fn loudness_normalization_row(
                 .borrow()
                 .playback
                 .loudness_normalization;
+            // EBU R128 needs analysis: while it is off, the dialog that turns it on comes first.
+            let analyzing =
+                (shell.settings.current.borrow().application).analysis_form != AnalysisForm::Off;
             if next != LoudnessNormalization::EbuR128
                 || previous == LoudnessNormalization::EbuR128
+                || analyzing
             {
                 apply(next);
                 return;
             }
             guard.set(true);
-            if let Some(button) =
-                buttons[loudness_normalization_index(previous) as usize].upgrade()
+            if let Some(button) = buttons[loudness_normalization_index(previous) as usize].upgrade()
             {
                 button.set_active(true);
             }
             guard.set(false);
-            let confirm = adw::AlertDialog::builder()
-                .heading(tr("Enable EBU R128 Analysis?"))
-                .body(tr("Rufin will calculate the missing EBU R128 metadata for the whole library. This can use significant CPU, battery, and network bandwidth for a long time."))
-                .build();
-            confirm.add_response("cancel", &tr("Cancel"));
-            confirm.add_response("enable", &tr("Enable"));
-            confirm.set_default_response(Some("cancel"));
-            confirm.set_close_response("cancel");
-            let buttons = Rc::clone(&buttons);
-            let guard = Rc::clone(&guard);
-            let apply = Rc::clone(&apply);
-            confirm.choose(
-                Some(&shell.chrome.window),
-                None::<&gtk::gio::Cancellable>,
-                move |response| {
-                    if response.as_str() != "enable" {
-                        return;
-                    }
-                    apply(LoudnessNormalization::EbuR128);
-                    guard.set(true);
-                    if let Some(button) = buttons
-                        [loudness_normalization_index(LoudnessNormalization::EbuR128) as usize]
-                        .upgrade()
-                    {
-                        button.set_active(true);
-                    }
-                    guard.set(false);
-                },
-            );
+            let (buttons, guard, apply) =
+                (Rc::clone(&buttons), Rc::clone(&guard), Rc::clone(&apply));
+            shell.settings.with_analysis(&shell.chrome.window, move || {
+                apply(LoudnessNormalization::EbuR128);
+                guard.set(true);
+                if let Some(button) = buttons
+                    [loudness_normalization_index(LoudnessNormalization::EbuR128) as usize]
+                    .upgrade()
+                {
+                    button.set_active(true);
+                }
+                guard.set(false);
+            });
+        });
+    }
+    row
+}
+
+/// The analysis form choice.
+fn analysis_row(shell: &Rc<Shell>) -> adw::ActionRow {
+    const FORMS: [AnalysisForm; 3] = [
+        AnalysisForm::Off,
+        AnalysisForm::AsYouPlay,
+        AnalysisForm::WholeLibrary,
+    ];
+    let index = |form: AnalysisForm| FORMS.iter().position(|shown| *shown == form).unwrap_or(0);
+    let texts = rufin_core::settings::analysis_texts();
+    let form = shell.settings.current.borrow().application.analysis_form;
+    let (row, buttons) = controlled_selection_row(
+        &texts.title,
+        &[texts.off, texts.as_you_play, texts.whole_library],
+        index(form) as u32,
+    );
+    row.set_subtitle(&texts.subtitle);
+    // Set while the buttons take the committed form, which is no choice of the user's.
+    let following = Rc::new(Cell::new(false));
+    let shown = (buttons.iter())
+        .map(gtk::prelude::ObjectExt::downgrade)
+        .collect::<Vec<_>>();
+    let follows = Rc::clone(&following);
+    shell.settings.refresh_while_mapped(&row, move |settings| {
+        follows.set(true);
+        if let Some(button) = shown[index(settings.application.analysis_form)].upgrade() {
+            button.set_active(true);
+        }
+        follows.set(false);
+    });
+    for (form, button) in FORMS.into_iter().zip(&buttons) {
+        let (settings, follows) = (Rc::clone(&shell.settings), Rc::clone(&following));
+        button.connect_toggled(move |button| {
+            if button.is_active() && !follows.get() {
+                settings.set_app_setting("analysis form setting", form, |settings| {
+                    &mut settings.application.analysis_form
+                });
+            }
         });
     }
     row
@@ -562,4 +674,134 @@ pub fn loudness_scope_from_index(index: u32) -> LoudnessNormalizationScope {
         0 => LoudnessNormalizationScope::Track,
         _ => LoudnessNormalizationScope::Album,
     }
+}
+
+/// "When Rufin starts": whether the queue is restored by asking, by itself or not at all, whose
+/// queue, and the servers this device's queue is saved to. Core decides the choices and their text.
+fn bind_start_group(shell: &Rc<Shell>, group: &adw::PreferencesGroup) {
+    let shown = Rc::new(RefCell::new((None, Vec::<gtk::Widget>::new())));
+    let fill: Rc<dyn Fn()> = {
+        let (weak, group) = (Rc::downgrade(shell), group.downgrade());
+        Rc::new(move || {
+            let (Some(shell), Some(group)) = (weak.upgrade(), group.upgrade()) else {
+                return;
+            };
+            let start = rufin_core::queue_history::start_settings(&shell.products);
+            let mut shown = shown.borrow_mut();
+            if shown.0.as_ref() == Some(&start) {
+                return;
+            }
+            for row in shown.1.drain(..) {
+                group.remove(&row);
+            }
+            group.set_title(&start.title);
+            for row in start_rows(&shell, &start) {
+                group.add(&row);
+                shown.1.push(row);
+            }
+            shown.0 = Some(start);
+        })
+    };
+    fill();
+    let refill = Rc::clone(&fill);
+    group.connect_map(move |_| refill());
+    shell.settings.refresh_while_mapped(group, move |_| fill());
+}
+
+fn start_rows(
+    shell: &Rc<Shell>,
+    start: &rufin_core::queue_history::StartSettings,
+) -> Vec<gtk::Widget> {
+    use crate::widgets::source_labels::PickerItem;
+    let items = (start.choices.iter())
+        .map(|choice| PickerItem {
+            title: choice.label.clone(),
+            icon: rufin_core::runtime::source::source_kind_icon_name(&choice.kind)
+                .unwrap_or("rufin-network-server-symbolic"),
+            heading: choice.heading.clone(),
+        })
+        .collect::<Vec<_>>();
+    let queue = adw::ActionRow::builder().title(&start.queue_title).build();
+    let button = gtk::MenuButton::builder()
+        .valign(gtk::Align::Center)
+        .build();
+    let selection =
+        crate::widgets::source_labels::bind_icon_picker(&button, items.into(), start.selected);
+    let weak = Rc::downgrade(shell);
+    let values = (start.choices.iter())
+        .map(|choice| choice.value.clone())
+        .collect::<Vec<_>>();
+    selection.connect_selected_notify(move |selection| {
+        if let (Some(shell), Some(value)) =
+            (weak.upgrade(), values.get(selection.selected() as usize))
+        {
+            shell
+                .settings
+                .set_app_setting("start queue setting", value.clone(), |settings| {
+                    &mut settings.application.start_queue
+                });
+        }
+    });
+    queue.add_suffix(&button);
+    queue.set_activatable_widget(Some(&button));
+
+    queue.set_sensitive(start.queue_enabled);
+
+    let weak = Rc::downgrade(shell);
+    let values = (start.restore_choices.iter())
+        .map(|choice| choice.value)
+        .collect::<Vec<_>>();
+    let labels = (start.restore_choices.iter())
+        .map(|choice| choice.label.clone())
+        .collect::<Vec<_>>();
+    let restore = selection_row(
+        &start.restore_title,
+        &labels,
+        values
+            .iter()
+            .position(|value| *value == start.restore)
+            .unwrap_or(1) as u32,
+        move |selected| {
+            if let (Some(shell), Some(restore)) = (weak.upgrade(), values.get(selected as usize)) {
+                shell
+                    .settings
+                    .set_app_setting("start restore setting", *restore, |settings| {
+                        &mut settings.application.start_restore
+                    });
+            }
+        },
+    );
+    restore.set_subtitle(&start.restore_subtitle);
+
+    let mut rows = vec![restore.upcast::<gtk::Widget>(), queue.upcast()];
+    for save in &start.saves {
+        let row = adw::SwitchRow::builder()
+            .title(&save.title)
+            .subtitle(&start.save_subtitle)
+            .active(save.enabled)
+            .build();
+        let weak = Rc::downgrade(shell);
+        let source = save.source.clone();
+        row.connect_active_notify(move |row| {
+            let Some(shell) = weak.upgrade() else {
+                return;
+            };
+            let enabled = row.is_active();
+            shell
+                .settings
+                .update_app_settings("server queue save setting", |settings| {
+                    let saves = &mut settings.application.server_queue_saves;
+                    if saves.contains(&source) == enabled {
+                        return false;
+                    }
+                    saves.retain(|saved| *saved != source);
+                    if enabled {
+                        saves.push(source.clone());
+                    }
+                    true
+                });
+        });
+        rows.push(row.upcast());
+    }
+    rows
 }

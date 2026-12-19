@@ -19,7 +19,6 @@ pub struct BackupContents {
     pub saved_logins: bool,
     pub playlists: bool,
     pub favorites: bool,
-    pub local_imports: bool,
     pub activity: bool,
     pub queue: bool,
 }
@@ -30,7 +29,6 @@ impl Default for BackupContents {
             saved_logins: true,
             playlists: true,
             favorites: true,
-            local_imports: true,
             activity: true,
             queue: true,
         }
@@ -43,7 +41,6 @@ impl BackupContents {
             saved_logins: self.saved_logins && present.saved_logins,
             playlists: self.playlists && present.playlists,
             favorites: self.favorites && present.favorites,
-            local_imports: self.local_imports && present.local_imports,
             activity: self.activity && present.activity,
             queue: self.queue && present.queue,
         }
@@ -52,7 +49,6 @@ impl BackupContents {
         StateGroups {
             playlists: self.playlists,
             favorites: self.favorites,
-            local_imports: self.local_imports,
             activity: self.activity,
             queue: self.queue,
         }
@@ -396,7 +392,8 @@ impl BackupSchedule {
     }
     pub fn due_at(&self, now: i64) -> Option<i64> {
         self.due_at_in(now, |time| {
-            UtcOffset::local_offset_at(time).unwrap_or(UtcOffset::UTC)
+            UtcOffset::from_whole_seconds(crate::local_time::offset_seconds(time.unix_timestamp()))
+                .unwrap_or(UtcOffset::UTC)
         })
     }
     /// `offset_at` is the zone: the UTC offset its clocks show at an instant.
@@ -643,7 +640,6 @@ mod tests {
             saved_logins: false,
             playlists: false,
             favorites: false,
-            local_imports: false,
             activity: false,
             queue: false,
         };

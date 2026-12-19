@@ -5,7 +5,7 @@ use std::time::Duration;
 use gtk::{gdk, gio, glib};
 use sources::{
     MusidLoginState, MusidLxScriptInfo, MusidLxState, MusidProviderInfo, MusidProviderStatus,
-    MusidQrPollState, MusidSettingsInput,
+    MusidQrPoll, MusidQrPollState, MusidSettingsInput,
 };
 
 struct MusidSetupFlow {
@@ -212,10 +212,12 @@ fn build_services_group(
     group
 }
 
+/// One provider's account row with its Sign Out. The row's buttons run the group's refresh,
+/// which holds these rows, so the widgets are held weakly or the two would keep each other.
 struct AccountRowWidgets {
     info: MusidProviderInfo,
-    row: adw::ActionRow,
-    logout_btn: gtk::Button,
+    row: glib::WeakRef<adw::ActionRow>,
+    logout_btn: glib::WeakRef<gtk::Button>,
 }
 
 fn build_accounts_group(shell: &Rc<Shell>) -> adw::PreferencesGroup {
@@ -349,8 +351,8 @@ fn build_accounts_group(shell: &Rc<Shell>) -> adw::PreferencesGroup {
         group.add(&row);
         rows.borrow_mut().push(AccountRowWidgets {
             info,
-            row,
-            logout_btn,
+            row: row.downgrade(),
+            logout_btn: logout_btn.downgrade(),
         });
     }
 
@@ -359,10 +361,13 @@ fn build_accounts_group(shell: &Rc<Shell>) -> adw::PreferencesGroup {
 }
 
 fn apply_account_status(widget: &AccountRowWidgets, status: &MusidProviderStatus) {
+    let (Some(row), Some(logout_btn)) = (widget.row.upgrade(), widget.logout_btn.upgrade()) else {
+        return;
+    };
     match &status.login {
         MusidLoginState::LoggedOut => {
-            widget.row.set_subtitle(&tr("Signed out"));
-            widget.logout_btn.set_visible(false);
+            row.set_subtitle(&tr("Signed out"));
+            logout_btn.set_visible(false);
         }
         MusidLoginState::LoggedIn {
             user_id,
@@ -376,13 +381,23 @@ fn apply_account_status(widget: &AccountRowWidgets, status: &MusidProviderStatus
                     || tr("Signed in"),
                     |who| format!("{}: {who}", tr("Signed in")),
                 );
-            widget.row.set_subtitle(&label);
-            widget.logout_btn.set_visible(true);
+            row.set_subtitle(&label);
+            logout_btn.set_visible(true);
         }
         MusidLoginState::Expired => {
-            widget.row.set_subtitle(&tr("Session expired"));
-            widget.logout_btn.set_visible(true);
+            row.set_subtitle(&tr("Session expired"));
+            logout_btn.set_visible(true);
         }
+    }
+}
+
+/// What the QR dialog says while a login waits: the provider's own word (risk control, the
+/// network, a busy server) when it sent one, else `fallback`.
+fn qr_status_text(poll: &MusidQrPoll, fallback: String) -> String {
+    if poll.message.trim().is_empty() {
+        fallback
+    } else {
+        poll.message.clone()
     }
 }
 
@@ -474,90 +489,114 @@ fn present_qr_login_dialog(
             let weak_shell = weak_shell.clone();
             let on_done = Rc::clone(&on_done);
             let handle = glib::spawn_future_local(async move {
-                let started = if wechat {
-                    source
-                        .musid_start_wechat_qr_login(provider_id.clone())
-                        .await
-                } else {
-                    source.musid_start_qr_login(provider_id.clone()).await
-                };
-                let session = match started {
-                    Ok(session) => session,
-                    Err(error) => {
-                        if let Some(label) = status_label.upgrade() {
-                            label.set_label(&error.to_string());
-                        }
-                        if let Some(btn) = refresh_btn_weak.upgrade() {
-                            btn.set_sensitive(true);
-                        }
-                        return;
-                    }
-                };
-                if let Some(pic) = picture.upgrade() {
-                    let bytes = glib::Bytes::from_owned(session.png_bytes);
-                    if let Ok(texture) = gdk::Texture::from_bytes(&bytes) {
-                        pic.set_paintable(Some(&texture));
-                    }
-                }
-                if let Some(label) = status_label.upgrade() {
-                    label.set_label(&tr("Scan with the mobile app to sign in"));
-                }
-                if let Some(btn) = refresh_btn_weak.upgrade() {
-                    btn.set_sensitive(true);
-                }
-
+                // A code that expires is replaced this many times in a row before the dialog
+                // stops and leaves Refresh to start again.
+                const QR_RENEWALS: u8 = 5;
+                let mut renewals = 0u8;
                 loop {
-                    glib::timeout_future(Duration::from_secs(2)).await;
-                    if dialog_weak.upgrade().is_none() {
-                        break;
-                    }
-                    match source
-                        .musid_poll_qr_login(provider_id.clone(), session.key.clone())
-                        .await
-                    {
-                        Ok(poll) => match poll.state {
-                            MusidQrPollState::Waiting => {}
-                            MusidQrPollState::Scanned => {
-                                if let Some(label) = status_label.upgrade() {
-                                    label.set_label(&tr("Scanned — confirm on your phone"));
-                                }
-                            }
-                            MusidQrPollState::Success => {
-                                on_done();
-                                if let Some(shell) = weak_shell.upgrade() {
-                                    shell.control_feedback.show_feedback_toast(tr("Signed in"));
-                                }
-                                if let Some(dialog) = dialog_weak.upgrade() {
-                                    dialog.close();
-                                }
-                                break;
-                            }
-                            MusidQrPollState::Expired => {
-                                if let Some(label) = status_label.upgrade() {
-                                    label.set_label(&tr("QR code expired — click Refresh"));
-                                }
-                                break;
-                            }
-                            MusidQrPollState::Failed => {
-                                if let Some(label) = status_label.upgrade() {
-                                    label.set_label(
-                                        if poll.message.is_empty() {
-                                            tr("QR login failed")
-                                        } else {
-                                            poll.message
-                                        }
-                                        .as_str(),
-                                    );
-                                }
-                                break;
-                            }
-                        },
+                    let started = if wechat {
+                        source
+                            .musid_start_wechat_qr_login(provider_id.clone())
+                            .await
+                    } else {
+                        source.musid_start_qr_login(provider_id.clone()).await
+                    };
+                    let session = match started {
+                        Ok(session) => session,
                         Err(error) => {
                             if let Some(label) = status_label.upgrade() {
                                 label.set_label(&error.to_string());
                             }
-                            break;
+                            if let Some(btn) = refresh_btn_weak.upgrade() {
+                                btn.set_sensitive(true);
+                            }
+                            return;
                         }
+                    };
+                    if let Some(pic) = picture.upgrade() {
+                        let bytes = glib::Bytes::from_owned(session.png_bytes);
+                        if let Ok(texture) = gdk::Texture::from_bytes(&bytes) {
+                            pic.set_paintable(Some(&texture));
+                        }
+                    }
+                    if let Some(label) = status_label.upgrade() {
+                        label.set_label(&tr("Scan with the mobile app to sign in"));
+                    }
+                    if let Some(btn) = refresh_btn_weak.upgrade() {
+                        btn.set_sensitive(true);
+                    }
+
+                    // Falls through once the code expired; every other outcome leaves the future.
+                    loop {
+                        glib::timeout_future(Duration::from_secs(2)).await;
+                        if dialog_weak.upgrade().is_none() {
+                            return;
+                        }
+                        match source
+                            .musid_poll_qr_login(provider_id.clone(), session.key.clone())
+                            .await
+                        {
+                            Ok(poll) => match poll.state {
+                                MusidQrPollState::Waiting => {
+                                    if let Some(label) = status_label.upgrade() {
+                                        label.set_label(&qr_status_text(
+                                            &poll,
+                                            tr("Scan with the mobile app to sign in"),
+                                        ));
+                                    }
+                                }
+                                MusidQrPollState::Scanned => {
+                                    if let Some(label) = status_label.upgrade() {
+                                        label.set_label(&qr_status_text(
+                                            &poll,
+                                            tr("Scanned — confirm on your phone"),
+                                        ));
+                                    }
+                                }
+                                MusidQrPollState::Success => {
+                                    on_done();
+                                    if let Some(shell) = weak_shell.upgrade() {
+                                        shell.control_feedback.show_feedback_toast(tr("Signed in"));
+                                    }
+                                    if let Some(dialog) = dialog_weak.upgrade() {
+                                        dialog.close();
+                                    }
+                                    return;
+                                }
+                                MusidQrPollState::Expired => break,
+                                MusidQrPollState::Failed => {
+                                    if let Some(label) = status_label.upgrade() {
+                                        label.set_label(&qr_status_text(
+                                            &poll,
+                                            tr("QR login failed"),
+                                        ));
+                                    }
+                                    return;
+                                }
+                            },
+                            Err(error) => {
+                                if let Some(label) = status_label.upgrade() {
+                                    label.set_label(&error.to_string());
+                                }
+                                return;
+                            }
+                        }
+                    }
+                    if renewals >= QR_RENEWALS {
+                        if let Some(label) = status_label.upgrade() {
+                            label.set_label(&tr_with(
+                                "QR code expired {count} times in a row — click Refresh QR Code to try again",
+                                &[("count", &renewals.to_string())],
+                            ));
+                        }
+                        return;
+                    }
+                    renewals += 1;
+                    if let Some(label) = status_label.upgrade() {
+                        label.set_label(&tr("QR code expired — generating a new one..."));
+                    }
+                    if let Some(btn) = refresh_btn_weak.upgrade() {
+                        btn.set_sensitive(false);
                     }
                 }
             });
@@ -610,32 +649,49 @@ fn present_cookie_dialog(shell: &Rc<Shell>, provider: &MusidProviderInfo, on_don
     let weak_shell = Rc::downgrade(shell);
     let dialog_weak = dialog.downgrade();
     let entry_ref = entry.clone();
-    save_btn.connect_clicked(move |_| {
+    // Saving fsyncs the session file off the main thread; the button waits for it.
+    save_btn.connect_clicked(move |btn| {
         let text = entry_ref.text().trim().to_string();
-        match source.musid_set_cookies(provider_id.clone(), text) {
-            Ok(()) => {
-                on_done();
-                if let Some(shell) = weak_shell.upgrade() {
-                    shell
-                        .control_feedback
-                        .show_feedback_toast(tr("Cookies saved"));
+        btn.set_sensitive(false);
+        let btn_weak = btn.downgrade();
+        let source = source.clone();
+        let provider_id = provider_id.clone();
+        let weak_shell = weak_shell.clone();
+        let dialog_weak = dialog_weak.clone();
+        let on_done = Rc::clone(&on_done);
+        glib::spawn_future_local(async move {
+            match source.musid_set_cookies_async(provider_id, text).await {
+                Ok(()) => {
+                    on_done();
+                    if let Some(shell) = weak_shell.upgrade() {
+                        shell
+                            .control_feedback
+                            .show_feedback_toast(tr("Cookies saved"));
+                    }
+                    if let Some(dialog) = dialog_weak.upgrade() {
+                        dialog.close();
+                    }
                 }
-                if let Some(dialog) = dialog_weak.upgrade() {
-                    dialog.close();
+                Err(error) => {
+                    if let Some(shell) = weak_shell.upgrade() {
+                        shell
+                            .control_feedback
+                            .show_feedback_toast(error.to_string());
+                    }
                 }
             }
-            Err(error) => {
-                if let Some(shell) = weak_shell.upgrade() {
-                    shell
-                        .control_feedback
-                        .show_feedback_toast(error.to_string());
-                }
+            if let Some(btn) = btn_weak.upgrade() {
+                btn.set_sensitive(true);
             }
-        }
+        });
     });
-    let save_for_activate = save_btn.clone();
+    let save_for_activate = save_btn.downgrade();
     entry.connect_activate(move |_| {
-        save_for_activate.emit_clicked();
+        if let Some(save) = save_for_activate.upgrade()
+            && save.is_sensitive()
+        {
+            save.emit_clicked();
+        }
     });
 
     body.append(&hint);
@@ -703,12 +759,9 @@ fn format_lx_script_subtitle(script: &MusidLxScriptInfo) -> String {
     parts.join(" · ")
 }
 
-pub(in crate::preferences::preferences) fn build_lx_sources_group(
-    shell: &Rc<Shell>,
-    on_changed: Option<Rc<dyn Fn()>>,
-) -> adw::PreferencesGroup {
-    let initial = shell.products.source.musid_lx_state();
-    let description = if initial.node_available {
+/// The group's description by whether `node` was found; it arrives with the state.
+fn lx_description(node_available: bool) -> String {
+    if node_available {
         tr(
             "Import LX Music (.js) custom audio source scripts to unlock high-bitrate and VIP streams across NetEase, QQ Music, KuGou, KuWo, and Migu",
         )
@@ -716,11 +769,16 @@ pub(in crate::preferences::preferences) fn build_lx_sources_group(
         tr(
             "Node.js (>= 20) was not detected in PATH — install Node.js to execute LX Music custom source scripts",
         )
-    };
+    }
+}
 
+pub(in crate::preferences::preferences) fn build_lx_sources_group(
+    shell: &Rc<Shell>,
+    on_changed: Option<Rc<dyn Fn()>>,
+) -> adw::PreferencesGroup {
+    // Whether `node` was found is part of the state, so the description waits for it.
     let group = adw::PreferencesGroup::builder()
         .title(tr("LX Music Custom Sources"))
-        .description(description)
         .build();
 
     let prefer_row = adw::SwitchRow::builder()
@@ -728,14 +786,11 @@ pub(in crate::preferences::preferences) fn build_lx_sources_group(
         .subtitle(tr(
             "Query enabled LX scripts before built-in providers when resolving playback streams",
         ))
-        .active(initial.prefer_lx)
         .build();
     prefer_row.set_use_markup(false);
     group.add(&prefer_row);
 
-    let url_row = adw::EntryRow::builder()
-        .title(tr("Script URL or local file path"))
-        .build();
+    let url_row = adw::EntryRow::builder().title(tr("Script URL")).build();
     url_row.set_use_markup(false);
     let import_url_btn = gtk::Button::builder()
         .label(tr("Import"))
@@ -766,7 +821,7 @@ pub(in crate::preferences::preferences) fn build_lx_sources_group(
     let voicefox_btn = gtk::Button::builder()
         .label(tr("Import from VoiceFox"))
         .valign(gtk::Align::Center)
-        .visible(initial.voicefox_importable > 0)
+        .visible(false)
         .build();
     actions_box.append(&voicefox_btn);
     actions_row.add_suffix(&actions_box);
@@ -784,8 +839,26 @@ pub(in crate::preferences::preferences) fn build_lx_sources_group(
         })
     };
 
-    let rebuild_holder: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    // `rebuild` once it exists, weakly: the rows reach it through `redraw`, and a strong hold
+    // would keep the function that holds the rows alive as long as a row is.
+    let rebuild_holder: Rc<RefCell<Option<std::rc::Weak<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    // What a script row's button runs once it changed a script, to draw the rows again.
+    let redraw: Rc<dyn Fn()> = {
+        let rebuild_holder = Rc::clone(&rebuild_holder);
+        Rc::new(move || {
+            let refresh = match &*rebuild_holder.borrow() {
+                Some(rebuild) => rebuild.upgrade(),
+                None => None,
+            };
+            if let Some(refresh) = refresh {
+                refresh();
+            }
+        })
+    };
+    // Reads the state off the main thread (the first read probes `node`, each rereads the
+    // VoiceFox folder) and draws the rows from it.
     let rebuild: Rc<dyn Fn()> = {
+        let redraw = Rc::clone(&redraw);
         let group_weak = group.downgrade();
         let prefer_weak = prefer_row.downgrade();
         let vf_btn_weak = voicefox_btn.downgrade();
@@ -793,202 +866,244 @@ pub(in crate::preferences::preferences) fn build_lx_sources_group(
         let syncing_prefer = Rc::clone(&syncing_prefer);
         let source = shell.products.source.clone();
         let weak_shell = Rc::downgrade(shell);
-        let rebuild_holder = Rc::clone(&rebuild_holder);
         let notify_change = Rc::clone(&notify_change);
 
         Rc::new(move || {
-            let Some(group) = group_weak.upgrade() else {
-                return;
-            };
-            let state = source.musid_lx_state();
-            if let Some(prefer) = prefer_weak.upgrade()
-                && prefer.is_active() != state.prefer_lx
-            {
-                syncing_prefer.set(true);
-                prefer.set_active(state.prefer_lx);
-                syncing_prefer.set(false);
-            }
-            if let Some(vf_btn) = vf_btn_weak.upgrade() {
-                vf_btn.set_visible(state.voicefox_importable > 0);
-            }
+            let redraw = Rc::clone(&redraw);
+            let group_weak = group_weak.clone();
+            let prefer_weak = prefer_weak.clone();
+            let vf_btn_weak = vf_btn_weak.clone();
+            let dynamic_rows = Rc::clone(&dynamic_rows);
+            let syncing_prefer = Rc::clone(&syncing_prefer);
+            let source = source.clone();
+            let weak_shell = weak_shell.clone();
+            let notify_change = Rc::clone(&notify_change);
 
-            for old in dynamic_rows.borrow_mut().drain(..) {
-                group.remove(&old);
-            }
-
-            let count = state.scripts.len();
-            for (index, script) in state.scripts.into_iter().enumerate() {
-                let heading = if script.version.is_empty() {
-                    script.name.clone()
-                } else {
-                    format!("{} · {}", script.name, script.version)
+            glib::spawn_future_local(async move {
+                let state = source.musid_lx_state_async().await;
+                let Some(group) = group_weak.upgrade() else {
+                    return;
                 };
-                let row = adw::ActionRow::builder()
-                    .title(&heading)
-                    .subtitle(format_lx_script_subtitle(&script))
-                    .subtitle_lines(3)
-                    .build();
-                row.set_use_markup(false);
-                row.set_tooltip_text(Some(&script.origin));
-
-                let controls = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Horizontal)
-                    .spacing(4)
-                    .valign(gtk::Align::Center)
-                    .build();
-
-                let toggle = gtk::Switch::builder()
-                    .active(script.enabled)
-                    .valign(gtk::Align::Center)
-                    .build();
+                group.set_description(Some(&lx_description(state.node_available)));
+                if let Some(prefer) = prefer_weak.upgrade()
+                    && prefer.is_active() != state.prefer_lx
                 {
-                    let source = source.clone();
-                    let script_id = script.id.clone();
-                    let weak_shell = weak_shell.clone();
-                    let rebuild_holder = Rc::clone(&rebuild_holder);
-                    let notify_change = Rc::clone(&notify_change);
-                    toggle.connect_state_set(move |_, active| {
-                        if let Err(err) = source.musid_lx_set_enabled(script_id.clone(), active)
-                            && let Some(shell) = weak_shell.upgrade()
-                        {
-                            shell.control_feedback.show_feedback_toast(err.to_string());
-                        }
-                        notify_change();
-                        if let Some(ref refresh) = *rebuild_holder.borrow() {
-                            let refresh = Rc::clone(refresh);
-                            glib::idle_add_local_once(move || refresh());
-                        }
-                        glib::Propagation::Proceed
-                    });
+                    syncing_prefer.set(true);
+                    prefer.set_active(state.prefer_lx);
+                    syncing_prefer.set(false);
                 }
-                controls.append(&toggle);
+                if let Some(vf_btn) = vf_btn_weak.upgrade() {
+                    vf_btn.set_visible(state.voicefox_importable > 0);
+                }
 
-                if index > 0 {
-                    let up_btn = gtk::Button::builder()
-                        .label("↑")
-                        .tooltip_text(tr("Move Up"))
+                // A row drawn before leaves the group here; unparenting makes sure nothing
+                // holds it once it is dropped.
+                for old in dynamic_rows.borrow_mut().drain(..) {
+                    group.remove(&old);
+                    old.unparent();
+                }
+
+                let count = state.scripts.len();
+                for (index, script) in state.scripts.into_iter().enumerate() {
+                    let heading = if script.version.is_empty() {
+                        script.name.clone()
+                    } else {
+                        format!("{} · {}", script.name, script.version)
+                    };
+                    let row = adw::ActionRow::builder()
+                        .title(&heading)
+                        .subtitle(format_lx_script_subtitle(&script))
+                        .subtitle_lines(3)
+                        .build();
+                    row.set_use_markup(false);
+                    row.set_tooltip_text(Some(&script.origin));
+
+                    let controls = gtk::Box::builder()
+                        .orientation(gtk::Orientation::Horizontal)
+                        .spacing(4)
                         .valign(gtk::Align::Center)
                         .build();
-                    up_btn.add_css_class("flat");
-                    let source = source.clone();
-                    let script_id = script.id.clone();
-                    let rebuild_holder = Rc::clone(&rebuild_holder);
-                    let notify_change = Rc::clone(&notify_change);
-                    up_btn.connect_clicked(move |_| {
-                        let _ = source.musid_lx_move(script_id.clone(), -1);
-                        notify_change();
-                        if let Some(ref refresh) = *rebuild_holder.borrow() {
-                            refresh();
-                        }
-                    });
-                    controls.append(&up_btn);
-                }
 
-                if index + 1 < count {
-                    let down_btn = gtk::Button::builder()
-                        .label("↓")
-                        .tooltip_text(tr("Move Down"))
+                    let toggle = gtk::Switch::builder()
+                        .active(script.enabled)
                         .valign(gtk::Align::Center)
                         .build();
-                    down_btn.add_css_class("flat");
-                    let source = source.clone();
-                    let script_id = script.id.clone();
-                    let rebuild_holder = Rc::clone(&rebuild_holder);
-                    let notify_change = Rc::clone(&notify_change);
-                    down_btn.connect_clicked(move |_| {
-                        let _ = source.musid_lx_move(script_id.clone(), 1);
-                        notify_change();
-                        if let Some(ref refresh) = *rebuild_holder.borrow() {
-                            refresh();
-                        }
-                    });
-                    controls.append(&down_btn);
-                }
-
-                let reload_btn = gtk::Button::builder()
-                    .icon_name("rufin-view-refresh-symbolic")
-                    .tooltip_text(tr("Reload Script"))
-                    .valign(gtk::Align::Center)
-                    .build();
-                reload_btn.add_css_class("flat");
-                {
-                    let source = source.clone();
-                    let script_id = script.id.clone();
-                    let weak_shell = weak_shell.clone();
-                    let rebuild_holder = Rc::clone(&rebuild_holder);
-                    let notify_change = Rc::clone(&notify_change);
-                    reload_btn.connect_clicked(move |btn| {
-                        btn.set_sensitive(false);
-                        let btn_ref = btn.clone();
+                    {
                         let source = source.clone();
-                        let script_id = script_id.clone();
+                        let script_id = script.id.clone();
                         let weak_shell = weak_shell.clone();
-                        let rebuild_holder = Rc::clone(&rebuild_holder);
                         let notify_change = Rc::clone(&notify_change);
-                        glib::spawn_future_local(async move {
-                            match source.musid_lx_reload(script_id).await {
-                                Ok(info) => {
-                                    if let Some(shell) = weak_shell.upgrade() {
-                                        let msg = match info.last_error {
-                                            Some(err) => {
-                                                format!("{}: {err}", tr("Initialization failed"))
-                                            }
-                                            None => {
-                                                format!("{}: {}", tr("Reloaded"), info.name)
-                                            }
-                                        };
-                                        shell.control_feedback.show_feedback_toast(msg);
-                                    }
+                        let redraw = Rc::clone(&redraw);
+                        toggle.connect_state_set(move |switch, active| {
+                            switch.set_sensitive(false);
+                            let source = source.clone();
+                            let script_id = script_id.clone();
+                            let weak_shell = weak_shell.clone();
+                            let notify_change = Rc::clone(&notify_change);
+                            let redraw = Rc::clone(&redraw);
+                            glib::spawn_future_local(async move {
+                                if let Err(err) =
+                                    source.musid_lx_set_enabled_async(script_id, active).await
+                                    && let Some(shell) = weak_shell.upgrade()
+                                {
+                                    shell.control_feedback.show_feedback_toast(err.to_string());
                                 }
-                                Err(err) => {
-                                    if let Some(shell) = weak_shell.upgrade() {
-                                        shell.control_feedback.show_feedback_toast(err.to_string());
-                                    }
-                                }
-                            }
-                            btn_ref.set_sensitive(true);
-                            notify_change();
-                            if let Some(ref refresh) = *rebuild_holder.borrow() {
-                                refresh();
-                            }
+                                notify_change();
+                                redraw();
+                            });
+                            glib::Propagation::Proceed
                         });
-                    });
-                }
-                controls.append(&reload_btn);
+                    }
+                    controls.append(&toggle);
 
-                let remove_btn = gtk::Button::builder()
-                    .icon_name("rufin-window-close-symbolic")
-                    .tooltip_text(tr("Remove"))
-                    .valign(gtk::Align::Center)
-                    .build();
-                remove_btn.add_css_class("flat");
-                {
-                    let source = source.clone();
-                    let script_id = script.id.clone();
-                    let weak_shell = weak_shell.clone();
-                    let rebuild_holder = Rc::clone(&rebuild_holder);
-                    let notify_change = Rc::clone(&notify_change);
-                    remove_btn.connect_clicked(move |_| {
-                        if let Err(err) = source.musid_lx_remove(script_id.clone())
-                            && let Some(shell) = weak_shell.upgrade()
-                        {
-                            shell.control_feedback.show_feedback_toast(err.to_string());
-                        }
-                        notify_change();
-                        if let Some(ref refresh) = *rebuild_holder.borrow() {
-                            refresh();
-                        }
-                    });
-                }
-                controls.append(&remove_btn);
+                    if index > 0 {
+                        let up_btn = gtk::Button::builder()
+                            .label("↑")
+                            .tooltip_text(tr("Move Up"))
+                            .valign(gtk::Align::Center)
+                            .build();
+                        up_btn.add_css_class("flat");
+                        let source = source.clone();
+                        let script_id = script.id.clone();
+                        let notify_change = Rc::clone(&notify_change);
+                        let redraw = Rc::clone(&redraw);
+                        up_btn.connect_clicked(move |btn| {
+                            btn.set_sensitive(false);
+                            let source = source.clone();
+                            let script_id = script_id.clone();
+                            let notify_change = Rc::clone(&notify_change);
+                            let redraw = Rc::clone(&redraw);
+                            glib::spawn_future_local(async move {
+                                let _ = source.musid_lx_move_async(script_id, -1).await;
+                                notify_change();
+                                redraw();
+                            });
+                        });
+                        controls.append(&up_btn);
+                    }
 
-                row.add_suffix(&controls);
-                group.add(&row);
-                dynamic_rows.borrow_mut().push(row);
-            }
+                    if index + 1 < count {
+                        let down_btn = gtk::Button::builder()
+                            .label("↓")
+                            .tooltip_text(tr("Move Down"))
+                            .valign(gtk::Align::Center)
+                            .build();
+                        down_btn.add_css_class("flat");
+                        let source = source.clone();
+                        let script_id = script.id.clone();
+                        let notify_change = Rc::clone(&notify_change);
+                        let redraw = Rc::clone(&redraw);
+                        down_btn.connect_clicked(move |btn| {
+                            btn.set_sensitive(false);
+                            let source = source.clone();
+                            let script_id = script_id.clone();
+                            let notify_change = Rc::clone(&notify_change);
+                            let redraw = Rc::clone(&redraw);
+                            glib::spawn_future_local(async move {
+                                let _ = source.musid_lx_move_async(script_id, 1).await;
+                                notify_change();
+                                redraw();
+                            });
+                        });
+                        controls.append(&down_btn);
+                    }
+
+                    let reload_btn = gtk::Button::builder()
+                        .icon_name("rufin-view-refresh-symbolic")
+                        .tooltip_text(tr("Reload Script"))
+                        .valign(gtk::Align::Center)
+                        .build();
+                    reload_btn.add_css_class("flat");
+                    {
+                        let source = source.clone();
+                        let script_id = script.id.clone();
+                        let weak_shell = weak_shell.clone();
+                        let notify_change = Rc::clone(&notify_change);
+                        let redraw = Rc::clone(&redraw);
+                        reload_btn.connect_clicked(move |btn| {
+                            btn.set_sensitive(false);
+                            let btn_weak = btn.downgrade();
+                            let source = source.clone();
+                            let script_id = script_id.clone();
+                            let weak_shell = weak_shell.clone();
+                            let notify_change = Rc::clone(&notify_change);
+                            let redraw = Rc::clone(&redraw);
+                            glib::spawn_future_local(async move {
+                                match source.musid_lx_reload(script_id).await {
+                                    Ok(info) => {
+                                        if let Some(shell) = weak_shell.upgrade() {
+                                            let msg = match info.last_error {
+                                                Some(err) => {
+                                                    format!(
+                                                        "{}: {err}",
+                                                        tr("Initialization failed")
+                                                    )
+                                                }
+                                                None => {
+                                                    format!("{}: {}", tr("Reloaded"), info.name)
+                                                }
+                                            };
+                                            shell.control_feedback.show_feedback_toast(msg);
+                                        }
+                                    }
+                                    Err(err) => {
+                                        if let Some(shell) = weak_shell.upgrade() {
+                                            shell
+                                                .control_feedback
+                                                .show_feedback_toast(err.to_string());
+                                        }
+                                    }
+                                }
+                                if let Some(btn) = btn_weak.upgrade() {
+                                    btn.set_sensitive(true);
+                                }
+                                notify_change();
+                                redraw();
+                            });
+                        });
+                    }
+                    controls.append(&reload_btn);
+
+                    let remove_btn = gtk::Button::builder()
+                        .icon_name("rufin-window-close-symbolic")
+                        .tooltip_text(tr("Remove"))
+                        .valign(gtk::Align::Center)
+                        .build();
+                    remove_btn.add_css_class("flat");
+                    {
+                        let source = source.clone();
+                        let script_id = script.id.clone();
+                        let weak_shell = weak_shell.clone();
+                        let notify_change = Rc::clone(&notify_change);
+                        let redraw = Rc::clone(&redraw);
+                        remove_btn.connect_clicked(move |btn| {
+                            btn.set_sensitive(false);
+                            let source = source.clone();
+                            let script_id = script_id.clone();
+                            let weak_shell = weak_shell.clone();
+                            let notify_change = Rc::clone(&notify_change);
+                            let redraw = Rc::clone(&redraw);
+                            glib::spawn_future_local(async move {
+                                if let Err(err) = source.musid_lx_remove_async(script_id).await
+                                    && let Some(shell) = weak_shell.upgrade()
+                                {
+                                    shell.control_feedback.show_feedback_toast(err.to_string());
+                                }
+                                notify_change();
+                                redraw();
+                            });
+                        });
+                    }
+                    controls.append(&remove_btn);
+
+                    row.add_suffix(&controls);
+                    group.add(&row);
+                    dynamic_rows.borrow_mut().push(row);
+                }
+            });
         })
     };
-    *rebuild_holder.borrow_mut() = Some(Rc::clone(&rebuild));
+    *rebuild_holder.borrow_mut() = Some(Rc::downgrade(&rebuild));
 
     {
         let source = shell.products.source.clone();
@@ -998,8 +1113,13 @@ pub(in crate::preferences::preferences) fn build_lx_sources_group(
             if syncing_prefer.get() {
                 return;
             }
-            source.musid_lx_set_prefer(row.is_active());
-            notify_change();
+            let prefer_lx = row.is_active();
+            let source = source.clone();
+            let notify_change = Rc::clone(&notify_change);
+            glib::spawn_future_local(async move {
+                source.musid_lx_set_prefer_async(prefer_lx).await;
+                notify_change();
+            });
         });
     }
 
@@ -1015,7 +1135,7 @@ pub(in crate::preferences::preferences) fn build_lx_sources_group(
                 if let Some(shell) = weak_shell.upgrade() {
                     shell
                         .control_feedback
-                        .show_feedback_toast(tr("Enter a script URL or local file path"));
+                        .show_feedback_toast(tr("Enter a script URL"));
                 }
                 return;
             }

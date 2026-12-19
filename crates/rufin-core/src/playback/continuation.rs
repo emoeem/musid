@@ -19,7 +19,7 @@ impl PlaybackOwner {
         let active = self.active().ok_or("Playback is unavailable")?;
         let backend =
             (self.start_backend)(self.processing_receiver(&playback::PlaybackOutput::Local))?;
-        if let Some(receiver) = self.rufin.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        if let Some(receiver) = self.rufin.lock().take() {
             receiver.cancel();
         }
         tokio::task::spawn_blocking(move || {
@@ -28,7 +28,7 @@ impl PlaybackOwner {
         .await
         .map_err(string_error)?
         .map_err(string_error)?;
-        *self.output.lock().unwrap_or_else(|p| p.into_inner()) = playback::PlaybackOutput::Local;
+        *self.output.lock() = playback::PlaybackOutput::Local;
         Ok(())
     }
 
@@ -43,6 +43,19 @@ impl PlaybackOwner {
         let current = queue
             .current_index
             .ok_or("The current track is unavailable")?;
+        // In a room the queue goes into the room, which plays it from its current song.
+        if self.in_room() {
+            let entries = (queue.order.iter())
+                .filter_map(|member| queue.entries.get(*member as usize).cloned())
+                .collect::<Vec<_>>();
+            let request = PlayRequest::from_input(
+                library::QueueLoad::Captured(entries.into()),
+                QueuePlacement::Now,
+            )
+            .with_anchor_index(current);
+            self.play_room(&request);
+            return Ok(());
+        }
         let entry = queue
             .order
             .get(current)
@@ -67,13 +80,13 @@ impl PlaybackOwner {
         let backend =
             (self.start_backend)(self.processing_receiver(&playback::PlaybackOutput::Local))?;
         let active = self.active().ok_or("Playback is unavailable")?;
-        if let Some(receiver) = self.rufin.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        if let Some(receiver) = self.rufin.lock().take() {
             receiver.cancel();
         }
-        let plex = self.plex.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let plex = self.plex.lock().clone();
         if let Some(plex) = plex {
             plex.stop_for_continuation().await?;
-            self.plex.lock().unwrap_or_else(|p| p.into_inner()).take();
+            self.plex.lock().take();
         }
         self.adopt_here(
             active,
@@ -88,7 +101,7 @@ impl PlaybackOwner {
             backend,
         )
         .await?;
-        *self.output.lock().unwrap_or_else(|p| p.into_inner()) = playback::PlaybackOutput::Local;
+        *self.output.lock() = playback::PlaybackOutput::Local;
         Ok(())
     }
 
@@ -134,9 +147,10 @@ impl PlaybackOwner {
         )
         .await
         .map_err(string_error)?;
+        let sound = measured_sound(&self.catalog, &playable).await;
         let stream = prepare_media_stream(stream, super::track_loudness(&playable), row);
         tokio::task::spawn_blocking(move || {
-            playback.adopt_local(queue, stream, playing, listen, backend)
+            playback.adopt_local(queue, stream, sound, playing, listen, backend)
         })
         .await
         .map_err(string_error)?

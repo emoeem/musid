@@ -12,9 +12,12 @@ publish.workspace = true
 
 [features]
 development = ["app-identity/development"]
+nightly = ["app-identity/nightly"]
 
 [dependencies]
 app-identity.workspace = true
+build-info.workspace = true
+cli.workspace = true
 localization.workspace = true
 rufin-core.workspace = true
 web.workspace = true

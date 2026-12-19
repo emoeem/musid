@@ -7,8 +7,7 @@ use crate::catalog::snapshot::Packed;
 use crate::catalog::views::Downloaded;
 use crate::catalog::write::Write;
 use crate::{
-    Catalog, CatalogKind, LibraryError, LibraryResult, LocalAccessFileKey, ReadCancellation,
-    SourceKey, TrackKey,
+    Catalog, CatalogKind, LibraryResult, LocalAccessFileKey, ReadCancellation, SourceKey, TrackKey,
 };
 
 pub(crate) fn whole_file_cue_sql(track: &str, details: &str) -> String {
@@ -83,13 +82,26 @@ pub struct LocalFileWrite {
     pub birth_ns: Option<i64>,
     pub native_id: Option<String>,
     pub revision: Option<String>,
+    /// A document's link, which opens it; a file opens by its path.
+    #[serde(default)]
+    pub access_uri: Option<String>,
     pub picture_index: Option<i64>,
     pub artist_pictures: Option<String>,
     pub parse_version: Option<i64>,
     pub state: LocalFileState,
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, FromRow)]
+/// A file the local library holds at a place a playlist names.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct FileAt {
+    pub path: String,
+    /// A document's link, which opens it.
+    pub access_uri: Option<String>,
+    pub rejected: bool,
+    pub track: Option<String>,
+}
+
+#[derive(Clone, Debug)]
 pub struct LocalLocatorWrite {
     pub source_id: Option<String>,
     pub media_uri: String,
@@ -108,7 +120,9 @@ pub struct MappingTrackRow {
 }
 
 impl Catalog {
-    /// Uses the saved file inventory for the shared source folder browser.
+    /// Uses the saved file inventory for the shared source folder browser. A folder is one
+    /// the walk listed, or one a file's path names: the device's media collection lists its
+    /// files flat, each under the path of its folder.
     pub async fn local_folder_contents(
         &self,
         source: SourceKey,
@@ -157,7 +171,7 @@ impl Catalog {
         let tail = format!("substr(path,length({prefix})+1)");
         let folders: Vec<(String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "WITH folders(path) AS (SELECT DISTINCT {prefix}||CASE WHEN instr({tail},{separator})>0 THEN substr({tail},1,instr({tail},{separator})-1) ELSE {tail} END
-                FROM files WHERE source_key=?1 AND kind='directory' AND root IN(SELECT value FROM json_each(?2))
+                FROM files WHERE source_key=?1 AND (kind='directory' OR instr({tail},{separator})>0) AND root IN(SELECT value FROM json_each(?2))
                   AND path>={prefix} AND path<{prefix}||char(1114111) AND {tail}<>'')
               SELECT folders.path,file.relative_path FROM folders LEFT JOIN files file ON file.source_key=?1 AND file.path=folders.path"
         ))).bind(source).bind(&roots_json).fetch_all(&mut *transaction).await?;
@@ -287,6 +301,76 @@ impl Catalog {
             .bind(serde_json::to_string(&members)?).fetch_all(&mut *connection).await?)
     }
 
+    /// What the local library holds at each place, a library root and a path under it: the
+    /// file's path there, whether it was rejected as not audio, and its track. Storage that
+    /// ignores case names the same file in any case, so a path that differs only by case
+    /// finds it too.
+    pub async fn files_at(
+        &self,
+        places: &[(String, String)],
+    ) -> LibraryResult<Vec<Option<FileAt>>> {
+        const FILE: &str = "json_object('path',file.path,'access_uri',file.access_uri,'rejected',json(iif(file.state='rejected','true','false')),'track',(
+            SELECT track.media_uri FROM track_details details
+            CROSS JOIN tracks track ON track.track_key=details.track_key AND track.source_key=file.source_key
+            WHERE details.source_path=file.path AND details.cue_path IS NULL AND details.cue_start_millis IS NULL
+            ORDER BY track.indexed DESC,track.track_key LIMIT 1))";
+        let mut connection = self.acquire_reader().await?;
+        let mut found: Vec<Option<sqlx::types::Json<FileAt>>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT (
+                SELECT {FILE} FROM sources source
+                CROSS JOIN files file ON file.source_key=source.source_key AND file.root=requested.value->>0
+                    AND replace(file.relative_path,'/',char(1))=replace(requested.value->>1,'/',char(1))
+                WHERE source.kind='local' AND file.kind='media' LIMIT 1
+             ) FROM json_each(?1) requested ORDER BY requested.key"
+        )))
+        .bind(serde_json::to_string(places)?)
+        .fetch_all(&mut *connection)
+        .await?;
+        let missing = found
+            .iter()
+            .zip(places)
+            .enumerate()
+            .filter(|(_, (file, _))| file.is_none())
+            // SQLite lowers ASCII letters only.
+            .map(|(index, (_, (root, path)))| (index, root, path.to_ascii_lowercase()))
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            // One pass over the files finds every path that differs only by case.
+            let rows: Vec<(i64, sqlx::types::Json<FileAt>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "WITH wanted(position,root,path) AS MATERIALIZED(
+                    SELECT value->>0,value->>1,value->>2 FROM json_each(?1))
+                 SELECT wanted.position,{FILE} FROM sources source
+                 CROSS JOIN files file ON file.source_key=source.source_key
+                 CROSS JOIN wanted ON wanted.root=file.root AND wanted.path=lower(file.relative_path)
+                 WHERE source.kind='local' AND file.kind='media'"
+            )))
+            .bind(serde_json::to_string(&missing)?)
+            .fetch_all(&mut *connection)
+            .await?;
+            for (index, file) in rows {
+                found[index as usize].get_or_insert(file);
+            }
+        }
+        Ok(found
+            .into_iter()
+            .map(|file| file.map(|file| file.0))
+            .collect())
+    }
+
+    /// The tracks a playlist or the queue names by a place on storage or by a document, and
+    /// the ones listed from a file read there: a library folder may come to hold their files.
+    pub async fn referenced_file_uris(&self) -> LibraryResult<Vec<String>> {
+        let mut connection = self.acquire_reader().await?;
+        Ok(sqlx::query_scalar(
+            "SELECT media_uri FROM tracks track WHERE (media_uri LIKE 'file:%' OR media_uri LIKE 'rufin:document/%')
+             AND (indexed OR EXISTS(SELECT 1 FROM playlist_entries entry WHERE entry.track_key=track.track_key)
+                OR EXISTS(SELECT 1 FROM queue_entries entry WHERE entry.track_key=track.track_key))",
+        )
+        .fetch_all(&mut *connection)
+        .await?)
+    }
+
+    /// The local library's track of the file with each document identity.
     pub async fn media_uris_for_document_ids(
         &self,
         ids: &[String],
@@ -298,7 +382,7 @@ impl Catalog {
                 CROSS JOIN files file ON file.source_key=source.source_key AND file.native_id=requested.value
                 CROSS JOIN track_details details ON details.source_path=file.path
                 CROSS JOIN tracks track ON track.track_key=details.track_key AND track.source_key=file.source_key
-                WHERE details.cue_path IS NULL AND details.cue_start_millis IS NULL
+                WHERE source.kind='local' AND file.root LIKE 'rufin-document:%' AND details.cue_path IS NULL AND details.cue_start_millis IS NULL
                 ORDER BY track.indexed DESC,track.track_key LIMIT 1
              ) FROM json_each(?1) requested ORDER BY requested.key",
         )
@@ -313,7 +397,7 @@ impl Catalog {
         media_uri: &str,
     ) -> LibraryResult<Option<(String, Option<String>, Option<LocalFileWrite>)>> {
         let mut connection = self.acquire_reader().await?;
-        let row:Option<(String,Option<String>,Option<String>)>=sqlx::query_as("SELECT track.object_id,details.source_path,CASE WHEN file.file_key IS NOT NULL THEN json_object('path',file.path,'root',file.root,'relative_path',file.relative_path,'kind',file.kind,'size_bytes',file.size_bytes,'mtime_ns',file.mtime_ns,'device_id',file.device_id,'inode',file.inode,'birth_ns',file.birth_ns,'native_id',file.native_id,'revision',file.revision,'picture_index',file.picture_index,'artist_pictures',file.artist_pictures,'parse_version',file.parse_version,'state',file.state) END
+        let row:Option<(String,Option<String>,Option<String>)>=sqlx::query_as("SELECT track.object_id,details.source_path,CASE WHEN file.file_key IS NOT NULL THEN json_object('path',file.path,'root',file.root,'relative_path',file.relative_path,'kind',file.kind,'size_bytes',file.size_bytes,'mtime_ns',file.mtime_ns,'device_id',file.device_id,'inode',file.inode,'birth_ns',file.birth_ns,'native_id',file.native_id,'revision',file.revision,'access_uri',file.access_uri,'picture_index',file.picture_index,'artist_pictures',file.artist_pictures,'parse_version',file.parse_version,'state',file.state) END
             FROM tracks track LEFT JOIN track_details details USING(track_key)
             LEFT JOIN files file ON file.source_key=track.source_key AND file.path=details.source_path
             WHERE track.source_key=?1 AND track.media_uri=?2")
@@ -633,54 +717,6 @@ pub(crate) async fn write_local_locator(
         .bind(source).bind(&locator.media_uri).bind(&locator.origin).bind(&locator.path).bind(&locator.root).bind(&locator.relative_path).bind(&locator.access_uri).fetch_one(write.connection().await?).await?;
     write.read_downloads(&[&locator.media_uri]).await?;
     Ok(key)
-}
-
-pub(crate) async fn export_local_locators_jsonl_on(
-    connection: &mut sqlx::SqliteConnection,
-    mut output: impl std::io::Write,
-) -> LibraryResult<u64> {
-    use futures_util::TryStreamExt;
-    output.write_all(b"{\"version\":1}\n")?;
-    let mut rows = sqlx::query_as::<_, LocalLocatorWrite>("SELECT source.object_id source_id,locator.media_uri,locator.origin,locator.path,locator.root,locator.relative_path,locator.access_uri FROM main.local_locators locator LEFT JOIN main.sources source USING(source_key) ORDER BY locator.local_access_file_key").fetch(&mut *connection);
-    let mut count = 0;
-    while let Some(row) = rows.try_next().await? {
-        serde_json::to_writer(&mut output, &row)?;
-        output.write_all(b"\n")?;
-        count += 1;
-    }
-    Ok(count)
-}
-/// Restores imported and mapped locators. Downloads are not part of a backup; lines of
-/// released backups that name a download are skipped.
-pub(crate) async fn import_local_locators_jsonl_on(
-    write: &mut Write<'_>,
-    input: impl std::io::BufRead,
-) -> LibraryResult<u64> {
-    let mut lines = input.lines();
-    let header = lines
-        .next()
-        .transpose()?
-        .ok_or_else(|| LibraryError::InvalidRequest("missing locator format version".into()))?;
-    if serde_json::from_str::<serde_json::Value>(&header)?
-        .get("version")
-        .and_then(serde_json::Value::as_u64)
-        != Some(1)
-    {
-        return Err(LibraryError::InvalidRequest(
-            "unsupported locator format version".into(),
-        ));
-    }
-    let mut count = 0;
-    for line in lines {
-        let locator = serde_json::from_str::<LocalLocatorWrite>(&line?)?;
-        // Downloads and folder mappings are not locators any more.
-        if matches!(locator.origin.as_str(), "download" | "mapping") {
-            continue;
-        }
-        write_local_locator(write, &locator).await?;
-        count += 1;
-    }
-    Ok(count)
 }
 
 impl Catalog {

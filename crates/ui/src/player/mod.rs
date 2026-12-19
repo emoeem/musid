@@ -133,6 +133,9 @@ impl PlayerUi {
             .as_ref()
             .map(|current| current.row.track.media_uri.as_str());
         let track_changed = previous_uri != next_uri;
+        let check =
+            rufin_core::settings::presentation::output_check(player.transport.current.as_ref());
+        let setup = player.controls.output_setup.clone();
         match playback.as_mut() {
             Some(playback) => playback.player = player,
             None => {
@@ -144,6 +147,16 @@ impl PlayerUi {
             }
         }
         drop(playback);
+        self.controls.output_check.send_if_modified(|shown| {
+            let changed = *shown != check;
+            *shown = check;
+            changed
+        });
+        self.controls.output_setup.send_if_modified(|shown| {
+            let changed = *shown != setup;
+            *shown = setup;
+            changed
+        });
         if track_changed {
             let controls = &self.views.player_controls;
             crate::favorites::set_favorite_button_active(&controls.favorite_button, false);
@@ -205,13 +218,6 @@ impl PlayerUi {
         if let Some(shell) = self.shell() {
             shell.set_favorite(library::FavoriteTarget::Track(media_uri), favorite);
         }
-    }
-
-    fn related_tracks_view(&self, rows: Vec<library::TrackRow>) -> (gtk::Widget, Rc<dyn Fn()>) {
-        let Some(shell) = self.shell() else {
-            return (gtk::Box::default().upcast(), Rc::new(|| {}));
-        };
-        crate::library::CatalogUi::new(&shell).related_tracks_view(rows)
     }
 
     pub fn clear_player(&self) {
@@ -278,6 +284,8 @@ pub struct PlayerDesktopWidgets {
     pub video: video_fullscreen::VideoParts,
 }
 
+pub(crate) mod queue_history;
+pub(crate) mod queue_panel;
 pub mod right_panel;
 pub(crate) mod room_chat;
 impl PlayerUi {

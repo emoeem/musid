@@ -51,23 +51,29 @@ async fn deleting_or_corrupting_catalog_preserves_exact_durable_records_and_loca
         .unwrap();
     super::support::restore(
         &fixture.catalog,
-        &[
-            (
-                "user-state.jsonl",
-                format!(
-                    "{{\"version\":1}}\n{{\"media_uri\":{},\"favorite\":true,\"rating\":87}}\n",
-                    serde_json::to_string(uri).unwrap()
-                )
-                .as_bytes(),
-            ),
-            (
-                "local-locators.jsonl",
-                format!("{{\"version\":1}}\n{{\"source_id\":\"source\",\"media_uri\":{},\"origin\":\"import\",\"path\":\"/music/original.flac\",\"root\":\"/music\",\"relative_path\":\"original.flac\",\"access_uri\":\"file:///music/original.flac\"}}\n", serde_json::to_string(uri).unwrap())
-                .as_bytes(),
-            ),
-        ],
+        &[(
+            "user-state.jsonl",
+            format!(
+                "{{\"version\":1}}\n{{\"media_uri\":{},\"favorite\":true,\"rating\":87}}\n",
+                serde_json::to_string(uri).unwrap()
+            )
+            .as_bytes(),
+        )],
     )
     .await;
+    fixture
+        .catalog
+        .upsert_local_locator(&library::LocalLocatorWrite {
+            source_id: Some("source".into()),
+            media_uri: uri.clone(),
+            origin: "import".into(),
+            path: "/music/original.flac".into(),
+            root: "/music".into(),
+            relative_path: "original.flac".into(),
+            access_uri: "file:///music/original.flac".into(),
+        })
+        .await
+        .unwrap();
     let mut raw = connection(&path, false).await;
     sqlx::query("INSERT INTO listens(external_id,source_id,media_uri,track_title,artist_name,album_title,started_at,local_period,duration_millis,listened_millis,skipped) VALUES(NULL,'source',?1,'Snapshot','Artist','Album',100,'1970-01',100000,90000,0)").bind(uri).execute(&mut raw).await.unwrap();
     sqlx::raw_sql("INSERT INTO listen_outbox(listen_key,service,account_id,attempts,next_attempt_at,last_error) SELECT listen_key,'lastfm','account',3,200,'retry' FROM listens; INSERT INTO play_counts(media_uri,period,plays,skips,last_played_at) VALUES('rufin:source/track/source/track-a','lifetime',4,2,90);").execute(&mut raw).await.unwrap();
@@ -282,7 +288,7 @@ async fn newer_store_keeps_its_compatible_columns() {
     sqlx::raw_sql("PRAGMA foreign_keys=OFF;
         INSERT INTO playlist_entries(playlist_key,object_id,track_key,rank) VALUES(1,'dangling',99,X'8001');
         INSERT INTO tracks(track_key,source_key,object_id,media_uri,album_key) VALUES(2,1,'two','file:///two.flac',77);
-        INSERT INTO queue_entries(entry_id,track_key,rank) VALUES(1,98,X'8000');
+        INSERT INTO queue_entries(queue_key,entry_id,track_key,rank) VALUES(1,1,98,X'8000');
         ALTER TABLE playlists ADD COLUMN irrelevant TEXT; ALTER TABLE playlists DROP COLUMN artwork_mime;
         CREATE TABLE extra(value TEXT); INSERT INTO extra VALUES('keep in the original');
         PRAGMA user_version=999;")
@@ -305,7 +311,7 @@ async fn newer_store_keeps_its_compatible_columns() {
     let mut expected = supported;
     for (table, rows) in &mut expected {
         if table == "tracks" {
-            rows.push(r#"[2,1,"two","file:///two.flac",null,0,null,0,"","","","",0,0,0,null,null,null,0,null,null,null,null,null,0,null,null,null,null,null,null,null,null,null]"#.into());
+            rows.push(r#"[2,1,"two","file:///two.flac",null,0,null,0,"","","","",0,0,0,null,null,null,0,null,null,null,null,null,0,null,null,null,null,null,null,null,null,null,null]"#.into());
         }
     }
     assert_eq!(durable_rows(&path).await, expected);
@@ -552,7 +558,7 @@ async fn released_stores_upgrade_with_their_user_data() {
                 .fetch_one(&mut raw)
                 .await
                 .unwrap(),
-            70,
+            library::STORE_VERSION,
             "{version}"
         );
         // Favorites, ratings, listens, scrobbles and pending deliveries stay as they were.
@@ -657,7 +663,7 @@ async fn released_stores_upgrade_with_their_user_data() {
             "{version}"
         );
         assert_eq!(
-            values(&mut raw, "SELECT json_array(current_index IS NOT NULL,progress_millis,repeat_mode) FROM queue_state").await,
+            values(&mut raw, "SELECT json_array(current_index IS NOT NULL,progress_millis,repeat_mode) FROM queues").await,
             [r#"[1,5000,"all"]"#],
             "{version}"
         );
@@ -728,7 +734,7 @@ async fn released_stores_upgrade_with_their_user_data() {
         );
         // The file index keeps its rows and the inputs of its accepted CUE sheet.
         assert_eq!(
-            values(&mut raw, "SELECT json_array((SELECT json_group_array(json_array(file_key,kind,relative_path,state)) FROM files),(SELECT json_group_array(json_array(file_key,position,path)) FROM file_inputs))").await,
+            values(&mut raw, "SELECT json_array(json((SELECT json_group_array(json_array(file_key,kind,relative_path,state)) FROM files)),json((SELECT json_group_array(json_array(file_key,position,path)) FROM file_inputs)))").await,
             [r#"[[[1,"directory","Album","accepted"],[2,"media","Album/01.flac","accepted"],[3,"cue","Album/album.cue","accepted"],[4,"media","Album/album.flac","accepted"]],[[3,0,"/music/Album/album.flac"]]]"#],
             "{version}"
         );

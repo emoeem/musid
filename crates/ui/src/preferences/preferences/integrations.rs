@@ -280,9 +280,9 @@ pub(super) fn page(
         }
     });
 
-    open_link(&relay_public_link, shell, RELAY_PUBLIC_URL);
-    open_link(&relay_privacy_link, shell, RELAY_PRIVACY_URL);
-    open_link(&relay_host_link, shell, RELAY_HOST_URL);
+    super::open_link(&relay_public_link, shell, RELAY_PUBLIC_URL);
+    super::open_link(&relay_privacy_link, shell, RELAY_PRIVACY_URL);
+    super::open_link(&relay_host_link, shell, RELAY_HOST_URL);
     let save = |shell: &Rc<Shell>, choice: IrohRelay| {
         if shell.products.settings.iroh_relay() == choice {
             return;
@@ -509,10 +509,18 @@ impl Integrations {
             } else {
                 tr("Off")
             });
-        self.item("lx_sources")
-            .show(&super::source::login::lx_status_summary(
-                &self.shell.products.source.musid_lx_state(),
-            ));
+        // LX sources are read off the main thread: the first read probes `node` and each rereads
+        // the VoiceFox folder.
+        let weak = Rc::downgrade(self);
+        let source = self.shell.products.source.clone();
+        gtk::glib::spawn_future_local(async move {
+            let lx = source.musid_lx_state_async().await;
+            if let Some(state) = weak.upgrade() {
+                state
+                    .item("lx_sources")
+                    .show(&super::source::login::lx_status_summary(&lx));
+            }
+        });
         let presence = settings.rich_presence.enabled;
         self.item("discord").show(&if presence {
             tr("Rich Presence on")
@@ -933,20 +941,6 @@ const RELAY_PUBLIC_URL: &str = "https://docs.iroh.computer/iroh-services/relays/
 const RELAY_PRIVACY_URL: &str = "https://iroh.computer/legal";
 const RELAY_HOST_URL: &str = "https://docs.iroh.computer/iroh-services/relays/self-hosted";
 
-fn open_link(row: &adw::ActionRow, shell: &Rc<Shell>, url: &'static str) {
-    let shell = Rc::downgrade(shell);
-    row.connect_activated(move |_| {
-        let Some(shell) = shell.upgrade() else {
-            return;
-        };
-        gtk::UriLauncher::new(url).launch(
-            Some(&shell.chrome.window),
-            None::<&gtk::gio::Cancellable>,
-            |_| {},
-        );
-    });
-}
-
 fn bind_switch(
     row: &adw::SwitchRow,
     shell: &Rc<Shell>,
@@ -1032,8 +1026,8 @@ fn bind_scrobbling(
         |p| &mut p.librefm.now_playing_enabled,
         &preferences,
     );
-    open_link(&lastfm_api_link, shell, LASTFM_API_CREATE_URL);
-    open_link(&listenbrainz_token_link, shell, LISTENBRAINZ_TOKEN_URL);
+    super::open_link(&lastfm_api_link, shell, LASTFM_API_CREATE_URL);
+    super::open_link(&listenbrainz_token_link, shell, LISTENBRAINZ_TOKEN_URL);
 
     // Typed keys survive the page being built again until they are saved.
     lastfm_api_key.set_text(&drafts.borrow().lastfm.api_key);
@@ -1495,7 +1489,7 @@ fn bind_metadata(shell: &Rc<Shell>, builder: &gtk::Builder) {
             fanart_shell.retry_external_artwork("fanart.tv key setting");
         }
     });
-    open_link(&fanart_link, shell, FANART_KEY_URL);
+    super::open_link(&fanart_link, shell, FANART_KEY_URL);
 }
 
 /// An artwork provider list of the application settings: its key, name and what it finds. A
@@ -1643,14 +1637,19 @@ fn bind_lyrics(state: &Rc<Integrations>, builder: &gtk::Builder) {
 fn bind_lx_sources(state: &Rc<Integrations>, shell: &Rc<Shell>) {
     let page = adw::PreferencesPage::new();
     let weak_state = Rc::downgrade(state);
+    let source = shell.products.source.clone();
+    // The state is read off the main thread, as the page's own rows are.
     let on_changed: Rc<dyn Fn()> = Rc::new(move || {
-        if let Some(state) = weak_state.upgrade() {
-            state
-                .item("lx_sources")
-                .show(&super::source::login::lx_status_summary(
-                    &state.shell.products.source.musid_lx_state(),
-                ));
-        }
+        let weak_state = weak_state.clone();
+        let source = source.clone();
+        gtk::glib::spawn_future_local(async move {
+            let lx = source.musid_lx_state_async().await;
+            if let Some(state) = weak_state.upgrade() {
+                state
+                    .item("lx_sources")
+                    .show(&super::source::login::lx_status_summary(&lx));
+            }
+        });
     });
     let group = super::source::login::build_lx_sources_group(shell, Some(on_changed));
     page.add(&group);

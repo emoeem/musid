@@ -59,6 +59,7 @@ tokio-websockets.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 url = { workspace = true, features = ["serde"] }
+parking_lot.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true

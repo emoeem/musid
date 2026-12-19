@@ -6,8 +6,9 @@ use gst::prelude::*;
 use gst::subclass::prelude::*;
 use gstreamer as gst;
 use gstreamer_audio as gst_audio;
+use parking_lot::Mutex;
 use std::ops::ControlFlow;
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
 
 /// Output caps field naming what the bursts carry: `ac3`, `eac3` or `dts`.
 pub const IEC61937_CODEC: &str = "iec61937-codec";
@@ -200,6 +201,38 @@ impl Default for Iec61937Framer {
     }
 }
 
+/// The caps of the bursts a parsed stream packs into, or None for a stream the framer refuses.
+/// Whether they carry only its core shows once frames arrive.
+pub fn iec61937_caps(parsed: &gst::CapsRef) -> Option<gst::Caps> {
+    let takes = <imp::Iec61937Framer as ElementImpl>::pad_templates()
+        .iter()
+        .find(|template| template.direction() == gst::PadDirection::Sink)?
+        .caps()
+        .can_intersect(parsed);
+    takes
+        .then(|| Input::from_caps(parsed))?
+        .map(|input| input.caps(false))
+}
+
+/// `event`, a segment without its stop. A burst goes out whole: a stop such as a container's
+/// duration, which a demuxer sets after a seek, can end inside the last frame's padding, and a
+/// sink would cut that burst short there.
+fn whole_bursts(event: &gst::Event) -> gst::Event {
+    let gst::EventView::Segment(segment) = event.view() else {
+        return event.clone();
+    };
+    match segment.segment().downcast_ref::<gst::ClockTime>() {
+        Some(segment) if segment.stop().is_some() => {
+            let mut open = segment.clone();
+            open.set_stop(gst::ClockTime::NONE);
+            gst::event::Segment::builder(&open)
+                .seqnum(event.seqnum())
+                .build()
+        }
+        _ => event.clone(),
+    }
+}
+
 mod imp {
     use super::*;
 
@@ -210,8 +243,8 @@ mod imp {
     }
 
     impl Iec61937Framer {
-        fn state(&self) -> std::sync::MutexGuard<'_, State> {
-            self.state.lock().unwrap_or_else(|p| p.into_inner())
+        fn state(&self) -> parking_lot::MutexGuard<'_, State> {
+            self.state.lock()
         }
 
         fn chain(&self, buffer: gst::Buffer) -> Result<gst::FlowSuccess, gst::FlowError> {
@@ -284,7 +317,7 @@ mod imp {
                     // The segment and later sticky events waited for the output caps.
                     self.sinkpad.sticky_events_foreach(|event| {
                         if event.type_() > gst::EventType::Caps {
-                            self.srcpad.push_event(event.clone());
+                            self.srcpad.push_event(whole_bursts(event));
                         }
                         ControlFlow::Continue(gst::EventForeachAction::Keep)
                     });
@@ -308,6 +341,13 @@ mod imp {
         }
 
         fn sink_event(&self, pad: &gst::Pad, event: gst::Event) -> bool {
+            // Between two tracks in the same format no caps event comes, only the next track's
+            // segment. The burst still waiting for its frames goes first, in its own track's
+            // segment; the parser marks the next track's first frame a discontinuity, which
+            // counts its bursts afresh.
+            if matches!(event.view(), gst::EventView::Segment(_)) {
+                self.drain();
+            }
             match event.view() {
                 gst::EventView::Caps(caps) => {
                     let Some(input) = Input::from_caps(caps.caps()) else {
@@ -341,6 +381,7 @@ mod imp {
                 {
                     true
                 }
+                gst::EventView::Segment(_) => self.srcpad.push_event(whole_bursts(&event)),
                 _ => gst::Pad::event_default(pad, Some(&*self.obj()), event),
             }
         }
@@ -467,6 +508,8 @@ mod tests {
         timed: bool,
         /// The framer's input.
         frames: Vec<gst::Buffer>,
+        /// Each burst's running time in the segment it arrived in.
+        running: Vec<Option<gst::ClockTime>>,
     }
 
     struct Expected {
@@ -487,13 +530,25 @@ mod tests {
             ..Run::default()
         }));
         let output = run.clone();
+        // The tests feed from their own thread while the pipeline starts: a sink that takes
+        // part in its state changes would hold that thread until the pipeline plays, which a
+        // flush sent meanwhile can keep from ever happening.
         let sink = gst_app::AppSink::builder()
             .sync(false)
+            .async_(false)
             .callbacks(
                 gst_app::AppSinkCallbacks::builder()
                     .new_sample(move |sink| {
                         let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-                        let mut output = output.lock().unwrap();
+                        let mut output = output.lock();
+                        let running = sample
+                            .buffer()
+                            .and_then(|buffer| buffer.pts())
+                            .zip(sample.segment().and_then(|segment| {
+                                segment.downcast_ref::<gst::ClockTime>().cloned()
+                            }))
+                            .and_then(|(pts, segment)| segment.to_running_time(pts));
+                        output.running.push(running);
                         output.caps = sample.caps_owned();
                         output.bursts.push(sample.buffer_owned().unwrap());
                         output.timed &= sample
@@ -513,11 +568,7 @@ mod tests {
             .static_pad("sink")
             .unwrap()
             .add_probe(gst::PadProbeType::BUFFER, move |_, probe| {
-                input
-                    .lock()
-                    .unwrap()
-                    .frames
-                    .push(probe.buffer().unwrap().clone());
+                input.lock().frames.push(probe.buffer().unwrap().clone());
                 gst::PadProbeReturn::Ok
             });
         (pipeline, framer, run)
@@ -557,7 +608,7 @@ mod tests {
         pipeline.add(&source).unwrap();
         source.link(&framer).unwrap();
         play(&pipeline, || {})?;
-        Ok(std::mem::take(&mut *run.lock().unwrap()))
+        Ok(std::mem::take(&mut *run.lock()))
     }
 
     fn frame_file(bytes: &[u8], parser: &str) -> Result<Run, String> {
@@ -804,6 +855,61 @@ mod tests {
     }
 
     #[test]
+    fn eac3_pending_burst_leaves_in_its_own_segment() {
+        // Two tracks in a row in the same format: no caps event between them, only the second
+        // track's segment. The burst still waiting for frames belongs to the first track and must
+        // go out in its segment.
+        let (pipeline, framer, run) = pipeline();
+        let pad = gst::Pad::builder(gst::PadDirection::Src).build();
+        pad.link(&framer.static_pad("sink").unwrap()).unwrap();
+        let push = |pts: u64| {
+            let mut buffer = gst::Buffer::from_mut_slice(eac3_frame(0, 6, 32, 0x80 | pts as u8));
+            let buffer_mut = buffer.get_mut().unwrap();
+            buffer_mut.set_pts(gst::ClockTime::from_mseconds(pts));
+            // The parser marks the first frame of each segment, as baseparse does.
+            if pts == 0 {
+                buffer_mut.set_flags(gst::BufferFlags::DISCONT);
+            }
+            assert!(pad.push(buffer).is_ok());
+        };
+        play(&pipeline, || {
+            pad.set_active(true).unwrap();
+            pad.push_event(gst::event::StreamStart::new("first"));
+            pad.push_event(gst::event::Caps::new(
+                &gst::Caps::builder("audio/x-eac3")
+                    .field("framed", true)
+                    .field("alignment", "frame")
+                    .field("rate", 48_000)
+                    .field("channels", 2)
+                    .build(),
+            ));
+            pad.push_event(gst::event::Segment::new(&gst::FormattedSegment::<
+                gst::ClockTime,
+            >::new()));
+            for pts in [0, 32, 64] {
+                push(pts);
+            }
+            // The second track's timestamps start at 0 again; it plays 96 ms after the first.
+            let mut next = gst::FormattedSegment::<gst::ClockTime>::new();
+            next.set_base(gst::ClockTime::from_mseconds(96));
+            pad.push_event(gst::event::StreamStart::new("second"));
+            pad.push_event(gst::event::Segment::new(&next));
+            for pts in [0, 32] {
+                push(pts);
+            }
+            pad.push_event(gst::event::Eos::new());
+        })
+        .unwrap();
+        let running: Vec<_> = run
+            .lock()
+            .running
+            .iter()
+            .map(|time| time.map(gst::ClockTime::mseconds))
+            .collect();
+        assert_eq!(running, [0, 32, 64, 96, 128].map(Some));
+    }
+
+    #[test]
     fn eac3_partial_bursts_end_at_discontinuities_and_flushes() {
         let (pipeline, framer, run) = pipeline();
         let pad = gst::Pad::builder(gst::PadDirection::Src).build();
@@ -848,7 +954,7 @@ mod tests {
             pad.push_event(gst::event::Eos::new());
         })
         .unwrap();
-        let run = run.lock().unwrap();
+        let run = run.lock();
         let expected: Vec<_> = [&sent[3..9], &sent[10..16]]
             .into_iter()
             .map(|group| group.iter().flat_map(bytes).collect::<Vec<_>>())

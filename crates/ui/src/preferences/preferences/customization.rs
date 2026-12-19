@@ -113,6 +113,7 @@ pub(super) fn page(shell: &Rc<Shell>) -> gtk::Widget {
         fullscreen_group: adw::PreferencesGroup,
         fullscreen_reset: gtk::Button,
         fullscreen_lyrics: adw::SwitchRow,
+        fullscreen_hide_lyrics_controls: adw::SwitchRow,
         fullscreen_visualizer: adw::SwitchRow,
         fullscreen_lyrics_under: adw::SwitchRow,
         dynamic_background: adw::SwitchRow,
@@ -306,7 +307,7 @@ pub(super) fn page(shell: &Rc<Shell>) -> gtk::Widget {
         move |_| bottom_bar_shell.player_ui.update_bottom_player(),
     );
     let waveform_shell = Rc::clone(shell);
-    shell.settings.bind_switch(
+    shell.settings.bind_analysis_switch(
         &waveform_row,
         "seekbar waveform setting",
         |settings| &mut settings.player_display.seekbar_waveform_enabled,
@@ -329,9 +330,12 @@ pub(super) fn page(shell: &Rc<Shell>) -> gtk::Widget {
             player.set_right_panel_combined(row.is_active());
         }
     });
-    let fullscreen_fields: [(adw::SwitchRow, fn(&mut Settings) -> &mut bool); 3] = [
+    let fullscreen_fields: [(adw::SwitchRow, fn(&mut Settings) -> &mut bool); 4] = [
         (fullscreen_lyrics, |settings| {
             &mut settings.player_display.fullscreen_lyrics_visible
+        }),
+        (fullscreen_hide_lyrics_controls, |settings| {
+            &mut settings.player_display.fullscreen_hide_lyrics_controls
         }),
         (fullscreen_visualizer, |settings| {
             &mut settings.player_display.fullscreen_visualizer_visible

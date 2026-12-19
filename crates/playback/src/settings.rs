@@ -6,7 +6,7 @@ pub const MIN_EBU_R128_TARGET_LUFS: f64 = -48.0;
 pub const MAX_EBU_R128_TARGET_LUFS: f64 = 0.0;
 /// Labelled stops of each slider, shown under it by every client.
 pub const EBU_R128_TARGET_MARKS: [f64; 7] = [-48.0, -36.0, -30.0, -23.0, -18.0, -12.0, 0.0];
-pub const DEFAULT_CROSSFADE_SECONDS: u8 = 5;
+pub const DEFAULT_CROSSFADE_SECONDS: u8 = 6;
 pub const MIN_CROSSFADE_SECONDS: u8 = 1;
 pub const MAX_CROSSFADE_SECONDS: u8 = 30;
 pub const CROSSFADE_MARKS: [f64; 7] = [1.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0];
@@ -25,10 +25,15 @@ const PERCEPTUAL_DB_RANGE: f64 = 50.0;
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
 pub enum PlaybackTransitionMode {
+    /// Tracks follow each other without an overlap.
     #[default]
-    #[serde(alias = "Default")]
-    Gapless,
-    Crossfade,
+    #[serde(alias = "Gapless", alias = "Default")]
+    Off,
+    /// Each track overlaps the next for the seconds set.
+    #[serde(alias = "Crossfade")]
+    Fixed,
+    /// The overlap follows how one track ends and the next begins, up to the seconds set.
+    Adaptive,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -86,17 +91,20 @@ macro_rules! playback_preference_fields {
         $callback! { [$($args)*]
             direct {
                 #[serde(default)]
-                transition_mode: PlaybackTransitionMode = PlaybackTransitionMode::Gapless => set_transition_mode;
+                transition_mode: PlaybackTransitionMode = PlaybackTransitionMode::Off => set_transition_mode;
+                /// How long tracks overlap; the longest overlap while the mode is Adaptive.
                 #[serde(default = "default_crossfade_seconds")]
                 crossfade_seconds: u8 = DEFAULT_CROSSFADE_SECONDS => set_crossfade_seconds;
                 #[serde(default)]
                 skip_same_album_crossfade: bool = false => set_skip_same_album_crossfade;
+                /// The silence a file holds before and after its sound is not played between
+                /// tracks. Tracks of one album keep it.
+                #[serde(default)]
+                skip_silence_between_tracks: bool = false => set_skip_silence_between_tracks;
                 #[serde(default = "default_true")]
                 audio_fade_on_status_change: bool = true => set_audio_fade_on_status_change;
                 #[serde(default = "default_true")]
                 skip_unplayable_tracks: bool = true => set_skip_unplayable_tracks;
-                #[serde(default)]
-                write_ebu_r128_tags: bool = false => set_write_ebu_r128_tags;
                 #[serde(default)]
                 stream_quality: AudioQuality = AudioQuality::Original => set_stream_quality;
                 /// Whether tracks are fetched ahead and kept for the next time.
@@ -105,7 +113,7 @@ macro_rules! playback_preference_fields {
                 /// How many gigabytes the stream cache may take.
                 #[serde(default = "default_stream_cache_gigabytes")]
                 stream_cache_gigabytes: u32 = default_stream_cache_gigabytes() => set_stream_cache_gigabytes;
-                /// A source reached at its local address is left out of the stream cache.
+                /// A source reached on the local network is left out of the stream cache.
                 #[serde(default = "default_true")]
                 stream_cache_skips_local: bool = true => set_stream_cache_skips_local;
                 #[serde(default)]
@@ -113,6 +121,12 @@ macro_rules! playback_preference_fields {
                 /// The outputs Rufin holds for itself, each taking every stream unchanged.
                 #[serde(default)]
                 bit_perfect_outputs: Vec<String> = Vec::new();
+                /// How each held output plays where it doesn't play as its device offers.
+                #[serde(default)]
+                bit_perfect_options: Vec<BitPerfectOptions> = Vec::new();
+                /// This device's kernel keeps a USB output from switching to its full mode.
+                #[serde(default)]
+                full_mode_blocked: bool = false;
                 #[serde(default = "default_playback_rate")]
                 playback_rate: f64 = DEFAULT_PLAYBACK_RATE => set_playback_rate;
                 #[serde(default = "default_true")]
@@ -215,12 +229,96 @@ macro_rules! define_playback_preferences {
 }
 playback_preference_fields!(define_playback_preferences);
 
+/// How one held output plays.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct BitPerfectOptions {
+    pub output: String,
+    /// Rates it doesn't play: a track at one plays at the nearest higher whole multiple kept,
+    /// else the highest kept. A rate it offers later plays.
+    #[serde(default)]
+    pub left_out_rates: Vec<u32>,
+    /// Silence before audio once the output opens or changes rate, in milliseconds, past the
+    /// time the device itself asks for: for receivers slow to lock.
+    #[serde(default)]
+    pub lock_delay_ms: u32,
+    /// What the receiver behind an output that can't tell (S/PDIF) decodes, as its user says:
+    /// those formats pass to it undecoded.
+    #[serde(default)]
+    pub receiver_codecs: Vec<crate::ReceiverCodec>,
+    /// The converter behind it reads DSD packed into PCM samples (DoP), as its user says: no
+    /// output can tell. DSD the output doesn't take as DSD itself then passes packed.
+    #[serde(default)]
+    pub dop: bool,
+    /// A USB output that came up in its basic profile plays in its full mode, with more rates.
+    #[serde(default)]
+    pub full_mode: bool,
+    /// What its last check learned of it, in the mode it was checked in.
+    #[serde(default)]
+    pub checked: Option<crate::HeldOutput>,
+}
+
 impl PlaybackSettings {
+    /// How the selected output plays while it's held.
+    pub fn held_output_options(&self) -> BitPerfectOptions {
+        self.audio_output
+            .as_ref()
+            .and_then(|output| {
+                self.bit_perfect_options
+                    .iter()
+                    .find(|options| &options.output == output)
+            })
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// The selected output is held for Rufin alone and takes every stream unchanged.
     pub fn bit_perfect(&self) -> bool {
         self.audio_output
             .as_ref()
             .is_some_and(|output| self.bit_perfect_outputs.contains(output))
+    }
+
+    /// Whether `output` was set up for bit-perfect playback: a check of it passed.
+    pub fn bit_perfect_set_up(&self, output: &str) -> bool {
+        self.bit_perfect_options
+            .iter()
+            .any(|options| options.output == output && options.checked.is_some())
+    }
+
+    /// How `output` plays held: what its setup saved, or the defaults.
+    pub fn bit_perfect_options(&self, output: &str) -> BitPerfectOptions {
+        self.bit_perfect_options
+            .iter()
+            .find(|options| options.output == output)
+            .cloned()
+            .unwrap_or_else(|| BitPerfectOptions {
+                output: output.to_owned(),
+                ..BitPerfectOptions::default()
+            })
+    }
+
+    /// Saves how an output plays held.
+    pub fn save_bit_perfect_options(&mut self, options: BitPerfectOptions) {
+        self.bit_perfect_options
+            .retain(|saved| saved.output != options.output);
+        self.bit_perfect_options.push(options);
+    }
+
+    /// Turns bit-perfect playback on or off for `output`, as its switch does. Android holds only
+    /// the output chosen, and it plays through Android's own routing while Rufin holds none: there
+    /// turning one on chooses it in place of the one held before, and turning it off gives the
+    /// output back to that routing.
+    pub fn turn_bit_perfect(&mut self, output: &str, on: bool) {
+        if cfg!(target_os = "android") {
+            if let Some(held) = self.audio_output.take() {
+                self.set_bit_perfect(&held, false);
+            }
+            if on {
+                self.audio_output = Some(output.to_owned());
+            }
+        }
+        self.set_bit_perfect(output, on);
     }
 
     /// Holds `output` for Rufin alone, or gives it back to the system.
@@ -365,18 +463,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_default_transition_migrates_to_gapless() {
-        let mode = serde_json::from_str::<PlaybackTransitionMode>(r#""Default""#)
-            .expect("deserialize the legacy transition mode");
-
-        assert_eq!(mode, PlaybackTransitionMode::Gapless);
-        assert_eq!(
-            serde_json::to_string(&mode).expect("serialize the migrated transition mode"),
-            r#""Gapless""#
-        );
+    fn saved_transition_modes_read_under_their_new_names() {
+        for (saved, mode, name) in [
+            ("Default", PlaybackTransitionMode::Off, "Off"),
+            ("Gapless", PlaybackTransitionMode::Off, "Off"),
+            ("Crossfade", PlaybackTransitionMode::Fixed, "Fixed"),
+            ("Adaptive", PlaybackTransitionMode::Adaptive, "Adaptive"),
+        ] {
+            let restored = serde_json::from_value::<PlaybackSettings>(
+                serde_json::json!({ "transition_mode": saved }),
+            )
+            .expect("restore a saved transition mode");
+            assert_eq!(restored.transition_mode, mode, "saved as {saved}");
+            let saved_again = serde_json::to_value(restored).expect("serialize the mode");
+            assert_eq!(saved_again["transition_mode"], name);
+        }
         assert_eq!(
             PlaybackSettings::default().transition_mode,
-            PlaybackTransitionMode::Gapless
+            PlaybackTransitionMode::Off
         );
     }
 
@@ -530,7 +634,6 @@ mod tests {
             loudness_normalization: LoudnessNormalization::EbuR128,
             loudness_normalization_scope: LoudnessNormalizationScope::Track,
             ebu_r128_target_lufs: -21.0,
-            write_ebu_r128_tags: true,
             ..PlaybackSettings::default()
         };
         let restored = serde_json::from_value::<PlaybackSettings>(
@@ -546,7 +649,6 @@ mod tests {
             LoudnessNormalizationScope::Track
         );
         assert_eq!(restored.ebu_r128_target_lufs, -21.0);
-        assert!(restored.write_ebu_r128_tags);
     }
 
     #[test]

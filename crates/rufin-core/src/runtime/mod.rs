@@ -23,10 +23,11 @@ pub use scrobbling::{
 };
 pub use source::SourceHandle;
 pub use storage::{CacheKind, CacheSummary, CacheUsage, StorageSummary};
-pub use waveform::WaveformProjection;
+pub use waveform::{WaveformProjection, waveform_bars};
 
 #[derive(Clone)]
 pub struct ProductHandles {
+    pub diagnostics: DiagnosticsHandle,
     pub settings: crate::SettingsHandle,
     pub appearance: tokio::sync::watch::Sender<std::collections::BTreeMap<String, String>>,
     pub backup: Arc<crate::backup::BackupOwner>,

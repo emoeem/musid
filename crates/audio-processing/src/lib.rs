@@ -1,39 +1,51 @@
-//! Audio decoding jobs and bounded signal processing shared by playback hosts.
+//! Audio work outside the playback engine: decoding jobs, analysis, effects, and Rufin's own
+//! transcoder (`transcode`), which encodes on this device to Opus, Vorbis, AAC, FLAC or MP3.
+//! Downloads, the stream cache, the cast relay and Rufin Connect transcode through it; a server
+//! that transcodes for itself is asked to in `sources`, and stream outputs encode in
+//! `playback-gstreamer`.
 
 use gst::prelude::*;
 use gstreamer as gst;
 use std::sync::OnceLock;
 
+mod analysis;
+pub use analysis::{
+    ANALYSIS_PASS, AnalyzedLoudness, AudioAnalysis, AudioFingerprint, Cues, FINGERPRINT_VERSION,
+    GatingBlocks, Measure, WAVEFORM_POINTS, analyze_audio, integrated_loudness,
+};
 mod decode;
 pub use decode::{ContentFailure, DecodeError, content_failure};
+mod dop;
+pub use dop::{DSD_SILENCE, DopPacker};
 pub mod effects;
-mod fingerprint;
-pub use fingerprint::{AudioFingerprint, FINGERPRINT_VERSION, fingerprint_audio};
 mod iec61937;
-pub use iec61937::{IEC61937_CODEC, IEC61937_CORE, Iec61937Framer};
-mod loudness;
+pub use iec61937::{IEC61937_CODEC, IEC61937_CORE, Iec61937Framer, iec61937_caps};
 mod media_input;
 mod payload_hash;
+mod speed;
 pub use media_input::{ResolvedStream, StreamWindow, TimeSeek};
 pub use payload_hash::payload_hash;
+pub use speed::PlainSpeed;
 #[cfg(target_os = "macos")]
 mod tls;
 mod transcode;
 mod video_frames;
+mod video_track;
 mod visualizer;
-mod waveform;
 
-pub use loudness::{
-    AnalyzedLoudness, LoudnessAnalysis, album_loudness, analyze_loudness_cancellable,
-};
 pub use transcode::{TranscodeOptions, TranscodedAudioReader, VisualizerFrame, transcode_audio};
 pub use video_frames::{video_cover, video_frames};
-pub use waveform::generate_waveform_peaks_cancellable;
+pub use video_track::holds_video_track;
 
 pub use visualizer::{
     VISUALIZER_BAND_COUNT, VisualizerFft, copy_audio_samples, copy_visualizer_samples,
     visualizer_frequency, visualizer_position,
 };
+
+/// The GStreamer in use, as it names itself: `GStreamer 1.28.6`.
+pub fn gstreamer_version() -> String {
+    gst::version_string().to_string()
+}
 
 /// Initialize GStreamer once before playback or waveform work starts.
 pub fn ensure_gstreamer_initialized() -> Result<(), String> {

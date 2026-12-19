@@ -24,6 +24,7 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import android.net.Uri
 import androidx.compose.runtime.*
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
@@ -38,6 +39,7 @@ import app.rufin.rufin.core.translate
 import app.rufin.rufin.ui.userMessage
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import java.io.File
 
 /** Keeps library paging, service binding and user actions across Activity recreation. */
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -47,7 +49,9 @@ class RufinConnection(application: Application) : AndroidViewModel(application) 
     /** A toast: a message, work along its bottom edge (`progress` null while the total is unknown), or an
      *  operation's card. */
     internal data class Notice(val message: String, val action: FeedbackAction? = null, val working: Boolean = false,
-        val progress: Float? = null, val operation: OperationFeedback? = null)
+        val progress: Float? = null, val operation: OperationFeedback? = null,
+        /** Something to take up: its action is filled. */
+        val offer: Boolean = false)
     /** A toast that stays until its owner clears it; tapping it hides it until then. */
     private data class Sticky(val key: String, val notice: Notice, val hidden: Boolean = false)
     private var transient by mutableStateOf<Notice?>(null)
@@ -58,6 +62,12 @@ class RufinConnection(application: Application) : AndroidViewModel(application) 
     /** Which toast shows: a new one opens its own window, over sheets and dialogs opened before it. */
     internal val toastKey: Any? get() = if (transient != null) transientSerial else sticky.lastOrNull { !it.hidden }?.key
     internal var controlNotifications = true
+    /** What a hardware key does while the shell shows; a row of Controls listening for its key takes it
+     *  first. */
+    internal var keys: HardwareKeys? = null
+    internal var keyCapture: ((android.view.KeyEvent) -> Boolean)? = null
+    /** Where a tap on the home screen asked the app to open, until the screen has gone there. */
+    internal var place by mutableStateOf<app.rufin.rufin.home.HomePlace?>(null)
     private var feedbackTimeout: Job? = null
     private fun showTransient(notice: Notice) {
         feedbackTimeout?.cancel()
@@ -76,6 +86,8 @@ class RufinConnection(application: Application) : AndroidViewModel(application) 
     internal fun showFeedback(failure: Throwable) = showFeedback(failure.userMessage())
     internal fun showOperation(feedback: OperationFeedback, action: FeedbackAction? = null) =
         showTransient(Notice(feedback.title, action, operation = feedback))
+    internal fun showOffer(feedback: OperationFeedback, action: FeedbackAction) =
+        showTransient(Notice(feedback.title, action, operation = feedback, offer = true))
     /** Shows `notice` until [clearSticky] with the same `key`; one with a new key goes over the others. */
     internal fun showSticky(key: String, notice: Notice) {
         val index = sticky.indexOfFirst { it.key == key }
@@ -151,6 +163,11 @@ class RufinConnection(application: Application) : AndroidViewModel(application) 
         private set
     var debugLogging by mutableStateOf(false)
         private set
+    /** The running build's version with the commit of a build past its release, once the runtime gives it. */
+    var buildVersion by mutableStateOf<String?>(null)
+        private set
+    /** Whether a copied, saved or shared log starts with the system information. */
+    var logSystemInformation by mutableStateOf(true)
     /** The committed preferences, followed once for every connection that shows them. */
     var preferences by mutableStateOf<app.rufin.rufin.shared.rufin_core.CommittedPreferences?>(null)
         private set
@@ -187,7 +204,8 @@ class RufinConnection(application: Application) : AndroidViewModel(application) 
         follow("startup") { startupError?.let { Notice(it, FeedbackAction(translate("Retry"), ::retryStartup)) } }
         // Pages that list the library wait for a switch, and the launch reopening it, with their own spinner.
         follow("source") {
-            sourceStatus?.takeUnless { sourceOperation is SourceOperation.Switching }?.let { status ->
+            // A switch shows on its loading page, and caching artwork and lyrics on Storage.
+            sourceStatus?.takeUnless { sourceOperation is SourceOperation.Switching || sourceOperation is SourceOperation.Downloading }?.let { status ->
                 val progress = sourceProgress
                 val total = progress?.total?.takeIf { it > 0UL }
                 Notice(status, working = true, progress = total?.let { (progress.completed.toFloat() / it.toFloat()).coerceIn(0f, 1f) })
@@ -218,6 +236,7 @@ class RufinConnection(application: Application) : AndroidViewModel(application) 
                 val settings = core.settings()
                 val preferenceChanges = settings.subscribePreferences()
                 debugLogging = core.debugLogging()
+                buildVersion = core.buildVersion()
                 try {
                     sources = withContext(Dispatchers.Default) { sourceChanges.next() }
                     sourceOperation = withContext(Dispatchers.Default) { operations.next() }
@@ -335,6 +354,20 @@ class RufinConnection(application: Application) : AndroidViewModel(application) 
         connectedService().addFolder(uri.toString())
     }
 
+    /** Finds the Local folder at [path] again where the person says it is: the same folder is read again,
+     *  another one takes its place. */
+    suspend fun locateFolder(path: String, uri: Uri) {
+        if (uri.toString() == path) {
+            getApplication<Application>().contentResolver.takePersistableUriPermission(uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            val local = sources?.sources?.firstOrNull { it.kind == "local" } ?: return
+            connectedService().runtime.value!!.getOrThrow().source().use { it.refreshSource(local.id, true) }
+            return
+        }
+        addFolderForSetup(uri)
+        connectedService().removeFolder(path)
+    }
+
     private fun retainGrant(uri: Uri, flags: Int) {
         if (flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0) {
             getApplication<Application>().contentResolver.takePersistableUriPermission(uri,
@@ -364,21 +397,50 @@ class RufinConnection(application: Application) : AndroidViewModel(application) 
         finally { debugLogging = core.debugLogging() }
     }
 
-    fun copyDiagnosticLog() = runAction {
+    /** The log as it is copied, saved and shared: with the system information while its switch is on, and
+     *  for the clipboard only the newest entries of `newestBytes`. */
+    private suspend fun diagnosticLog(newestBytes: ULong? = null): String {
         val core = connectedService().runtime.value!!.getOrThrow()
-        val contents = withContext(Dispatchers.IO) { core.diagnosticLog() }
+        val system = logSystemInformation
+        return withContext(Dispatchers.IO) { core.diagnosticLog(system, newestBytes) }
+    }
+
+    /** What a shared log starts with, for the Logs page to show before it is shared. */
+    suspend fun systemInformation(): String {
+        val core = connectedService().runtime.value!!.getOrThrow()
+        return withContext(Dispatchers.IO) { core.systemInformation() }
+    }
+
+    fun copyDiagnosticLog() = runAction {
+        // Android hands a clip over in one transaction of at most 1 MB, and its text takes two bytes a
+        // character there: the whole log, which Save and Share give, does not fit.
+        val contents = diagnosticLog(256uL * 1024uL)
         getApplication<Application>().getSystemService(ClipboardManager::class.java)
             .setPrimaryClip(ClipData.newPlainText("Rufin", contents))
     }
 
     fun saveDiagnosticLog(uri: Uri) = runAction {
-        val core = connectedService().runtime.value!!.getOrThrow()
+        val contents = diagnosticLog()
         withContext(Dispatchers.IO) {
-            val contents = core.diagnosticLog()
             val output = getApplication<Application>().contentResolver.openOutputStream(uri, "wt")
                 ?: error(translate("Could not save diagnostic log"))
             output.bufferedWriter().use { it.write(contents) }
         }
+    }
+
+    /** Opens Android's share sheet with the log as a file: it is too long for a message's text. */
+    fun shareDiagnosticLog() = runAction {
+        val contents = diagnosticLog()
+        val context = getApplication<Application>()
+        val uri = withContext(Dispatchers.IO) {
+            val file = File(File(context.cacheDir, "shared").apply { mkdirs() }, "rufin-debug.log")
+            file.writeText(contents)
+            FileProvider.getUriForFile(context, "${context.packageName}.share", file)
+        }
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        send.clipData = ClipData.newRawUri(null, uri)
+        context.startActivity(Intent.createChooser(send, translate("Share")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     fun refresh() = runAction {

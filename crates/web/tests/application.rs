@@ -1,7 +1,15 @@
+// This binary links the whole runtime with unwinding, so on macOS its unwind tables pass ld's
+// 16 MB compact-unwind limit and ld warns about it.
+#![allow(linker_messages)]
+
 use std::time::Duration;
 
 use playback::{BackendCommand, BackendError, BackendEvent, PlaybackBackend};
-use rufin_core::{app, diagnostics::Diagnostics, paths::Paths};
+use rufin_core::{
+    app,
+    diagnostics::{Build, Client, Diagnostics},
+    paths::Paths,
+};
 
 struct IdleBackend;
 
@@ -24,7 +32,11 @@ fn controller_http_api_and_browser_share_application_operations() {
         data: directory.path().join("data"),
         state: directory.path().join("state"),
     };
-    let (diagnostics, _stderr) = Diagnostics::install(paths.state_dir());
+    let (diagnostics, _stderr) = Diagnostics::install(
+        paths.state_dir(),
+        Build::new(env!("CARGO_PKG_VERSION"), "", "", Client::Headless),
+        false,
+    );
     app::with_runtime(|runtime| {
         let inputs = runtime
             .block_on(runtime.spawn(app::runtime_inputs(
@@ -61,7 +73,6 @@ fn controller_http_api_and_browser_share_application_operations() {
             inputs.products.settings.clone(),
             directory.path(),
         ));
-        inputs.receivers.visualizer.close();
         drop(inputs.receivers);
         inputs.products.playback.shutdown();
     })
@@ -307,7 +318,7 @@ async fn exercise_http_api(
     let address = listener.local_addr().unwrap();
     let base = format!("http://{address}/api");
     let token = "application-test-token";
-    let server = tokio::spawn(web::serve(listener, products.clone(), token.into()));
+    let server = tokio::spawn(web::serve(listener, products.clone(), token.into(), false));
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()
@@ -1408,7 +1419,7 @@ async fn exercise_browser_restart(products: rufin_core::runtime::ProductHandles)
             Some(socket) => socket,
             None => tokio::net::TcpListener::bind(address).await.unwrap(),
         };
-        let server = tokio::spawn(web::serve(socket, products.clone(), token.into()));
+        let server = tokio::spawn(web::serve(socket, products.clone(), token.into(), false));
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5))

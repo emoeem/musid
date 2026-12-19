@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use sqlx::SqliteConnection;
 
@@ -55,6 +55,19 @@ pub(crate) fn favorite(flags: u16) -> bool {
     } else {
         flags & NATIVE_FAVORITE_KNOWN != 0 && flags & NATIVE_FAVORITE != 0
     }
+}
+
+/// When the favorite a row shows was made, from the user's and the source's dates: none when
+/// it is not a favorite or the date is not known.
+pub(crate) fn favorited(flags: u16, [user, native]: [u32; 2]) -> Option<u32> {
+    if !favorite(flags) {
+        return None;
+    }
+    known(if flags & FAVORITE_KNOWN != 0 {
+        user
+    } else {
+        native
+    })
 }
 
 /// The rating a row shows, 1..100: the user's own, else the one its source reports. A zero
@@ -788,52 +801,61 @@ pub(crate) fn filter_text(filter: &str) -> String {
     names::folded(filter.trim()).chars().take(256).collect()
 }
 
-impl Context<'_> {
-    /// Whether a track's title, artist, album, comment and year, one of its album artists or
-    /// one of its tags, as its genres are, hold a filter or Search term.
-    pub(crate) fn track_holds(&self, record: &TrackRec, text: &str, word: bool) -> bool {
+impl<'a> Context<'a> {
+    /// The texts a filter or Search term is looked for in a track: its title, artist, album
+    /// and comment, its album artists' names and its tags', as its genres are.
+    pub(crate) fn track_texts(&self, record: &TrackRec) -> Vec<&'a str> {
         let snapshot = self.snapshot;
-        let parts = [
+        let mut texts = [
             record.title,
             record.artist,
             record.album_title,
             record.comment,
-        ];
-        let parts = parts.map(|part| snapshot.text(part));
-        let named = |name| holds(&[snapshot.text(name)], None, text, word);
-        holds(&parts, year_of(record.year), text, word)
-            || self.album_artists(record).iter().any(|slot| {
-                snapshot
-                    .artists
-                    .live(*slot)
-                    .is_some_and(|artist| named(artist.name))
-            })
-            || self
-                .track_tags(record)
-                .any(|slot| snapshot.tags.live(slot).is_some_and(|tag| named(tag.name)))
+        ]
+        .map(|part| snapshot.text(part))
+        .to_vec();
+        texts.extend(
+            (self.album_artists(record).iter())
+                .filter_map(|slot| snapshot.artists.live(*slot))
+                .map(|artist| snapshot.text(artist.name)),
+        );
+        texts.extend(
+            self.track_tags(record)
+                .filter_map(|slot| snapshot.tags.live(slot))
+                .map(|tag| snapshot.text(tag.name)),
+        );
+        texts
     }
 
-    /// Whether an album's title and artist, its year, or a credited artist or tag holds a
-    /// filter or Search term.
-    pub(crate) fn album_holds(&self, record: &AlbumRec, text: &str, word: bool) -> bool {
+    /// The texts a filter or Search term is looked for in an album: its title and artist, and
+    /// its credited artists' and tags' names.
+    pub(crate) fn album_texts(&self, record: &AlbumRec) -> Vec<&'a str> {
         let snapshot = self.snapshot;
-        let named = |name| holds(&[snapshot.text(name)], None, text, word);
         let runs = snapshot.album_runs(record);
-        holds(
-            &[snapshot.text(record.title), snapshot.text(record.artist)],
-            None,
-            text,
-            word,
-        ) || year_of(record.year).is_some_and(|year| year.to_string() == text)
-            || runs[0].iter().any(|slot| {
-                snapshot
-                    .artists
-                    .live(*slot)
-                    .is_some_and(|artist| named(artist.name))
-            })
-            || runs[1]
-                .iter()
-                .any(|slot| snapshot.tags.live(*slot).is_some_and(|tag| named(tag.name)))
+        let mut texts = vec![snapshot.text(record.title), snapshot.text(record.artist)];
+        texts.extend(
+            (runs[0].iter())
+                .filter_map(|slot| snapshot.artists.live(*slot))
+                .map(|artist| snapshot.text(artist.name)),
+        );
+        texts.extend(
+            (runs[1].iter())
+                .filter_map(|slot| snapshot.tags.live(*slot))
+                .map(|tag| snapshot.text(tag.name)),
+        );
+        texts
+    }
+
+    /// Whether one of a track's texts or its year holds a filter or Search term.
+    pub(crate) fn track_holds(&self, record: &TrackRec, text: &str, word: bool) -> bool {
+        (self.track_texts(record).iter()).any(|part| holds(&[part], None, text, word))
+            || year_of(record.year).is_some_and(|year| holds(&[], Some(year), text, word))
+    }
+
+    /// Whether one of an album's texts holds a filter or Search term, or its year is it.
+    pub(crate) fn album_holds(&self, record: &AlbumRec, text: &str, word: bool) -> bool {
+        (self.album_texts(record).iter()).any(|part| holds(&[part], None, text, word))
+            || year_of(record.year).is_some_and(|year| year.to_string() == text)
     }
 }
 
@@ -845,6 +867,16 @@ fn nulls_last<T: Ord>(left: Option<T>, right: Option<T>, descending: bool) -> Or
         (Some(_), None) => Ordering::Less,
         (Some(left), Some(right)) => directed(left.cmp(&right), descending),
     }
+}
+
+/// The Date favorited order of two rows' favorite and its date: dated favorites by date, then
+/// favorites without a date, then the rest, in either direction.
+fn by_favorited(
+    (left, left_at): (bool, Option<u32>),
+    (right, right_at): (bool, Option<u32>),
+    descending: bool,
+) -> Ordering {
+    nulls_last(left_at, right_at, descending).then(right.cmp(&left))
 }
 
 fn directed(order: Ordering, descending: bool) -> Ordering {
@@ -869,6 +901,8 @@ struct Sorted<'a> {
     album: Option<AlbumSort<'a>>,
     /// The first artist's, the album artist's or the genre's sort text, for those sorts.
     text: Option<Cow<'a, str>>,
+    /// What a sort by a field analysis measures compares; none where the track has no value.
+    measured: Option<u64>,
 }
 
 impl Context<'_> {
@@ -917,6 +951,21 @@ impl Context<'_> {
                     .source_key(record.source)
                     .and_then(|key| snapshot.source(key))
                     .map(|source| Cow::Owned(source.name.to_lowercase())),
+                _ => None,
+            },
+            measured: match sort {
+                S::Bpm => snapshot.bpm(member.0, record).map(u64::from),
+                S::LoudnessRange | S::Integrity | S::DecodedLength => {
+                    let measured = snapshot.measured(member.0);
+                    match sort {
+                        // In thousandths of a LU.
+                        S::LoudnessRange => {
+                            (measured.loudness_range).map(|range| (range * 1000.0).round() as u64)
+                        }
+                        S::Integrity => measured.integrity.map(|outcome| outcome.stored() as u64),
+                        _ => measured.decoded_micros,
+                    }
+                }
                 _ => None,
             },
             album,
@@ -1018,13 +1067,22 @@ fn compare_tracks(
             measured(u32::from(right.channels)),
             descending,
         ),
-        S::Bpm => nulls_last(
-            (left.bpm != u16::MAX).then_some(left.bpm),
-            (right.bpm != u16::MAX).then_some(right.bpm),
-            descending,
-        ),
+        S::Bpm | S::LoudnessRange | S::Integrity | S::DecodedLength => {
+            nulls_last(a.measured, b.measured, descending)
+        }
         S::Duration => first(left.duration_ms.cmp(&right.duration_ms)),
         S::Favorite => first(favorite(left.flags).cmp(&favorite(right.flags))),
+        S::DateFavorited => by_favorited(
+            (
+                favorite(left.flags),
+                favorited(left.flags, [left.favorited, left.native_favorited]),
+            ),
+            (
+                favorite(right.flags),
+                favorited(right.flags, [right.favorited, right.native_favorited]),
+            ),
+            descending,
+        ),
         S::AlbumCount | S::SongCount => Ordering::Equal,
         _ => return first(text).then(key),
     };
@@ -1357,6 +1415,7 @@ impl Context<'_> {
             && (!filters.favorites || favorite(record.flags))
             && (!filters.downloaded || record.flags & DOWNLOADED != 0)
             && (!filters.videos || record.flags & (VIDEO | VIDEO_PAIR) != 0)
+            && (!filters.no_album || self.album_of(record).is_none())
             && (filters.genres.is_empty() || self.track_tags(record).any(|slot| kept.genre(slot)))
             && kept.facts(
                 record.year,
@@ -1533,6 +1592,7 @@ struct ListRow<'a> {
     totals: Totals,
     rating: Option<u8>,
     favorite: bool,
+    favorited: Option<u32>,
     /// Albums: year, release, added and the first artist's and genre's sort texts.
     year: Option<i16>,
     release: Option<u32>,
@@ -1550,6 +1610,7 @@ impl ListRow<'_> {
             totals: Totals::default(),
             rating: None,
             favorite: false,
+            favorited: None,
             year: None,
             release: None,
             added: None,
@@ -1586,6 +1647,11 @@ fn compare_albums(
         S::PlayCount => directed(a.totals.plays.cmp(&b.totals.plays), descending),
         S::UserRating => nulls_last(a.rating, b.rating, descending),
         S::Favorite => directed(a.favorite.cmp(&b.favorite), descending),
+        S::DateFavorited => by_favorited(
+            (a.favorite, a.favorited),
+            (b.favorite, b.favorited),
+            descending,
+        ),
         S::SongCount => directed(a.totals.tracks.cmp(&b.totals.tracks), descending),
         S::Duration => directed(a.totals.duration.cmp(&b.totals.duration), descending),
         _ => Ordering::Equal,
@@ -1612,6 +1678,11 @@ fn compare_named(
         S::LastPlayed => nulls_last(a.totals.last_played, b.totals.last_played, descending),
         S::UserRating => nulls_last(a.rating, b.rating, descending),
         S::Favorite => directed(a.favorite.cmp(&b.favorite), descending),
+        S::DateFavorited => by_favorited(
+            (a.favorite, a.favorited),
+            (b.favorite, b.favorited),
+            descending,
+        ),
         _ => Ordering::Equal,
     };
     order.then(text).then(key)
@@ -1880,6 +1951,7 @@ impl Context<'_> {
         row.totals = totals;
         row.rating = rating(record.rating, record.native_rating);
         row.favorite = favorite(record.flags);
+        row.favorited = favorited(record.flags, [record.favorited, record.native_favorited]);
         row.year = year_of(record.year);
         row.release = release_of(record.release);
         row.added = known(record.added);
@@ -1994,6 +2066,8 @@ impl Context<'_> {
                         row.totals = totals;
                         row.rating = rating(record.rating, record.native_rating);
                         row.favorite = favorite(record.flags);
+                        row.favorited =
+                            favorited(record.flags, [record.favorited, record.native_favorited]);
                         rows.push(row);
                     }
                 }
@@ -2144,7 +2218,7 @@ impl Context<'_> {
                 (record.comment != StrId::NONE)
                     .then(|| Cow::Borrowed(snapshot.text(record.comment))),
             ),
-            F::Bpm => Fact::Number((record.bpm != u16::MAX).then_some(i64::from(record.bpm))),
+            F::Bpm => Fact::Number(snapshot.bpm(slot, record).map(i64::from)),
             F::Year => Fact::Number(year_of(record.year).map(i64::from)),
             F::DateAdded => Fact::Date(known(record.added).and_then(date_text)),
             F::Favorite => Fact::Number(Some(i64::from(favorite(record.flags)))),
@@ -2322,7 +2396,11 @@ impl Context<'_> {
         use crate::SmartPlaylistRuleField as F;
         use crate::SmartPlaylistSort as S;
         let snapshot = self.snapshot;
-        let text = |id: StrId| Some(SortValue::Text(snapshot.text(id).to_owned()));
+        // No album or artist goes last, as in track lists.
+        let text = |id: StrId| {
+            let text = snapshot.text(id);
+            (!text.is_empty()).then(|| SortValue::Text(text.to_owned()))
+        };
         match definition.sort_field {
             S::Title => Some(SortValue::Text(snapshot.track_sort(record).into_owned())),
             S::Duration => Some(SortValue::Number(i64::from(record.duration_ms))),
@@ -2330,7 +2408,7 @@ impl Context<'_> {
             S::Album => text(record.album_title),
             S::Year => year_of(record.year).map(|year| SortValue::Number(i64::from(year))),
             S::DateAdded => known(record.added).map(|added| SortValue::Number(i64::from(added))),
-            S::Bpm => (record.bpm != u16::MAX).then_some(SortValue::Number(i64::from(record.bpm))),
+            S::Bpm => (snapshot.bpm(slot, record)).map(|bpm| SortValue::Number(i64::from(bpm))),
             S::Rating => rating(record.rating, record.native_rating)
                 .map(|rating| SortValue::Number(i64::from(rating))),
             S::LastPlayed => self
@@ -2499,7 +2577,7 @@ pub(crate) struct Views {
 }
 
 impl Views {
-    /// Lets go of the kept orders, after a playlist draft changed what one of them shows.
+    /// Lets go of the kept orders; the next read of each orders again.
     pub(crate) fn forget_orders(&mut self) {
         self.orders.clear();
     }
@@ -2539,7 +2617,12 @@ impl MemberRead {
             _ => [
                 self.filters.favorites
                     || self.filters.rating.is_some()
-                    || matches!(sort, LibraryField::Favorite | LibraryField::UserRating),
+                    || matches!(
+                        sort,
+                        LibraryField::Favorite
+                            | LibraryField::DateFavorited
+                            | LibraryField::UserRating
+                    ),
                 sort.activity_sensitive() || matches!(self.collection, Collection::History { .. }),
                 self.filters.downloaded,
                 matches!(self.collection, Collection::Playlist(_)),
@@ -2572,7 +2655,12 @@ impl ListRead {
             _ => [
                 self.filters.favorites
                     || self.filters.rating.is_some()
-                    || matches!(sort, LibraryField::Favorite | LibraryField::UserRating),
+                    || matches!(
+                        sort,
+                        LibraryField::Favorite
+                            | LibraryField::DateFavorited
+                            | LibraryField::UserRating
+                    ),
                 sort.activity_sensitive(),
                 false,
                 false,
@@ -2642,10 +2730,8 @@ fn masked(stamps: [u64; 5], depends: Depends) -> [u64; 5] {
 }
 
 impl Catalog {
-    pub(crate) fn views(&self) -> std::sync::MutexGuard<'_, Views> {
-        self.views_lock()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    pub(crate) fn views(&self) -> parking_lot::MutexGuard<'_, Views> {
+        self.views_lock().lock()
     }
 
     /// Totals without plays and borrowed pictures of the current facts, in music folder
@@ -2762,6 +2848,12 @@ impl Catalog {
         while total > ORDER_BUDGET && views.orders.len() > 1 {
             total -= views.orders.remove(0).0.bytes();
         }
+    }
+
+    /// Lets go of the kept orders while no page needs them, as when a client's screens are
+    /// hidden.
+    pub fn forget_orders(&self) {
+        self.views().forget_orders();
     }
 
     /// The cached order while what it depends on is unchanged, else built. A connection is

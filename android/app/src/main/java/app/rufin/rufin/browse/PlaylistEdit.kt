@@ -199,7 +199,7 @@ internal class PlaylistEdit(
         val source = model.sourceOwner ?: error(translate("The connection no longer exists"))
         library.savePlaylistDraft(playlist)
         if (files?.link != null) library.updatePlaylistFileOptions(playlist, autoRefresh, autoSave, pathMode)
-        updatePlaylist(source, playlist, name.text.toString().trim().takeIf { it != savedName }, public?.takeIf { it != savedPublic }, picture.change)
+        updatePlaylist(source, playlist, name.text.toString().trim().takeIf { it != savedName }, public?.takeIf { it != savedPublic }, picture.change, null)
         picture.clear()
         savedName = name.text.toString().trim()
         name.setTextAndPlaceCursorAtEnd(savedName)
@@ -419,7 +419,7 @@ internal fun PlaylistEditHost(edit: PlaylistEdit, model: RufinConnection, player
         try {
             val read = mutableListOf<BrowseItem>()
             while (true) {
-                val rows = view.rows(read.size.toULong(), 256u, false).also { it.reading.close() }.rows
+                val rows = view.rows(read.size.toULong(), 256u, null).also { it.reading.close() }.rows
                 rows.forEach { read += BrowseItem(it, read.size.toULong(), view) }
                 if (rows.size < 256) break
             }
@@ -915,7 +915,7 @@ private fun PlaceHere(label: String, enabled: Boolean, onClick: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun <T> PlaylistChoice(title: String, values: List<T>, selected: T, label: (T) -> String, enabled: Boolean, choose: (T) -> Unit) {
+internal fun <T> PlaylistChoice(title: String, values: List<T>, selected: T, label: (T) -> String, enabled: Boolean, choose: (T) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, style = MaterialTheme.typography.titleSmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -9,7 +9,7 @@ use super::*;
 use crate::{LocalFileKind, LocalFileState, LocalFileWrite, LocalLocatorWrite, TrackObservation};
 use sqlx::{QueryBuilder, Sqlite};
 
-const FILE_COLUMNS: &str = "path,root,relative_path,kind,size_bytes,mtime_ns,device_id,inode,birth_ns,native_id,revision,picture_index,artist_pictures,parse_version,state";
+const FILE_COLUMNS: &str = "path,root,relative_path,kind,size_bytes,mtime_ns,device_id,inode,birth_ns,native_id,revision,access_uri,picture_index,artist_pictures,parse_version,state";
 
 /// The walk order key: '/' sorts before every other character, so a directory's subtree
 /// follows it directly, as a depth-first walk of name-sorted listings visits it.
@@ -149,12 +149,16 @@ impl super::Observation<'_> {
                 .iter()
                 .map(|file| (&file.path, &file.root, &file.relative_path))
                 .collect::<Vec<_>>();
+            let rows = serde_json::to_string(&rows)?;
+            let ties: Vec<(String, String)> = sqlx::query_as("SELECT path,playlist_identity FROM files WHERE source_key=?1 AND playlist_identity IS NOT NULL AND(path,root,relative_path) IN(SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]') FROM json_each(?2))")
+                .bind(source).bind(&rows).fetch_all(write.connection().await?).await?;
+            self.playlist_ties.extend(ties);
             removed = sqlx::query_scalar("DELETE FROM files WHERE source_key=?1 AND(path,root,relative_path) IN(SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]') FROM json_each(?2)) RETURNING path")
-                .bind(source).bind(serde_json::to_string(&rows)?).fetch_all(write.connection().await?).await?;
+                .bind(source).bind(&rows).fetch_all(write.connection().await?).await?;
         }
         for page in batch.files.chunks(128) {
             let mut query = QueryBuilder::<Sqlite>::new(
-                "INSERT INTO files(source_key,path,root,relative_path,kind,size_bytes,mtime_ns,device_id,inode,birth_ns,native_id,revision,picture_index,artist_pictures,parse_version,state) ",
+                "INSERT INTO files(source_key,path,root,relative_path,kind,size_bytes,mtime_ns,device_id,inode,birth_ns,native_id,revision,access_uri,picture_index,artist_pictures,parse_version,state) ",
             );
             query.push_values(page, |mut row, file| {
                 row.push_bind(source)
@@ -169,12 +173,13 @@ impl super::Observation<'_> {
                     .push_bind(file.birth_ns)
                     .push_bind(&file.native_id)
                     .push_bind(&file.revision)
+                    .push_bind(&file.access_uri)
                     .push_bind(file.picture_index)
                     .push_bind(&file.artist_pictures)
                     .push_bind(file.parse_version)
                     .push_bind(file.state);
             });
-            query.push(" ON CONFLICT(source_key,path) DO UPDATE SET root=excluded.root,relative_path=excluded.relative_path,kind=excluded.kind,size_bytes=excluded.size_bytes,mtime_ns=excluded.mtime_ns,device_id=excluded.device_id,inode=excluded.inode,birth_ns=excluded.birth_ns,native_id=excluded.native_id,revision=excluded.revision,picture_index=excluded.picture_index,artist_pictures=excluded.artist_pictures,parse_version=excluded.parse_version,state=excluded.state");
+            query.push(" ON CONFLICT(source_key,path) DO UPDATE SET root=excluded.root,relative_path=excluded.relative_path,kind=excluded.kind,size_bytes=excluded.size_bytes,mtime_ns=excluded.mtime_ns,device_id=excluded.device_id,inode=excluded.inode,birth_ns=excluded.birth_ns,native_id=excluded.native_id,revision=excluded.revision,access_uri=excluded.access_uri,picture_index=excluded.picture_index,artist_pictures=excluded.artist_pictures,parse_version=excluded.parse_version,state=excluded.state");
             query.build().execute(write.connection().await?).await?;
         }
         if !batch.identities.is_empty() {
@@ -189,11 +194,22 @@ impl super::Observation<'_> {
                         f.birth_ns,
                         &f.native_id,
                         &f.revision,
+                        &f.access_uri,
                     )
                 })
                 .collect::<Vec<_>>();
-            sqlx::query("UPDATE files SET device_id=json_extract(item.value,'$[1]'),inode=json_extract(item.value,'$[2]'),birth_ns=json_extract(item.value,'$[3]'),native_id=json_extract(item.value,'$[4]'),revision=json_extract(item.value,'$[5]') FROM json_each(?2) item WHERE files.source_key=?1 AND files.path=json_extract(item.value,'$[0]')")
+            sqlx::query("UPDATE files SET device_id=json_extract(item.value,'$[1]'),inode=json_extract(item.value,'$[2]'),birth_ns=json_extract(item.value,'$[3]'),native_id=json_extract(item.value,'$[4]'),revision=json_extract(item.value,'$[5]'),access_uri=json_extract(item.value,'$[6]') FROM json_each(?2) item WHERE files.source_key=?1 AND files.path=json_extract(item.value,'$[0]')")
                 .bind(source).bind(serde_json::to_string(&rows)?).execute(write.connection().await?).await?;
+        }
+        // A playlist file that moved is still its playlist's file.
+        let moved = batch
+            .renames
+            .iter()
+            .filter_map(|(old, new)| Some((new, self.playlist_ties.get(old)?)))
+            .collect::<Vec<_>>();
+        if !moved.is_empty() {
+            sqlx::query("UPDATE files SET playlist_identity=json_extract(item.value,'$[1]') FROM json_each(?2) item WHERE files.source_key=?1 AND files.path=json_extract(item.value,'$[0]') AND files.playlist_identity IS NULL")
+                .bind(source).bind(serde_json::to_string(&moved)?).execute(write.connection().await?).await?;
         }
         if !batch.inputs.is_empty() {
             sqlx::query("INSERT INTO file_inputs(file_key,position,path) SELECT cue.file_key,CAST(input.key AS INTEGER),input.value FROM json_each(?2) requested JOIN files cue ON cue.source_key=?1 AND cue.path=json_extract(requested.value,'$[0]') CROSS JOIN json_each(json_extract(requested.value,'$[1]')) input")
@@ -320,6 +336,33 @@ impl super::Observation<'_> {
         Ok(released)
     }
 
+    /// Folds each track a playlist names by a place on storage, or by a document, into the
+    /// library track of the file a folder holds there: `aliases` pairs the two URIs. The copy
+    /// once imported for the old track is no longer kept listed.
+    pub async fn relink_tracks(&mut self, aliases: &[(String, String)]) -> LibraryResult<()> {
+        if aliases.is_empty() {
+            return Ok(());
+        }
+        let mut write = self.write().await?;
+        let mut touched = Touched::default();
+        let aliases = serde_json::to_string(aliases)?;
+        let merged: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT requested.value->>0,track.media_uri,track.object_id FROM json_each(?1) requested
+             CROSS JOIN tracks track ON track.media_uri=requested.value->>1
+             WHERE track.object_id IS NOT NULL AND requested.value->>0<>track.media_uri",
+        )
+        .bind(&aliases)
+        .fetch_all(write.connection().await?)
+        .await?;
+        merge_local_file_uris_on(&mut write, &merged, &mut touched).await?;
+        sqlx::query("DELETE FROM local_locators WHERE origin='import' AND media_uri IN(SELECT value->>0 FROM json_each(?1))")
+            .bind(serde_json::to_string(&merged.iter().map(|(previous, _, _)| [previous]).collect::<Vec<_>>())?)
+            .execute(write.connection().await?)
+            .await?;
+        super::merge::resolve(&mut write, &mut touched).await?;
+        self.commit(write).await
+    }
+
     /// Import locators for a playlist's tracks outside the `configured` roots, which keep them
     /// listed. A track inside a root hides and returns with its folder, entries kept.
     pub async fn record_imported_files(
@@ -424,9 +467,10 @@ pub(super) async fn move_user_state(
     for current in current {
         states.extend(
             sqlx::query_as::<_, super::write::StateRow>(sqlx::AssertSqlSafe(format!(
-                "INSERT INTO user_state(media_uri,favorite,rating,changed_at)
-                SELECT ?2,favorite,rating,changed_at FROM user_state WHERE media_uri=?1
+                "INSERT INTO user_state(media_uri,favorite,rating,changed_at,favorited_at)
+                SELECT ?2,favorite,rating,changed_at,favorited_at FROM user_state WHERE media_uri=?1
                 ON CONFLICT(media_uri) DO UPDATE SET
+                    favorited_at=iif(user_state.favorite IS NULL,excluded.favorited_at,user_state.favorited_at),
                     favorite=COALESCE(user_state.favorite,excluded.favorite),
                     rating=COALESCE(user_state.rating,excluded.rating)
                 WHERE (user_state.favorite IS NULL AND excluded.favorite IS NOT NULL)
@@ -588,7 +632,10 @@ pub(super) async fn merge_local_file_uris_on(
                 .source_path
                 .or_else(|| previous_track.source_path.clone());
             let state = &mut canonical.state;
-            state.favorite = state.favorite.or(previous_track.state.favorite);
+            if state.favorite.is_none() {
+                state.favorite = previous_track.state.favorite;
+                state.favorited_at = previous_track.state.favorited_at;
+            }
             state.rating = state.rating.or(previous_track.state.rating);
             state.play_count = state.play_count.or(previous_track.state.play_count);
             state.last_played = state.last_played.or(previous_track.state.last_played);

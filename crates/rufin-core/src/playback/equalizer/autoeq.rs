@@ -1,7 +1,8 @@
 //! AutoEQ's recommended headphone profiles: the list, its search and a profile's filters.
 
+use parking_lot::Mutex;
 use serde::Serialize;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 const RESULTS: &str = "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results";
@@ -64,7 +65,11 @@ fn parse(text: &str) -> Vec<Entry> {
         .collect()
 }
 
-async fn fetch(url: &str) -> Result<String, String> {
+/// AutoEQ's file at `url`; nothing goes online in private mode.
+async fn fetch(url: &str, private: bool) -> Result<String, String> {
+    if private {
+        return Err(localization::tr("Private mode is on"));
+    }
     let response = crate::stations::client()?
         .get(url)
         .timeout(Duration::from_secs(30))
@@ -79,9 +84,9 @@ async fn fetch(url: &str) -> Result<String, String> {
 }
 
 /// The list, read once per run from a week-old copy at most; AutoEQ's own copy otherwise,
-/// and the old one when AutoEQ cannot be reached.
-async fn list() -> Result<Arc<Vec<Entry>>, String> {
-    if let Some(list) = LIST.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+/// and the old one when AutoEQ cannot be reached or private mode is on.
+async fn list(private: bool) -> Result<Arc<Vec<Entry>>, String> {
+    if let Some(list) = LIST.lock().clone() {
         return Ok(list);
     }
     let file = crate::paths::project_cache_dir().map(|cache| cache.join(CACHE_FILE));
@@ -96,7 +101,7 @@ async fn list() -> Result<Arc<Vec<Entry>>, String> {
     });
     let text = match cached {
         Some((text, true)) => text,
-        cached => match fetch(&format!("{RESULTS}/README.md")).await {
+        cached => match fetch(&format!("{RESULTS}/README.md"), private).await {
             Ok(text) => {
                 if let Some(file) = &file {
                     let _ = std::fs::create_dir_all(file.parent().unwrap_or(file));
@@ -111,13 +116,13 @@ async fn list() -> Result<Arc<Vec<Entry>>, String> {
     if list.is_empty() {
         return Err("AutoEQ's headphone list could not be read".into());
     }
-    *LIST.lock().unwrap_or_else(|e| e.into_inner()) = Some(list.clone());
+    *LIST.lock() = Some(list.clone());
     Ok(list)
 }
 
 /// Headphones whose names hold every word of `query`, closest names first.
-pub(super) async fn search(query: &str) -> Result<Vec<AutoEqHeadphone>, String> {
-    let list = list().await?;
+pub(super) async fn search(query: &str, private: bool) -> Result<Vec<AutoEqHeadphone>, String> {
+    let list = list(private).await?;
     let words: Vec<_> = query
         .split_whitespace()
         .map(key)
@@ -140,21 +145,24 @@ pub(super) async fn search(query: &str) -> Result<Vec<AutoEqHeadphone>, String> 
 }
 
 /// Whether AutoEQ has a headphone named like the output `name`.
-pub(super) async fn knows(name: &str) -> Result<bool, String> {
+pub(super) async fn knows(name: &str, private: bool) -> Result<bool, String> {
     let name = key(name);
     if name.len() < 4 || GENERIC.contains(&name.as_str()) {
         return Ok(false);
     }
-    Ok(list().await?.iter().any(|entry| entry.key.contains(&name)))
+    Ok(list(private)
+        .await?
+        .iter()
+        .any(|entry| entry.key.contains(&name)))
 }
 
 /// The headphone's profile as an Equalizer APO file.
-pub(super) async fn profile(headphone: &AutoEqHeadphone) -> Result<String, String> {
+pub(super) async fn profile(headphone: &AutoEqHeadphone, private: bool) -> Result<String, String> {
     let folder = headphone.path.rsplit('/').next().unwrap_or_default();
-    fetch(&format!(
-        "{RESULTS}/{}/{folder}%20ParametricEQ.txt",
-        headphone.path
-    ))
+    fetch(
+        &format!("{RESULTS}/{}/{folder}%20ParametricEQ.txt", headphone.path),
+        private,
+    )
     .await
 }
 

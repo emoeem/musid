@@ -58,8 +58,8 @@ jobs:
       - name: Run Rust tests
         run: >-
           scripts/container run none
-          cargo nextest run --config-file nextest.toml --workspace --all-targets --locked
-          --features app-identity/development --test-threads 4
+          cargo test --workspace --all-targets --locked
+          --features app-identity/development -- --test-threads 4
 
   packages:
     name: Linux package scripts

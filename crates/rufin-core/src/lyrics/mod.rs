@@ -1,8 +1,9 @@
 //! One current lyrics document and its user operations.
 
+use parking_lot::Mutex;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_channel::Sender;
@@ -176,7 +177,7 @@ enum LyricsAuthority {
 
 pub struct LyricsService {
     dictionary_directory: PathBuf,
-    dictionary_status: Mutex<::lyrics::JapaneseDictionaryStatus>,
+    dictionary_status: tokio::sync::watch::Sender<::lyrics::JapaneseDictionaryStatus>,
     catalog: Catalog,
     source_owner: Arc<crate::source::SourceOwner>,
     /// The waveform the lyrics editor shows, held while it is open.
@@ -211,7 +212,9 @@ impl LyricsService {
     ) -> Arc<Self> {
         let service = Arc::new(Self {
             dictionary_directory,
-            dictionary_status: Mutex::new(::lyrics::JapaneseDictionaryStatus::Idle),
+            dictionary_status: tokio::sync::watch::Sender::new(
+                ::lyrics::JapaneseDictionaryStatus::Idle,
+            ),
             catalog,
             source_owner,
             waveform,
@@ -251,8 +254,8 @@ impl LyricsService {
                 let Some(service) = edited.upgrade() else {
                     return;
                 };
-                if let Some((uri, text)) = edit {
-                    service.accept_edited(&uri, &text).await;
+                if let Some(edit) = edit {
+                    service.accept_edited(edit).await;
                 }
             }
         });
@@ -284,10 +287,7 @@ impl LyricsService {
         let mut follow = None;
         let (event, write_check) =
             {
-                let mut state = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut state = self.state.lock();
                 if let Some(current) = state.current.as_ref().filter(|current| {
                     context.media.live.is_some()
                         && current.context.media.id.media_uri == context.media.id.media_uri
@@ -343,7 +343,6 @@ impl LyricsService {
         let kept = self
             .state
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
             .current
             .as_ref()
             .filter(|current| current.context.media.id.media_uri == context.media.id.media_uri)
@@ -357,7 +356,7 @@ impl LyricsService {
                 .await
                 .ok()??,
         );
-        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = self.state.lock();
         if let Some(current) = state.current.as_mut().filter(|current| {
             current.context.playable.is_none()
                 && current.context.media.id.media_uri == context.media.id.media_uri
@@ -393,10 +392,7 @@ impl LyricsService {
             let uri = &context.media.id.media_uri;
             let writable = service.save_target(uri).await.is_some();
             let event = {
-                let mut state = service
-                    .state
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut state = service.state.lock();
                 let Some(current) = state
                     .current
                     .as_mut()
@@ -418,7 +414,6 @@ impl LyricsService {
         let current = self
             .state
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .current
             .as_ref()
             .map(|current| current.context.clone());
@@ -433,15 +428,21 @@ impl LyricsService {
             reading_preferences(&before.preferences) != reading_preferences(&settings.preferences);
         let release_reader =
             !settings.preferences.show_furigana && !settings.preferences.show_romanization;
+        // Private mode held back the dictionary's download: shown lyrics ask for it again.
+        let dictionary_allowed = !current.ui.private()
+            && self.dictionary_changed(|status| {
+                (*status == JapaneseDictionaryStatus::Private)
+                    .then_some(JapaneseDictionaryStatus::Idle)
+            });
         self.apply_settings(
             before,
             previous.ui.private(),
             settings,
             current.ui.private(),
         );
-        if readings_changed {
+        if readings_changed || dictionary_allowed {
             self.refresh_current();
-            if release_reader {
+            if readings_changed && release_reader {
                 self.runtime
                     .spawn_blocking(::lyrics::release_japanese_reader);
             }
@@ -456,10 +457,7 @@ impl LyricsService {
         private_mode: bool,
     ) {
         let restart = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.state.lock();
             let current = state.current.as_ref().map(|current| {
                 (
                     current.context.media.id.clone(),
@@ -515,10 +513,7 @@ impl LyricsService {
 
     fn clear(&self) {
         self.next_request.fetch_add(1, Ordering::AcqRel);
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self.state.lock();
         cancel_current_work(&mut state);
         state.current = None;
         state.search = None;
@@ -529,10 +524,7 @@ impl LyricsService {
     fn load(self: &Arc<Self>, media_id: CurrentMediaId) {
         let prepared = {
             let settings = self.settings();
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.state.lock();
             let Some(track_id) = state
                 .current
                 .as_ref()
@@ -593,7 +585,7 @@ impl LyricsService {
     fn launch_current(self: &Arc<Self>, request: LyricsRequest, use_cache: bool) {
         let id = request.id;
         let (event, visible) = {
-            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let state = self.state.lock();
             let Some(current) = state
                 .current
                 .as_ref()
@@ -614,7 +606,7 @@ impl LyricsService {
             }
             service.resolve_current(request, use_cache).await;
         });
-        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = self.state.lock();
         if state
             .current
             .as_ref()
@@ -755,16 +747,11 @@ impl LyricsService {
                 }
                 return true;
             }
-            if prefer_fallback(&mut fallback.document, document, &request.plan) {
+            if let Some(document) = prefer_fallback(&mut fallback.document, document, &request.plan)
+            {
+                let document = Arc::new(document.clone());
                 fallback.from_cache = true;
-                let _ = self
-                    .accept_bundle(
-                        request.id,
-                        Arc::new(fallback.document.as_ref().expect("fallback").clone()),
-                        false,
-                        false,
-                    )
-                    .await;
+                let _ = self.accept_bundle(request.id, document, false, false).await;
             }
             return false;
         }
@@ -899,16 +886,10 @@ impl LyricsService {
             }
             return true;
         }
-        if prefer_fallback(&mut fallback.document, document, &request.plan) {
+        if let Some(document) = prefer_fallback(&mut fallback.document, document, &request.plan) {
+            let document = Arc::new(document.clone());
             fallback.from_cache = false;
-            let _ = self
-                .accept_bundle(
-                    request.id,
-                    Arc::new(fallback.document.as_ref().expect("fallback").clone()),
-                    false,
-                    false,
-                )
-                .await;
+            let _ = self.accept_bundle(request.id, document, false, false).await;
         }
         false
     }
@@ -966,10 +947,7 @@ impl LyricsService {
     ) -> Option<LyricsWriteTarget> {
         {
             let settings = self.settings();
-            let state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let state = self.state.lock();
             let Some(current) = state
                 .current
                 .as_ref()
@@ -1004,6 +982,7 @@ impl LyricsService {
             uri,
             &target.content,
             sidecar,
+            None,
         )
         .await;
         if let Err(error) = result {
@@ -1052,7 +1031,7 @@ impl LyricsService {
             loop {
                 let (preferences, previous, duration_millis, subtitle, subtitle_language, edit) = {
                     let settings = service.settings();
-                    let state = service.state.lock().unwrap_or_else(|p| p.into_inner());
+                    let state = service.state.lock();
                     let Some(current) = state.current.as_ref().filter(|current| matches(current))
                     else {
                         return;
@@ -1115,7 +1094,7 @@ impl LyricsService {
                     .is_some_and(LyricsDocument::is_japanese_for_readings)
                     && (preferences.show_furigana || preferences.show_romanization);
                 let dictionary = if readings {
-                    service.handle().japanese_dictionary(false)
+                    service.handle().japanese_dictionary()
                 } else {
                     ::lyrics::JapaneseDictionaryStatus::Idle
                 };
@@ -1132,7 +1111,7 @@ impl LyricsService {
                             _ => None,
                         },
                         || {
-                            let state = service.state.lock().unwrap_or_else(|p| p.into_inner());
+                            let state = service.state.lock();
                             state.current.as_ref().is_some_and(&matches)
                                 && reading_preferences(&service.settings().ui.lyrics.preferences)
                                     == reading_preferences(&preferences)
@@ -1158,7 +1137,7 @@ impl LyricsService {
                     None
                 };
                 let settings = service.settings();
-                let mut state = service.state.lock().unwrap_or_else(|p| p.into_inner());
+                let mut state = service.state.lock();
                 let current_preferences = &settings.ui.lyrics.preferences;
                 if reading_preferences(current_preferences) != reading_preferences(&preferences)
                     || current_preferences.translations != preferences.translations
@@ -1168,10 +1147,7 @@ impl LyricsService {
                     || readings
                         && !matches!(dictionary, ::lyrics::JapaneseDictionaryStatus::Ready(_))
                         && matches!(
-                            *service
-                                .dictionary_status
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner()),
+                            *service.dictionary_status.borrow(),
                             ::lyrics::JapaneseDictionaryStatus::Ready(_)
                         )
                 {
@@ -1204,7 +1180,7 @@ impl LyricsService {
 
     fn finish_current(&self, request: u64) {
         let event = {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = self.state.lock();
             let Some(current) = state
                 .current
                 .as_mut()
@@ -1223,7 +1199,6 @@ impl LyricsService {
     fn matches_current(&self, request: u64) -> bool {
         self.state
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
             .current
             .as_ref()
             .is_some_and(|current| current.request == request)
@@ -1239,7 +1214,7 @@ impl LyricsService {
         }
         let (request, providers) = {
             let settings = self.settings();
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = self.state.lock();
             if !state
                 .current
                 .as_ref()
@@ -1275,13 +1250,7 @@ impl LyricsService {
             let Ok(_permit) = service.search_lane.acquire().await else {
                 return;
             };
-            if service
-                .state
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .search
-                != Some(request)
-            {
+            if service.state.lock().search != Some(request) {
                 return;
             }
             let result = search_lyrics(&providers, &query.artist_name, &query.track_name).await;
@@ -1296,7 +1265,7 @@ impl LyricsService {
         result: Result<Vec<LyricsSearchResult>, String>,
     ) {
         let media_id = {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = self.state.lock();
             if state.search != Some(request) {
                 return;
             }
@@ -1421,7 +1390,7 @@ impl LyricsService {
     ) -> Option<(LyricsRequest, bool)> {
         let request = {
             let settings = self.settings();
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = self.state.lock();
             if !settings
                 .ui
                 .lyrics
@@ -1470,10 +1439,7 @@ impl LyricsService {
         path: Option<PathBuf>,
     ) {
         let document = {
-            let state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let state = self.state.lock();
             state
                 .current
                 .as_ref()
@@ -1501,7 +1467,7 @@ impl LyricsService {
 
     fn begin_edited(&self, media_id: &CurrentMediaId) -> Option<LyricsRequest> {
         let settings = self.settings();
-        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = self.state.lock();
         let context = state
             .current
             .as_ref()
@@ -1523,19 +1489,19 @@ impl LyricsService {
         Some(LyricsRequest::new(current.request, context, plan))
     }
 
-    async fn accept_edited(self: &Arc<Self>, uri: &str, text: &str) {
+    async fn accept_edited(self: &Arc<Self>, edit: crate::source::EditedLyrics) {
         let media_id = self
             .state
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
             .current
             .as_ref()
-            .filter(|current| current.context.media.id.media_uri == uri)
+            .filter(|current| current.context.media.id.media_uri == edit.uri)
             .map(|current| current.context.media.id.clone());
         let Some(media_id) = media_id else { return };
-        let Some(bundle) = lyrics_from_edited_text(text) else {
+        let Some(mut bundle) = lyrics_from_edited_text(&edit.text) else {
             return;
         };
+        keep_subtitle_file(&mut bundle, edit.subtitle_file);
         let Some(request) = self.begin_edited(&media_id) else {
             return;
         };
@@ -1544,13 +1510,21 @@ impl LyricsService {
 
     /// Writes edited lyrics to the track the editor opened for, and shows them while it plays.
     fn update_lyrics_text(self: &Arc<Self>, media_id: CurrentMediaId, text: String) {
-        let Some(bundle) = lyrics_from_edited_text(&text) else {
+        let Some(mut bundle) = lyrics_from_edited_text(&text) else {
             return;
         };
         let Some(document) = bundle.documents().first() else {
             return;
         };
         let content = lyrics_to_lrc_text(document, 0);
+        // A save over a video's subtitle file takes its place.
+        let replaces = self
+            .state
+            .lock()
+            .current
+            .as_ref()
+            .filter(|current| current.context.media.id == media_id)
+            .and_then(|current| current.document()?.subtitle_file.clone());
         let current = self.begin_edited(&media_id);
         // The edited lyrics show while they are written, an editor's state gone.
         if let Some(request) = &current {
@@ -1565,13 +1539,21 @@ impl LyricsService {
             let Ok(_permit) = service.write_lane.acquire().await else {
                 return;
             };
-            match sources::write_lyrics(source.as_ref(), &service.catalog, uri, &content, sidecar)
-                .await
+            match sources::write_lyrics(
+                source.as_ref(),
+                &service.catalog,
+                uri,
+                &content,
+                sidecar,
+                replaces.as_deref(),
+            )
+            .await
             {
-                Ok(()) => {
+                Ok(written) => {
                     if let Some(source) = &source {
                         source.refresh_written_lyrics(&service.catalog);
                     }
+                    keep_subtitle_file(&mut bundle, written);
                     if let Some(request) = current {
                         service.cache_and_accept(&request, bundle, false).await;
                     }
@@ -1586,10 +1568,7 @@ impl LyricsService {
 
     fn clear_fetched(self: &Arc<Self>, media_id: CurrentMediaId) {
         let uri = {
-            let state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let state = self.state.lock();
             state
                 .current
                 .as_ref()
@@ -1614,7 +1593,7 @@ impl LyricsService {
     /// editor's calls name the track by its address, which a repeat that plays it again keeps.
     fn edit_begin(self: &Arc<Self>, media_id: &CurrentMediaId) {
         let current = {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = self.state.lock();
             state
                 .current
                 .as_mut()
@@ -1647,7 +1626,7 @@ impl LyricsService {
         change: impl FnOnce(&LyricsBundle, &LyricsDocument) -> Option<LyricsBundle>,
     ) {
         let changed = {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = self.state.lock();
             state
                 .current
                 .as_mut()
@@ -1672,7 +1651,7 @@ impl LyricsService {
     /// Walks one step back through the edit, or with `forward` again.
     fn edit_walk(self: &Arc<Self>, media_id: &CurrentMediaId, forward: bool) {
         let walked = {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = self.state.lock();
             state
                 .current
                 .as_mut()
@@ -1698,7 +1677,7 @@ impl LyricsService {
     /// as they were before it opened.
     fn edit_end(self: &Arc<Self>, media_id: &CurrentMediaId, save: bool) {
         let ended = {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = self.state.lock();
             state
                 .current
                 .as_mut()
@@ -1735,7 +1714,7 @@ impl LyricsService {
 
     fn choose_subtitle(self: &Arc<Self>, media_id: &CurrentMediaId, label: Option<String>) {
         let current = {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = self.state.lock();
             state
                 .current
                 .as_mut()
@@ -1752,7 +1731,7 @@ impl LyricsService {
 
     fn refresh_current(self: &Arc<Self>) {
         let current = {
-            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let state = self.state.lock();
             state
                 .current
                 .as_ref()
@@ -1767,6 +1746,26 @@ impl LyricsService {
         if let Some((request, bundle)) = current {
             self.accept_bundle(request, bundle, false, true);
         }
+    }
+
+    /// Moves the Japanese dictionary to the status `next` gives for the current one, if any,
+    /// and tells the clients; whether it moved.
+    fn dictionary_changed(
+        &self,
+        next: impl FnOnce(&JapaneseDictionaryStatus) -> Option<JapaneseDictionaryStatus>,
+    ) -> bool {
+        let mut moved = None;
+        self.dictionary_status.send_if_modified(|status| {
+            let Some(next) = next(status).filter(|next| next != status) else {
+                return false;
+            };
+            *status = next.clone();
+            moved = Some(next);
+            true
+        });
+        moved
+            .map(|status| self.publish(LyricsEvent::JapaneseDictionaryChanged(status)))
+            .is_some()
     }
 
     fn publish(&self, event: LyricsEvent) {
@@ -1799,7 +1798,6 @@ impl LyricsHandle {
             .service
             .state
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
             .current
             .as_ref()
             .map(|current| current.context.media.id.clone());
@@ -1811,56 +1809,66 @@ impl LyricsHandle {
 
 #[cfg_attr(feature = "bindings", uniffi::export)]
 impl LyricsHandle {
-    pub fn japanese_dictionary(&self, retry: bool) -> ::lyrics::JapaneseDictionaryStatus {
+    /// The Japanese dictionary's status, starting its download or load when it is not there:
+    /// lyrics that need it after a failed attempt try again.
+    pub fn japanese_dictionary(&self) -> ::lyrics::JapaneseDictionaryStatus {
         use ::lyrics::JapaneseDictionaryStatus;
 
-        let mut status = self
-            .service
-            .dictionary_status
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if matches!(*status, JapaneseDictionaryStatus::Idle)
-            || retry && matches!(*status, JapaneseDictionaryStatus::Failed)
-        {
-            *status = JapaneseDictionaryStatus::Loading;
-            self.service
-                .publish(LyricsEvent::JapaneseDictionaryChanged(status.clone()));
-            let service = Arc::clone(&self.service);
+        let service = &self.service;
+        let mut started = false;
+        service.dictionary_changed(|status| {
+            matches!(
+                status,
+                JapaneseDictionaryStatus::Idle
+                    | JapaneseDictionaryStatus::Private
+                    | JapaneseDictionaryStatus::Failed
+            )
+            .then(|| {
+                // Private mode keeps the download offline; an installed dictionary still loads.
+                if service.settings().ui.private()
+                    && !::lyrics::japanese_dictionary_path(&service.dictionary_directory).is_dir()
+                {
+                    JapaneseDictionaryStatus::Private
+                } else {
+                    started = true;
+                    JapaneseDictionaryStatus::Loading
+                }
+            })
+        });
+        if started {
+            let service = Arc::clone(service);
             self.service.runtime.spawn_blocking(move || {
                 let result = ::lyrics::prepare_dictionary(&service.dictionary_directory, || {
-                    *service
-                        .dictionary_status
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = JapaneseDictionaryStatus::Downloading;
-                    service.publish(LyricsEvent::JapaneseDictionaryChanged(
-                        JapaneseDictionaryStatus::Downloading,
-                    ));
+                    service.dictionary_changed(|_| Some(JapaneseDictionaryStatus::Downloading));
                 });
-                let status = match result {
+                match result {
                     Ok(path) => {
                         ::lyrics::release_japanese_reader();
-                        JapaneseDictionaryStatus::Ready(path)
+                        service.dictionary_changed(|_| Some(JapaneseDictionaryStatus::Ready(path)));
+                        service.refresh_current();
                     }
+                    // The lyrics shown stay as they are; the next ones that need it try again.
                     Err(error) => {
                         warn!(%error, "could not prepare Japanese dictionary");
-                        JapaneseDictionaryStatus::Failed
+                        service.dictionary_changed(|_| Some(JapaneseDictionaryStatus::Failed));
                     }
-                };
-                *service
-                    .dictionary_status
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = status.clone();
-                service.publish(LyricsEvent::JapaneseDictionaryChanged(status));
-                service.refresh_current();
+                }
             });
         }
-        status.clone()
+        self.service.dictionary_status.borrow().clone()
     }
 }
 
 impl LyricsHandle {
+    /// The Japanese dictionary's status, for clients that follow it without lyrics events.
+    pub fn dictionary_status(
+        &self,
+    ) -> tokio::sync::watch::Receiver<::lyrics::JapaneseDictionaryStatus> {
+        self.service.dictionary_status.subscribe()
+    }
+
     pub(crate) async fn dictionary_cache_usage(&self) -> Result<library::CacheUsage, String> {
-        let directory = ::lyrics::japanese_dictionary_path(&self.service.dictionary_directory);
+        let directory = self.service.dictionary_directory.clone();
         self.service
             .runtime
             .spawn_blocking(move || {
@@ -1872,7 +1880,6 @@ impl LyricsHandle {
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                         Err(error) => return Err(error),
                     };
-                    usage.entries = 1;
                     for entry in entries {
                         let entry = entry?;
                         let kind = entry.file_type()?;
@@ -1881,6 +1888,7 @@ impl LyricsHandle {
                         } else if kind.is_file() {
                             match entry.metadata() {
                                 Ok(metadata) => {
+                                    usage.entries = 1;
                                     usage.bytes += metadata.len();
                                 }
                                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1898,7 +1906,7 @@ impl LyricsHandle {
 
     pub(crate) async fn clear_dictionary_cache(&self) -> Result<(), String> {
         use ::lyrics::JapaneseDictionaryStatus;
-        let directory = ::lyrics::japanese_dictionary_path(&self.service.dictionary_directory);
+        let directory = self.service.dictionary_directory.clone();
         let result = self
             .service
             .runtime
@@ -1906,14 +1914,8 @@ impl LyricsHandle {
             .await
             .map_err(|error| error.to_string())
             .and_then(|result| result.map_err(|error| error.to_string()));
-        *self
-            .service
-            .dictionary_status
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = JapaneseDictionaryStatus::Idle;
-        self.service.publish(LyricsEvent::JapaneseDictionaryChanged(
-            JapaneseDictionaryStatus::Idle,
-        ));
+        self.service
+            .dictionary_changed(|_| Some(JapaneseDictionaryStatus::Idle));
         result
     }
 }
@@ -2066,7 +2068,6 @@ impl LyricsHandle {
         self.service
             .state
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .current
             .as_ref()
             .is_some_and(|current| &current.context.media.id == media_id && current.writable)
@@ -2170,6 +2171,16 @@ pub fn lyrics_save_failure_text(error: &sources::SourceMetadataError) -> String 
     }
 }
 
+/// Saved lyrics kept as the video subtitle file `subtitle_file` they were saved as, so the next
+/// save takes its place.
+fn keep_subtitle_file(bundle: &mut LyricsBundle, subtitle_file: Option<String>) {
+    if let ::lyrics::LyricsContent::Documents(documents) = &mut bundle.content
+        && let Some(document) = documents.first_mut()
+    {
+        document.subtitle_file = subtitle_file;
+    }
+}
+
 fn current_lyrics(current: &CurrentDocument) -> CurrentLyrics {
     if current.loading && current.bundle.is_none() {
         CurrentLyrics::Loading {
@@ -2205,18 +2216,20 @@ fn acquisition_complete(bundle: &LyricsBundle, plan: &LyricsPlan) -> bool {
     bundle.acquisition_complete(&selection_settings(plan))
 }
 
-fn prefer_fallback(
-    fallback: &mut Option<LyricsBundle>,
+/// The candidate when it becomes the fallback.
+fn prefer_fallback<'a>(
+    fallback: &'a mut Option<LyricsBundle>,
     candidate: LyricsBundle,
     plan: &LyricsPlan,
-) -> bool {
+) -> Option<&'a LyricsBundle> {
     let replace = fallback.as_ref().is_none_or(|current| {
         !bundle_satisfies_plan(current, plan) && bundle_satisfies_plan(&candidate, plan)
     });
     if replace {
-        *fallback = Some(candidate);
+        Some(fallback.insert(candidate))
+    } else {
+        None
     }
-    replace
 }
 
 fn cache_key(plan: &LyricsPlan) -> (String, String, String) {
@@ -2656,14 +2669,17 @@ mod tests {
         let plan = Settings::default().automatic_lyrics_plan(false, "track");
         let mut fallback = Some(bundle(LyricsOrigin::Local, false));
 
-        assert!(!prefer_fallback(
-            &mut fallback,
-            bundle(
-                LyricsOrigin::External(::lyrics::ExternalLyricsProvider::Lrclib),
-                false,
-            ),
-            &plan,
-        ));
+        assert!(
+            prefer_fallback(
+                &mut fallback,
+                bundle(
+                    LyricsOrigin::External(::lyrics::ExternalLyricsProvider::Lrclib),
+                    false,
+                ),
+                &plan,
+            )
+            .is_none()
+        );
         assert_eq!(fallback.expect("fallback").origin, LyricsOrigin::Local);
     }
 
@@ -2694,6 +2710,7 @@ mod tests {
                 offset_millis: 0,
                 length_millis: None,
                 label: None,
+                subtitle_file: None,
                 lines: vec![LyricsLine {
                     text,
                     start_millis: Some(1_000),

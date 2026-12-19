@@ -249,6 +249,7 @@ struct Editor {
     peak_row: adw::ActionRow,
     peak_titles: gtk::StringList,
     clip: gtk::Label,
+    lower_preamp: gtk::Button,
     bass: gtk::Entry,
     bass_scale: gtk::Scale,
     treble: gtk::Entry,
@@ -314,7 +315,7 @@ impl EqualizerSurface {
             preamp: gtk::Entry, preamp_scale: gtk::Scale,
             parametric_preamp: gtk::Entry, automatic: gtk::Switch,
             headroom: gtk::Label, output_gain: gtk::Label, peak: gtk::Label, clip: gtk::Label,
-            peak_row: adw::ActionRow, peak_titles: gtk::StringList,
+            peak_row: adw::ActionRow, peak_titles: gtk::StringList, lower_preamp: gtk::Button,
             bass: gtk::Entry, bass_scale: gtk::Scale,
             treble: gtk::Entry, treble_scale: gtk::Scale,
             balance: gtk::Entry, balance_scale: gtk::Scale,
@@ -390,6 +391,7 @@ impl EqualizerSurface {
             peak_row,
             peak_titles,
             clip,
+            lower_preamp: lower_preamp.clone(),
             bass,
             bass_scale,
             treble,
@@ -469,6 +471,12 @@ impl EqualizerSurface {
         editor.preset.connect_activated(move |_| {
             if let Some(editor) = weak.upgrade() {
                 editor.refresh_presets();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        lower_preamp.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.edit(EqEdit::LowerPreamp);
             }
         });
         for reset in [reset, parametric_reset] {
@@ -1072,6 +1080,14 @@ impl Editor {
                 .string(u32::from(view.cast))
                 .expect("peak title"),
         );
+        self.lower_preamp.set_visible(view.clipped_db.is_some());
+        self.peak_row
+            .set_subtitle(&view.clipped_db.map_or_else(String::new, |clipped| {
+                tr_with(
+                    "Clipped by {amount} dB",
+                    &[("amount", &format!("{clipped:.1}"))],
+                )
+            }));
         self.peak.set_text(
             &view
                 .peak_db
@@ -1097,7 +1113,7 @@ impl Editor {
             ));
         }
         let controls_unchanged = previous.output == view.output
-            && previous.available == view.available
+            && previous.unavailable == view.unavailable
             && previous.profile == view.profile
             && previous.enabled == view.enabled
             && previous.assigned == view.assigned
@@ -1169,15 +1185,18 @@ impl Editor {
                 .get()
                 .min(view.profile.bands.len().saturating_sub(1)),
         );
+        let available = view.unavailable.is_none();
         self.enabled.set_active(view.enabled);
-        self.enabled.set_sensitive(view.available);
-        self.assigned.set_sensitive(view.available);
-        self.toolbar.set_sensitive(view.available);
-        self.editor.set_sensitive(view.available);
-        self.effects.set_sensitive(view.available);
-        self.automatic.set_sensitive(view.available);
-        self.cast.set_sensitive(view.available);
-        self.unavailable.set_visible(!view.available);
+        self.enabled.set_sensitive(available);
+        self.assigned.set_sensitive(available);
+        self.toolbar.set_sensitive(available);
+        self.editor.set_sensitive(available);
+        self.effects.set_sensitive(available);
+        self.automatic.set_sensitive(available);
+        self.cast.set_sensitive(available);
+        self.unavailable.set_visible(!available);
+        self.unavailable
+            .set_label(view.unavailable.as_deref().unwrap_or_default());
         self.assigned.set_active(view.assigned);
         if first
             || previous.preset_id != view.preset_id
@@ -1186,8 +1205,8 @@ impl Editor {
         {
             self.refresh_presets();
         }
-        self.preset.set_sensitive(view.available);
-        self.mode.set_sensitive(view.available);
+        self.preset.set_sensitive(available);
+        self.mode.set_sensitive(available);
         self.save
             .set_sensitive(view.modified || view.preset_id.is_none());
         self.layout.set_selected(match view.profile.layout {
@@ -1256,12 +1275,11 @@ impl Editor {
                     .playback
                     .audio_output
                     .clone();
-                let index = player
-                    .controls
-                    .audio_output_options
-                    .borrow()
-                    .iter()
-                    .position(|(id, _)| *id == selected);
+                let index = crate::player::outputs::playback_output_options(
+                    &player.controls.audio_outputs.borrow(),
+                )
+                .iter()
+                .position(|(id, _)| *id == selected);
                 self.output_selector
                     .set_selected(index.map_or(gtk::INVALID_LIST_POSITION, |index| index as u32));
             }

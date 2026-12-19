@@ -1,10 +1,11 @@
 //! Provider operations write canonical catalog data directly.
 //! Source owns native client lifetimes and publishes committed changes.
 
+use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 use crate::{AudioQuality, ResolvedDownload};
 use async_channel::{Receiver, Sender};
@@ -222,10 +223,7 @@ impl SelectedFeed {
     }
 
     fn keep(&self, incoming: SelectedFeedChange) {
-        let mut pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut pending = self.pending.lock();
         *pending = Some(match pending.take() {
             Some(current) => current.merge(incoming),
             None => incoming,
@@ -258,12 +256,7 @@ impl SelectedFeedChange {
 impl SelectedFeed {
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
-        if let Some(task) = self
-            .remote_task
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-        {
+        if let Some(task) = self.remote_task.lock().take() {
             task.abort();
         }
         let _ = self.wake.try_send(());
@@ -285,12 +278,7 @@ impl SelectedFeed {
             if self.cancelled.load(Ordering::Acquire) {
                 return false;
             }
-            if self
-                .pending
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .is_some()
-            {
+            if self.pending.lock().is_some() {
                 return true;
             }
         }
@@ -300,7 +288,6 @@ impl SelectedFeed {
     pub fn pending_listing(&self) -> bool {
         self.pending
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
             .is_some_and(SelectedFeedChange::lists)
     }
@@ -318,7 +305,6 @@ impl SelectedFeed {
         let change = self
             .pending
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
             .ok_or(SourceError::InvalidRequest(
                 "Selected feed has no pending change",
@@ -538,8 +524,33 @@ pub enum SourceRadioSeed {
     Track(String),
     Album(String),
     Artist(String),
-    Playlist(String),
+    /// Its id where the server holds it, and a few of its tracks for a server that has no
+    /// radio of a playlist.
+    Playlist {
+        id: Option<String>,
+        tracks: Vec<String>,
+    },
     Genre(String),
+}
+
+/// The picks for several seed tracks, taking each seed's next in turn, each track once.
+pub(crate) async fn merged_picks<'a, Picks>(
+    tracks: &'a [String],
+    limit: usize,
+    picks: impl Fn(&'a str) -> Picks,
+) -> SourceResult<Vec<String>>
+where
+    Picks: std::future::Future<Output = SourceResult<Vec<String>>>,
+{
+    let lists = futures_util::future::try_join_all(tracks.iter().map(|track| picks(track))).await?;
+    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+    let mut seen = std::collections::HashSet::new();
+    Ok((0..longest)
+        .flat_map(|place| lists.iter().filter_map(move |list| list.get(place)))
+        .filter(|track| seen.insert(*track))
+        .take(limit)
+        .cloned()
+        .collect())
 }
 
 pub enum SourceCollection {
@@ -1559,10 +1570,7 @@ impl Source {
                         .await;
                     let partial = self.unheld_collections(catalog, &charts.batch);
                     changes.apply_catalog(&charts.batch, true).await?;
-                    self.partial
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .extend(partial);
+                    self.partial.lock().extend(partial);
                     for shelf in &charts.shelves {
                         changes
                             .write_source_playlist_page(&shelf.object_id, 0, &shelf.entries, true)
@@ -1607,17 +1615,15 @@ impl Source {
         }
     }
 
-    /// Whether requests reach the server at its local address now: the one entered for it, or
-    /// a connection Plex found on this network.
-    pub fn on_local_address(&self) -> bool {
+    /// Whether requests reach the server on this network now: at the local address entered for
+    /// it, a connection Plex found here, or a share's address that is on this network.
+    pub async fn on_local_address(&self) -> bool {
         match &self.implementation {
             Implementation::Plex(source) => source.on_local_address(),
             Implementation::JellyfinEmby(source) => source.on_local_address(),
             Implementation::OpenSubsonic(source) => source.on_local_address(),
-            Implementation::Files(_)
-            | Implementation::Local(_)
-            | Implementation::Peer(_)
-            | Implementation::Musid(_) => false,
+            Implementation::Files(source) => source.on_local_network().await,
+            Implementation::Local(_) | Implementation::Peer(_) | Implementation::Musid(_) => false,
         }
     }
 
@@ -1646,12 +1652,7 @@ impl Source {
                     let file = playable.file.as_ref().ok_or(SourceError::NotFound)?;
                     self.file_source(Some(&file.path))
                         .ok_or(SourceError::NotFound)?
-                        .stream(
-                            file,
-                            &playable.media_uri,
-                            playable.window,
-                            playable.format.as_deref(),
-                        )
+                        .stream(file, &playable.media_uri, playable.window)
                         .await
                 }
                 Implementation::JellyfinEmby(source) => {
@@ -1702,7 +1703,7 @@ impl Source {
         }
         if let Some(uri) = playable.local_uri() {
             let stream = if uri.starts_with("content:") {
-                crate::resolve_document_stream(&uri, playable.format.as_deref()).await?
+                crate::resolve_document_stream(&uri).await?
             } else {
                 ResolvedStream::new(uri)
             };
@@ -1793,21 +1794,24 @@ impl Source {
 
     /// One page of what the server finds for `query`: of each kind (tracks, albums, artists)
     /// `offsets` asks for, the results from that offset. It searches in music folder
-    /// `music_folder` (its key and object id).
+    /// `music_folder` (its key and object id). None for a source with no server to search: the
+    /// Catalog searches its files.
     pub async fn live_search(
         &self,
         catalog: &Catalog,
         query: &str,
         offsets: [Option<usize>; 3],
         music_folder: Option<(library::FolderKey, &str)>,
-    ) -> SourceResult<SearchPage> {
-        self.reach(async {
-            if matches!(
-                self.implementation,
-                Implementation::Local(_) | Implementation::Files(_) | Implementation::Peer(_)
-            ) {
-                return Err(SourceError::InvalidRequest("File Search is Catalog-owned"));
-            }
+    ) -> Option<SourceResult<SearchPage>> {
+        if matches!(
+            self.implementation,
+            Implementation::Local(_) | Implementation::Files(_) | Implementation::Peer(_)
+        ) {
+            return None;
+        }
+        // The servers' searches make a future of tens of kilobytes; boxed, it does not ride in
+        // every future that awaits a search, whose frames would hold copies of it.
+        let searched = Box::pin(self.reach(async {
             self.catalog_operation(catalog, async |changes| {
                 // As a walk, feed writes newer than the request win; the server searches the folder.
                 changes.start_observation().await?;
@@ -1836,7 +1840,9 @@ impl Source {
                         let found = source.live_search(source_id, query, offsets).await?;
                         (found.batch, found.shelves, found.more)
                     }
-                    _ => return Err(SourceError::InvalidRequest("File Search is Catalog-owned")),
+                    Implementation::Local(_)
+                    | Implementation::Files(_)
+                    | Implementation::Peer(_) => unreachable!("only a server searches live"),
                 };
                 let tracks = batch
                     .tracks
@@ -1863,10 +1869,7 @@ impl Source {
                         .write_source_playlist_page(&shelf.object_id, 0, &shelf.entries, true)
                         .await?;
                 }
-                self.partial
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .extend(partial);
+                self.partial.lock().extend(partial);
                 let keys = catalog
                     .search_keys_by_objects(
                         changes.source,
@@ -1880,8 +1883,8 @@ impl Source {
                 Ok(SearchPage { keys, more })
             })
             .await
-        })
-        .await
+        }));
+        Some(searched.await)
     }
 
     /// Loads all tracks of one musid leaderboard / chart and admits them into `catalog`
@@ -1917,10 +1920,7 @@ impl Source {
                         .write_source_playlist_page(&shelf.object_id, 0, &shelf.entries, true)
                         .await?;
                 }
-                self.partial
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .extend(partial);
+                self.partial.lock().extend(partial);
                 Ok(rows)
             })
             .await
@@ -1961,10 +1961,7 @@ impl Source {
                         .write_source_playlist_page(&shelf.object_id, 0, &shelf.entries, true)
                         .await?;
                 }
-                self.partial
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .extend(partial);
+                self.partial.lock().extend(partial);
                 Ok(rows)
             })
             .await
@@ -2250,22 +2247,45 @@ impl Source {
                             &roots,
                         )
                         .await?;
-                    Ok(LiveFolderPage {
-                        folders: folders
-                            .into_iter()
-                            .map(|(object_id, name)| {
-                                let name = match &self.implementation {
-                                    Implementation::Local(local) => local
-                                        .document_root_name(&object_id)
-                                        .map(str::to_owned)
-                                        .unwrap_or(name),
-                                    _ => name,
-                                };
-                                LiveFolder { object_id, name }
+                    let mut folders = folders
+                        .into_iter()
+                        .map(|(object_id, name)| {
+                            let name = match &self.implementation {
+                                Implementation::Local(local) => local
+                                    .document_root_name(&object_id)
+                                    .map(str::to_owned)
+                                    .unwrap_or(name),
+                                _ => name,
+                            };
+                            LiveFolder { object_id, name }
+                        })
+                        .collect::<Vec<_>>();
+                    // The media collection's first folders are the device's storage volumes.
+                    if let Implementation::Local(local) = &self.implementation {
+                        let volumes = folders
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(index, folder)| {
+                                Some((index, local.collection_volume(&folder.object_id)?))
                             })
-                            .collect(),
-                        tracks,
-                    })
+                            .collect::<Vec<_>>();
+                        if !volumes.is_empty() {
+                            let labels = tokio::task::spawn_blocking(move || {
+                                volumes
+                                    .into_iter()
+                                    .filter_map(|(index, volume)| {
+                                        Some((index, crate::document_label(&volume).ok()?))
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .await
+                            .unwrap_or_default();
+                            for (index, label) in labels {
+                                folders[index].name = label;
+                            }
+                        }
+                    }
+                    Ok(LiveFolderPage { folders, tracks })
                 }
                 Implementation::JellyfinEmby(source) => {
                     source
@@ -2352,7 +2372,14 @@ impl Source {
         if let Implementation::Local(local) = &self.implementation
             && let Some((source, path)) = local.document_playlist(path)
         {
-            return source.import_playlist_file(catalog, &path, target).await;
+            return crate::file::playlist::import_folder_playlist_file(
+                catalog,
+                source,
+                &path,
+                local.document_roots(),
+                target,
+            )
+            .await;
         }
         match &self.implementation {
             Implementation::Files(source) => {
@@ -2396,6 +2423,33 @@ impl Source {
                 "This source does not store playlist files",
             )),
         }
+    }
+
+    /// Where a playlist file in one of the library's document folders is on the device's
+    /// storage, which is what its relative entries are relative to.
+    pub async fn playlist_file_place(&self, path: &str) -> Option<std::path::PathBuf> {
+        let Implementation::Local(local) = &self.implementation else {
+            return None;
+        };
+        let (folder, path) = local.document_playlist(path)?;
+        let root = folder.location("").ok()?;
+        let relative = path;
+        let roots = local.document_roots();
+        tokio::task::spawn_blocking(move || {
+            crate::PlaylistFolders::of(&roots).place_in(&root, &relative)
+        })
+        .await
+        .ok()?
+    }
+
+    /// How a playlist file in one of the library's document folders is shown: the folder's
+    /// name and the file's path in it.
+    pub fn playlist_file_display(&self, path: &str) -> Option<String> {
+        let Implementation::Local(local) = &self.implementation else {
+            return None;
+        };
+        let (folder, path) = local.document_playlist(path)?;
+        Some(format!("{}/{path}", folder.document_access()?.root.name))
     }
 
     pub fn local_playlist_path(&self, path: &str) -> Option<std::path::PathBuf> {
@@ -2487,7 +2541,7 @@ impl Source {
         deleted: Option<&str>,
     ) -> SourceResult<()> {
         let object = |id: &str| {
-            let raw = id.rsplit(':').next().unwrap_or(id);
+            let raw = raw_item_id(id);
             if matches!(self.implementation, Implementation::OpenSubsonic(_)) {
                 format!("playlist:{raw}")
             } else {
@@ -2578,6 +2632,63 @@ impl Source {
         }
     }
 
+    /// The server's smart playlist `playlist`: its rules and what its editor offers; none for a
+    /// playlist of tracks or a server whose smart playlists Rufin does not edit.
+    pub async fn smart_playlist(
+        &self,
+        playlist: &str,
+    ) -> SourceResult<Option<crate::smart_rules::ServerSmartPlaylist>> {
+        match &self.implementation {
+            Implementation::Plex(provider) => provider.smart_playlist(playlist).await,
+            Implementation::OpenSubsonic(provider) => provider.smart_playlist(playlist).await,
+            _ => Ok(None),
+        }
+    }
+
+    /// What a new smart playlist's editor offers, with no rules yet.
+    pub async fn new_smart_playlist(
+        &self,
+    ) -> SourceResult<crate::smart_rules::ServerSmartPlaylist> {
+        match &self.implementation {
+            Implementation::Plex(provider) => provider.new_smart_playlist().await,
+            Implementation::OpenSubsonic(provider) => provider.new_smart_playlist().await,
+            _ => Err(NO_SERVER_PLAYLISTS),
+        }
+    }
+
+    pub async fn save_smart_rules(
+        &self,
+        playlist: &str,
+        rules: &crate::smart_rules::ServerSmartRules,
+    ) -> SourceResult<()> {
+        match &self.implementation {
+            Implementation::Plex(provider) => provider.save_smart_rules(playlist, rules).await,
+            Implementation::OpenSubsonic(provider) => {
+                provider.save_smart_rules(playlist, rules).await
+            }
+            _ => Err(NO_SERVER_PLAYLISTS),
+        }
+    }
+
+    /// Makes a smart playlist on the server with `rules` and reads it into the Catalog.
+    pub async fn create_smart_playlist(
+        &self,
+        catalog: &Catalog,
+        name: &str,
+        public: Option<bool>,
+        rules: &crate::smart_rules::ServerSmartRules,
+    ) -> SourceResult<String> {
+        let object = match &self.implementation {
+            Implementation::Plex(provider) => provider.create_smart_playlist(name, rules).await?,
+            Implementation::OpenSubsonic(provider) => {
+                provider.create_smart_playlist(name, public, rules).await?
+            }
+            _ => return Err(NO_SERVER_PLAYLISTS),
+        };
+        self.refresh_playlist(catalog, Some(&object), None).await?;
+        Ok(object)
+    }
+
     pub async fn change_playlist_artwork(
         &self,
         playlist: &str,
@@ -2595,6 +2706,31 @@ impl Source {
             | Implementation::Files(_)
             | Implementation::Peer(_)
             | Implementation::Musid(_) => Err(NO_SERVER_PLAYLISTS),
+        }
+    }
+
+    /// The queue the server keeps for its user, on a server that keeps one.
+    pub async fn server_queue(&self) -> SourceResult<Option<crate::subsonic::ServerQueue>> {
+        match &self.implementation {
+            Implementation::OpenSubsonic(provider) => provider.server_queue().await,
+            _ => Err(SourceError::InvalidRequest("This source keeps no queue")),
+        }
+    }
+
+    /// Saves these tracks, by their object ids, as the queue the server keeps for its user.
+    pub async fn save_server_queue(
+        &self,
+        tracks: &[String],
+        current: usize,
+        position_millis: u64,
+    ) -> SourceResult<()> {
+        match &self.implementation {
+            Implementation::OpenSubsonic(provider) => {
+                provider
+                    .save_server_queue(tracks, current, position_millis)
+                    .await
+            }
+            _ => Err(SourceError::InvalidRequest("This source keeps no queue")),
         }
     }
 
@@ -2873,7 +3009,135 @@ impl Source {
             return Err(SourceError::Cancelled);
         }
         self.catalog_operation(catalog, async |changes| {
-            self.acquire_paths(changes, paths, renames, cancelled).await
+            self.acquire_paths(changes, paths, renames, &|_| {}, cancelled)
+                .await
+        })
+        .await
+    }
+
+    /// The folders an edit of this file source from `previous` to `next` took out or added,
+    /// when it changed nothing else: walking them is walking the source. None when it changed
+    /// more, or took out a folder inside one it added or the reverse.
+    pub async fn folder_changes(
+        &self,
+        previous: &SourceConfiguration,
+        next: &SourceConfiguration,
+    ) -> SourceResult<Option<Vec<String>>> {
+        let (left, joined) = match (previous.editable()?, next.editable()?, &self.implementation) {
+            (
+                crate::EditableSource::Local {
+                    roots: old_roots,
+                    excluded_folders: old_excluded,
+                    document_roots: old_documents,
+                    ..
+                },
+                crate::EditableSource::Local {
+                    roots,
+                    excluded_folders,
+                    document_roots,
+                    ..
+                },
+                Implementation::Local(_),
+            ) => {
+                crate::file::local::folder_changes(
+                    (&old_roots, &old_excluded, &old_documents),
+                    (&roots, &excluded_folders, &document_roots),
+                )
+                .await?
+            }
+            (
+                crate::EditableSource::Files { settings: old, .. },
+                crate::EditableSource::Files { settings: new, .. },
+                Implementation::Files(files),
+            ) => {
+                let rest = |settings: &crate::FileSourceSettings| crate::FileSourceSettings {
+                    folders: Vec::new(),
+                    excluded_folders: Vec::new(),
+                    ..settings.clone()
+                };
+                // A share listed whole, then only some folders of it, or the reverse.
+                if rest(&old) != rest(&new) || old.folders.is_empty() != new.folders.is_empty() {
+                    return Ok(None);
+                }
+                let locations = |folders: Vec<&String>| {
+                    folders
+                        .into_iter()
+                        .map(|folder| files.location(folder))
+                        .collect::<SourceResult<Vec<_>>>()
+                };
+                let left = locations(
+                    old.folders
+                        .iter()
+                        .filter(|folder| !new.folders.contains(folder))
+                        .chain(
+                            new.excluded_folders
+                                .iter()
+                                .filter(|folder| !old.excluded_folders.contains(folder)),
+                        )
+                        .collect(),
+                )?;
+                let joined = locations(
+                    new.folders
+                        .iter()
+                        .filter(|folder| !old.folders.contains(folder))
+                        .chain(
+                            old.excluded_folders
+                                .iter()
+                                .filter(|folder| !new.excluded_folders.contains(folder)),
+                        )
+                        .collect(),
+                )?;
+                (left, joined)
+            }
+            _ => return Ok(None),
+        };
+        let inside = |path: &str, folder: &str| {
+            let (path, folder) = (path.trim_end_matches('/'), folder.trim_end_matches('/'));
+            path == folder
+                || path
+                    .strip_prefix(folder)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        };
+        if left.iter().any(|left| {
+            joined
+                .iter()
+                .any(|joined| inside(left, joined) || inside(joined, left))
+        }) {
+            return Ok(None);
+        }
+        Ok(Some(left.into_iter().chain(joined).collect()))
+    }
+
+    /// Keeps when `previous`, the client this one replaces, last walked whole.
+    pub fn continue_walks(&self, previous: &Source) {
+        match (&self.implementation, &previous.implementation) {
+            (Implementation::Local(local), Implementation::Local(previous)) => {
+                local.walked.continue_from(&previous.walked);
+            }
+            (Implementation::Files(files), Implementation::Files(previous)) => {
+                files.walked.continue_from(&previous.walked);
+            }
+            _ => {}
+        }
+    }
+
+    /// Walks the folders a [`Self::folder_changes`] gave. Returns whether it stored, moved or
+    /// removed a playlist file.
+    pub async fn acquire_folders(
+        &self,
+        catalog: &Catalog,
+        paths: &[String],
+        progress: &(dyn Fn(SourceProgress) + Send + Sync),
+        cancelled: Arc<AtomicBool>,
+    ) -> SourceResult<bool> {
+        let cancelled = || cancelled.load(Ordering::Acquire);
+        if self.is_retired() || cancelled() {
+            return Err(SourceError::Cancelled);
+        }
+        self.catalog_operation(catalog, async |changes| {
+            self.acquire_paths(changes, paths, &[], progress, &cancelled)
+                .await?;
+            Ok(changes.playlist_files)
         })
         .await
     }
@@ -2884,6 +3148,7 @@ impl Source {
         changes: &mut library::Observation<'_>,
         paths: &[String],
         renames: &[(String, String)],
+        progress: &(dyn Fn(SourceProgress) + Send + Sync),
         cancelled: &(dyn Fn() -> bool + Send + Sync),
     ) -> SourceResult<()> {
         let cancelled = || self.is_retired() || cancelled();
@@ -2893,10 +3158,10 @@ impl Source {
         let scope = crate::file::walk::WalkScope::Paths { paths, renames };
         match &self.implementation {
             Implementation::Local(local) => {
-                local.walk(changes, scope, &|_| {}, &cancelled).await?;
+                local.walk(changes, scope, progress, &cancelled).await?;
             }
             Implementation::Files(files) => {
-                files.walk(changes, scope, &|_| {}, &cancelled).await?;
+                files.walk(changes, scope, progress, &cancelled).await?;
             }
             _ => {
                 return Err(SourceError::InvalidRequest(
@@ -3060,12 +3325,7 @@ impl Source {
         media_uri: &str,
     ) -> SourceResult<()> {
         self.reach(async {
-            if !self
-                .partial
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .contains(media_uri)
-            {
+            if !self.partial.lock().contains(media_uri) {
                 return Ok(());
             }
             let Some((_, kind, object_id)) = library::source_entity_parts(media_uri) else {
@@ -3109,10 +3369,7 @@ impl Source {
                 Ok::<_, SourceError>(())
             })
             .await?;
-            self.partial
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(media_uri);
+            self.partial.lock().remove(media_uri);
             Ok(())
         })
         .await
@@ -3209,8 +3466,7 @@ impl Source {
                         source.listen_library_changes(ready, changed).await;
                     }
                 });
-                *feed.remote_task.lock().unwrap_or_else(|p| p.into_inner()) =
-                    Some(task.abort_handle());
+                *feed.remote_task.lock() = Some(task.abort_handle());
             }
             Implementation::JellyfinEmby(_) => {
                 let producer = Arc::clone(&feed);
@@ -3246,10 +3502,7 @@ impl Source {
                     }
                     producer.submit(SelectedFeedChange::Remote(RemoteItemChange::BoundaryLost));
                 });
-                *feed
-                    .remote_task
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(task.abort_handle());
+                *feed.remote_task.lock() = Some(task.abort_handle());
             }
             Implementation::Files(files) if files.has_notifications() => {
                 let producer = Arc::clone(&feed);
@@ -3260,8 +3513,7 @@ impl Source {
                             .await;
                     }
                 });
-                *feed.remote_task.lock().unwrap_or_else(|p| p.into_inner()) =
-                    Some(task.abort_handle());
+                *feed.remote_task.lock() = Some(task.abort_handle());
             }
             Implementation::OpenSubsonic(source) if source.has_navidrome_library() => {
                 let producer = Arc::clone(&feed);
@@ -3277,8 +3529,7 @@ impl Source {
                         }
                     }
                 });
-                *feed.remote_task.lock().unwrap_or_else(|p| p.into_inner()) =
-                    Some(task.abort_handle());
+                *feed.remote_task.lock() = Some(task.abort_handle());
             }
             Implementation::Peer(_) => {
                 let producer = Arc::clone(&feed);
@@ -3296,8 +3547,7 @@ impl Source {
                         source.listen_changes(ready, changed).await;
                     }
                 });
-                *feed.remote_task.lock().unwrap_or_else(|p| p.into_inner()) =
-                    Some(task.abort_handle());
+                *feed.remote_task.lock() = Some(task.abort_handle());
             }
             // No feed: the first check runs now unless a listing does, the next ones on the
             // owner's interval.
@@ -3530,7 +3780,7 @@ mod live_acquisition_tests {
     use super::*;
 
     #[tokio::test]
-    async fn local_search_is_unavailable_not_successfully_empty() {
+    async fn local_search_has_no_server_to_ask() {
         let directory = tempfile::tempdir().unwrap();
         let local =
             crate::file::local::LocalSource::from_roots(vec![directory.path().to_path_buf()])
@@ -3539,7 +3789,7 @@ mod live_acquisition_tests {
             SourceId::new(crate::file::local::LOCAL_LIBRARY_SOURCE_ID),
             Implementation::Local(local),
         );
-        assert!(matches!(
+        assert!(
             source
                 .live_search(
                     &Catalog::open(directory.path().join("search.db"))
@@ -3549,9 +3799,9 @@ mod live_acquisition_tests {
                     [Some(0); 3],
                     None
                 )
-                .await,
-            Err(SourceError::InvalidRequest(_))
-        ));
+                .await
+                .is_none()
+        );
     }
 }
 
@@ -3747,7 +3997,7 @@ mod refresh_laws {
         });
         let source = Arc::new(Source::open(SourceConfiguration {
             source_id: SourceId::new("retired-jellyfin"), kind:"jellyfin".into(), name:"Music".into(),
-            provider_payload:serde_json::json!({"version":1,"base_url":format!("http://{address}"),"server_id":"server","user_id":"user","username":"listener","trust_invalid_cert":false,"use_jellyfin_instant_mix":false}).to_string(),
+            provider_payload:serde_json::json!({"version":1,"base_url":format!("http://{address}"),"server_id":"server","user_id":"user","username":"listener","trust_invalid_cert":false}).to_string(),
         }, Some("token".into()), Some("device".into()), None).unwrap());
         let weak = Arc::downgrade(&source);
         let feed = source.start_selected_feed(

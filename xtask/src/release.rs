@@ -11,6 +11,7 @@ use crate::process::{
 
 const RPM_SPEC: &str = "packaging/rpm/rufin.spec";
 const LATEST_RELEASE_SUFFIX: &str = " (latest release)";
+const NIGHTLY_VERSION: &str = "Nightly";
 const DEVELOPMENT_VERSION: &str = "master (development)";
 
 pub(crate) fn run(mut args: Vec<String>) -> Result<()> {
@@ -849,7 +850,7 @@ fn flush_paragraph(paragraph: &mut Vec<String>, blocks: &mut Vec<String>) {
     }
     blocks.push(format!(
         "        <p>{}</p>\n",
-        xml_escape(&paragraph.join("\n"))
+        metainfo_inline(&paragraph.join("\n"))
     ));
     paragraph.clear();
 }
@@ -860,9 +861,38 @@ fn flush_list(list: &mut Vec<String>, blocks: &mut Vec<String>) {
     }
     blocks.push("        <ul>\n".to_owned());
     for item in list.drain(..) {
-        blocks.push(format!("          <li>{}</li>\n", xml_escape(&item)));
+        blocks.push(format!("          <li>{}</li>\n", metainfo_inline(&item)));
     }
     blocks.push("        </ul>\n".to_owned());
+}
+
+// AppStream descriptions have no links, so a Markdown link keeps only its text; inline code
+// becomes <code>.
+fn metainfo_inline(input: &str) -> String {
+    let mut output = String::new();
+    let mut rest = input;
+    while let Some(start) = rest.find(['[', '`']) {
+        output.push_str(&xml_escape(&rest[..start]));
+        let tail = &rest[start..];
+        if let Some(code) = tail.strip_prefix('`')
+            && let Some(end) = code.find('`')
+        {
+            output.push_str(&format!("<code>{}</code>", xml_escape(&code[..end])));
+            rest = &code[end + 1..];
+        } else if let Some((text, after)) = tail[1..].split_once("](")
+            && !text.contains(['[', ']'])
+            && let Some(end) = after.find(')')
+            && !after[..end].contains(char::is_whitespace)
+        {
+            output.push_str(&xml_escape(text));
+            rest = &after[end + 1..];
+        } else {
+            output.push_str(&xml_escape(&tail[..1]));
+            rest = &tail[1..];
+        }
+    }
+    output.push_str(&xml_escape(rest));
+    output
 }
 
 fn strip_issue_refs(input: &str) -> String {
@@ -1016,9 +1046,11 @@ fn update_issue_template_versions_in(input: &str, version: &str) -> Result<Strin
         }
         output.push('\n');
         if index == 0 {
-            output.push_str("        - ");
-            output.push_str(DEVELOPMENT_VERSION);
-            output.push('\n');
+            for build in [NIGHTLY_VERSION, DEVELOPMENT_VERSION] {
+                output.push_str("        - ");
+                output.push_str(build);
+                output.push('\n');
+            }
         }
     }
     for line in &lines[end..] {

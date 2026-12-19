@@ -1,3 +1,7 @@
+//! Updates for the Windows installer build: preparing a downloaded installer, checking it,
+//! running it when Rufin exits, and reporting the result when the updated Rufin restarts.
+//! Other builds update through their package manager.
+
 #[cfg(any(target_os = "windows", test))]
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -17,8 +21,10 @@ use std::process::{Command, Stdio};
 #[cfg(target_os = "windows")]
 use std::sync::mpsc;
 
+#[cfg(any(target_os = "windows", test))]
+use app_identity::RELEASED_PROJECT_NAME;
 #[cfg(target_os = "windows")]
-use app_identity::PROJECT_NAME;
+use app_identity::{PROJECT_NAME, RELEASES_REPOSITORY};
 #[cfg(target_os = "windows")]
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
@@ -131,7 +137,7 @@ impl PreviousUpdateResult {
 #[derive(Clone, Debug)]
 pub struct InstalledUpdater {
     cache_dir: PathBuf,
-    prepared: std::sync::Arc<std::sync::Mutex<Option<PreparedUpdate>>>,
+    prepared: std::sync::Arc<parking_lot::Mutex<Option<PreparedUpdate>>>,
 }
 
 #[derive(Debug)]
@@ -181,11 +187,7 @@ impl InstalledUpdater {
             let version = normalize_version(version).map_err(|error| error.to_string())?;
             let installer = download_installer(&version, &update_root(&self.cache_dir))
                 .map_err(|error| error.to_string())?;
-            *self
-                .prepared
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(PreparedUpdate { version, installer });
+            *self.prepared.lock() = Some(PreparedUpdate { version, installer });
             Ok(())
         }
     }
@@ -193,7 +195,6 @@ impl InstalledUpdater {
     pub fn ready_version(&self) -> Option<String> {
         self.prepared
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .map(|update| update.version.clone())
     }
@@ -202,10 +203,7 @@ impl InstalledUpdater {
     pub fn install_ready(&self, relaunch: bool) -> Result<(), String> {
         #[cfg(target_os = "windows")]
         {
-            let mut prepared = self
-                .prepared
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut prepared = self.prepared.lock();
             if let Some(update) = prepared.as_ref() {
                 let result = result_path(&self.cache_dir);
                 // Keep a failure result even if setup exits before its callbacks run.
@@ -532,12 +530,24 @@ fn owned_old_helper_files(path: &Path, version: &str) -> Option<Vec<PathBuf>> {
 
 #[cfg(target_os = "windows")]
 fn release_api_url(version: &str) -> String {
-    format!("https://api.github.com/repos/emoeem/rufin/releases/tags/musid-v{version}")
+    format!(
+        "https://api.github.com/repos/{RELEASES_REPOSITORY}/releases/tags/{RELEASE_TAG_PREFIX}{version}"
+    )
 }
 
+/// What every Musid release tag starts with.
+#[cfg(target_os = "windows")]
+const RELEASE_TAG_PREFIX: &str = "musid-v";
+
+/// Windows on Arm has an installer of its own; the x64 one keeps the name of earlier releases.
 #[cfg(any(target_os = "windows", test))]
 fn installer_asset_name(version: &str) -> String {
-    format!("Musid-{version}-setup.exe")
+    let arch = if cfg!(target_arch = "aarch64") {
+        "-arm64"
+    } else {
+        ""
+    };
+    format!("{RELEASED_PROJECT_NAME}-{version}{arch}-setup.exe")
 }
 
 /// The installer's download address and SHA-256 digest, as the release lists them.
@@ -747,7 +757,7 @@ mod tests {
         let release: GitHubRelease = serde_json::from_value(serde_json::json!({
             "assets": [
                 {
-                    "name": "Musid-1.2.3-setup.exe",
+                    "name": installer_asset_name("1.2.3"),
                     "browser_download_url": "https://github.com/emoeem/rufin/releases/download/musid-v1.2.3/Musid-1.2.3-setup.exe",
                     "digest": format!("sha256:{digest}")
                 }
@@ -769,7 +779,7 @@ mod tests {
         let malformed: GitHubRelease = serde_json::from_value(serde_json::json!({
             "assets": [
                 {
-                    "name": "Musid-1.2.3-setup.exe",
+                    "name": installer_asset_name("1.2.3"),
                     "browser_download_url": "https://github.com/emoeem/rufin/releases/download/musid-v1.2.3/Musid-1.2.3-setup.exe",
                     "digest": "sha256:not-a-digest"
                 }
@@ -786,7 +796,7 @@ mod tests {
             Some(serde_json::json!("sha256:")),
         ] {
             let mut asset = serde_json::json!({
-                "name": "Musid-1.2.3-setup.exe",
+                "name": installer_asset_name("1.2.3"),
                 "browser_download_url": "https://github.com/emoeem/rufin/releases/download/musid-v1.2.3/Musid-1.2.3-setup.exe",
             });
             if let Some(digest) = digest {

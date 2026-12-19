@@ -2,11 +2,14 @@ package app.rufin.rufin.browse
 
 import app.rufin.rufin.shared.library.QueuePlacement
 import app.rufin.rufin.shared.library.SidebarPin
+import app.rufin.rufin.shared.rufin_core.ArtistTrackSection
 import app.rufin.rufin.shared.rufin_core.Changed
 import app.rufin.rufin.shared.rufin_core.Refresh
 import app.rufin.rufin.shared.rufin_core.Route
+import app.rufin.rufin.shared.rufin_core.TrackClick
 import app.rufin.rufin.shared.rufin_core.SidebarRouteItem
 import app.rufin.rufin.shared.library.SearchMode
+import app.rufin.rufin.shared.library.SearchSection
 import app.rufin.rufin.shared.library.FavoriteTarget
 import app.rufin.rufin.shared.library.RadioSeed
 import app.rufin.rufin.shared.rufin_core.CollectionCategory
@@ -64,12 +67,14 @@ internal fun BrowseItem.tile(): Any = Triple(row.key, index, contextTitle)
 internal data class BrowseItem(val row: AndroidBrowseRow, val index: ULong, val view: AndroidView?,
     val displaySettings: AndroidBrowseDisplay? = null,
     val searchResult: Boolean = false, val contextTitle: String? = null,
-    val downloads: Int = 0, val favorite: Boolean = false,
+    val downloads: Int = 0,
+    /** The artist page's track section it shows in, when it does. */
+    val section: ArtistTrackSection? = null,
     /** A Quick mix entry's menu, which its menu offers instead of the row's. */
     val quickMix: QuickMixMenu? = null)
-/** What a search found of one category: its first rows, how many it found so far, and whether its server may
- *  hold more, which rows past them ask for. */
-internal class SearchKind(val category: CollectionCategory, val view: AndroidView, val text: String,
+/** What a search found of one section: its title, its first rows, how many it found so far, and whether its
+ *  server may hold more, which rows past them ask for. */
+internal class SearchKind(val section: SearchSection, val title: String, val view: AndroidView, val text: String,
     val rows: List<BrowseItem>, val count: Int, val more: Boolean)
 /** A remembered search result as saved, and its library row while the library holds it. */
 internal class RecentSearch(val result: RecentSearchResult, val item: BrowseItem?, val route: Route?)
@@ -102,7 +107,7 @@ internal class BrowseConnection(private val connection: RufinConnection, private
     private var searchRereads by mutableIntStateOf(0)
     /** The Search page that found `searchKinds`; it says when a change means reading them again. */
     @Volatile private var searchView: AndroidView? = null
-    /** What the search found, by category. */
+    /** What the search found, by section in the order Search shows them. */
     var searchKinds by mutableStateOf<List<SearchKind>>(emptyList())
         private set
     var recentSearchRows by mutableStateOf<List<RecentSearch>>(emptyList())
@@ -154,10 +159,11 @@ internal class BrowseConnection(private val connection: RufinConnection, private
     private data class SearchContext(val section: AppSection, val text: String, val mode: SearchMode,
         val library: AndroidLibrary?, val changes: Int, val submission: Int, val rereads: Int)
 
-    /** Enter was pressed on the search: the page shows one category's results in full, under tabs, instead
+    /** Enter was pressed on the search: the page shows one section's results in full, under tabs, instead
      *  of a few of each. */
     var searchSubmitted by mutableStateOf(false)
-    var searchCategory by mutableStateOf(CollectionCategory.TRACKS)
+    /** The section whose tab was picked; the first shown one while none is, or it shows no results. */
+    var searchSection by mutableStateOf<SearchSection?>(null)
 
     /** Every result of `kind`, read as the list scrolls: the rows it found so far keep their places, and its
      *  server's next pages follow them. */
@@ -205,6 +211,11 @@ internal class BrowseConnection(private val connection: RufinConnection, private
             snapshotFlow { connection.preferences }.filterNotNull().collect { if (searchView?.settingsReread() == true) searchRereads++ }
         }
         scope.launch(Dispatchers.Main) {
+            // Where Search looks and the sections it shows: an open search searches again, as on a source change.
+            snapshotFlow { connection.preferences?.player?.application?.let { it.searchScope to it.searchSections } }
+                .filterNotNull().distinctUntilChanged().drop(1).collect { searchChanges++ }
+        }
+        scope.launch(Dispatchers.Main) {
             connection.changes.collect { changed ->
                 if (changed.items.isNotEmpty() || changed.downloads.isNotEmpty()) search.showChanges(changed)
                 when (searchView?.refresh(changed)) {
@@ -247,7 +258,7 @@ internal class BrowseConnection(private val connection: RufinConnection, private
                         }
                         val revision = search.changesShown
                         val kinds = found.kinds.map { kind ->
-                            SearchKind(kind.category, found.view, context.text, kind.rows.mapIndexed { index, row ->
+                            SearchKind(kind.section, kind.title, found.view, context.text, kind.rows.mapIndexed { index, row ->
                                 BrowseItem(row, index.toULong(), found.view, searchResult = true, contextTitle = context.text,
                                     downloads = revision)
                             }, kind.count.toInt(), kind.more)
@@ -309,9 +320,23 @@ internal class BrowseConnection(private val connection: RufinConnection, private
             ?: arrival?.takeIf { it.route == route }?.let { PageOpening(title, it.identity, route is Route.AlbumDetail) }
         details = details + BrowseLocation(route, title, options, playbackTitle, opening)
     }
-    /** Turns the open playlist page editable, or else opens the playlist's page so. */
+    /** The editor of a server's smart playlist that is open, if any. */
+    var serverSmart by mutableStateOf<ServerSmartOpening?>(null)
+
+    /** Turns the open playlist page editable, or else opens the playlist's page so. A server's smart playlist
+     *  opens its rules' editor instead, as its rules pick its tracks. */
     fun editPlaylist(route: Route.PlaylistDetail, title: String) {
         val library = library ?: return
+        connection.runAction {
+            val owner = connection.sourceOwner ?: return@runAction
+            val smart = app.rufin.rufin.shared.rufin_core.serverSmartPlaylist(owner, route.v1)
+            if (smart != null) serverSmart = ServerSmartOpening(
+                ServerSmartTarget.Edit(route.v1, title, library.playlistPublic(route.v1)), smart)
+            else editPlaylistPage(library, route, title)
+        }
+    }
+
+    private fun editPlaylistPage(library: AndroidLibrary, route: Route.PlaylistDetail, title: String) {
         if (details.lastOrNull()?.route != route) openRoute(route, title)
         val options = details.last().options
         // A page that lists the playlist in its order already keeps its rows; any other reads them in it.
@@ -335,9 +360,10 @@ internal class BrowseConnection(private val connection: RufinConnection, private
     /** How many saved filters were opened: the screen shows the list each opens, over its library page. */
     var savedOpens by mutableIntStateOf(0)
         private set
-    /** Opens a saved filter's list, in the library selected, with its filters on. */
-    fun openSaved(list: app.rufin.rufin.shared.rufin_core.SavedList) {
-        val root = routes.firstOrNull { it.route == list.route } ?: return
+    /** Opens a saved filter's list with its filters on, in the library it was saved in. */
+    fun openSaved(list: app.rufin.rufin.shared.rufin_core.SavedList) = connection.runAction {
+        connection.sourceOwner?.selectSaved(list)
+        val root = routes.firstOrNull { it.route == list.route } ?: return@runAction
         Snapshot.withMutableSnapshot {
             optionsFor(root.id).category = list.category
             openRoot(root.id, list.filters)
@@ -357,7 +383,7 @@ internal class BrowseConnection(private val connection: RufinConnection, private
     fun open(item: BrowseItem) {
         item.row.saved?.let { return openSaved(it.list) }
         openedFrom = item.tile()
-        val route = item.row.route ?: return play(item)
+        val route = item.row.route ?: return click(item, connection.preferences?.shortcuts?.trackActivation ?: TrackClick.PLAY)
         arrival = app.rufin.rufin.ui.CoverPlaces.of(item.tile())?.takeIf { section != AppSection.Browse }
             ?.let { app.rufin.rufin.ui.CoverArrival(route, it, item.row.artworkIdentity) }
         openRoute(route, item.row.title, from = item.row)
@@ -416,9 +442,32 @@ internal class BrowseConnection(private val connection: RufinConnection, private
         val library = library ?: return@runAction
         // Core decides what the row plays from where it shows.
         connection.connectedService().playRequest {
-            library.play(item.row, item.view, item.favorite, item.index, placement, shuffled, item.contextTitle)
+            library.play(item.row, item.view, item.section, item.index, placement, shuffled, item.contextTitle)
         }
         rememberSearchResult(item)
+    }
+    /** A tap on a row that plays: a track plays, plays next or is queued as Controls sets the tap; a station plays. */
+    fun click(item: BrowseItem, click: TrackClick) {
+        if (item.row.station != null) return play(item)
+        placement(click)?.let { play(item, it) }
+    }
+    /** A middle-click: anything whose menu plays it plays, plays next or is queued as Controls sets; the rest does
+     *  nothing. */
+    fun middleClick(item: BrowseItem) {
+        val placement = middlePlacement() ?: return
+        if (library?.swipes(item.row)?.play == true) play(item, placement)
+    }
+    /** A middle-click on a Quick mix, which plays as its menu's Play group does. */
+    fun middleClickQuickMix(entry: UInt) {
+        val placement = middlePlacement() ?: return
+        if (library?.quickMixSwipes(null, null)?.play == true) playQuickMix(entry, placement)
+    }
+    private fun middlePlacement() = placement(connection.preferences?.shortcuts?.trackMiddleClick ?: TrackClick.NOTHING)
+    private fun placement(click: TrackClick) = when (click) {
+        TrackClick.PLAY -> QueuePlacement.Replace(0UL)
+        TrackClick.PLAY_NEXT -> QueuePlacement.AfterCurrent
+        TrackClick.PLAY_LATER -> QueuePlacement.End
+        TrackClick.NOTHING -> null
     }
     fun favorite(item: BrowseItem) {
         val value = !item.row.favorite
@@ -486,7 +535,7 @@ internal class BrowseConnection(private val connection: RufinConnection, private
     }
 }
 
-/** A Search page's results of one category, read a page at a time. */
+/** A Search page's results of one section, read a page at a time. */
 private class SearchPagingSource(
     private val kind: SearchKind,
     /** Holds the rows it reads, so committed changes patch them. */
@@ -503,7 +552,7 @@ private class SearchPagingSource(
             val seeded = offset == 0 && (kind.rows.size >= params.loadSize || !kind.more && kind.rows.size >= kind.count)
             val items = if (seeded) kind.rows.take(params.loadSize) else {
                 val shown = revision()
-                val read = kind.view.searchRows(kind.category, offset.toULong(), params.loadSize.toUInt())
+                val read = kind.view.searchRows(kind.section, offset.toULong(), params.loadSize.toUInt())
                 val rows = read.rows.mapIndexed { index, row ->
                     BrowseItem(row, (offset + index).toULong(), kind.view, searchResult = true, contextTitle = kind.text,
                         downloads = shown)

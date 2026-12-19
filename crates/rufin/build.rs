@@ -12,9 +12,11 @@ fn main() -> BuildResult<()> {
     let manifest_dir = cargo_env_path("CARGO_MANIFEST_DIR")?;
     let icon_path = manifest_dir.join("../../packaging/windows/assets/rufin.ico");
 
+    // The app and its command (`crates/cli`) share this script; Cargo reruns it when it changes.
     println!("cargo:rerun-if-changed={}", icon_path.display());
-    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_DEVELOPMENT");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_NIGHTLY");
+    println!("cargo:rerun-if-env-changed=RUFIN_VERSION");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return Ok(());
@@ -49,20 +51,31 @@ fn compile_windows_resource(icon_path: &Path) -> BuildResult<()> {
     }
 
     println!(
-        "cargo:rustc-link-arg-bin=rufin={}",
+        "cargo:rustc-link-arg-bins={}",
         compiled_resource_path.display()
     );
     Ok(())
 }
 
 fn windows_resource_script() -> BuildResult<String> {
-    let package_version = env::var("CARGO_PKG_VERSION")?;
+    // A Nightly build is told its version; Cargo.toml carries the last release's.
+    let package_version = match env::var("RUFIN_VERSION") {
+        Ok(version) if !version.trim().is_empty() => version.trim().to_string(),
+        _ => env::var("CARGO_PKG_VERSION")?,
+    };
     let display_name = if env::var_os("CARGO_FEATURE_DEVELOPMENT").is_some() {
         "Musid (Development)"
+    } else if env::var_os("CARGO_FEATURE_NIGHTLY").is_some() {
+        "Musid (Nightly)"
     } else {
         "Musid"
     };
     let [major, minor, patch, build] = windows_version_numbers(&package_version);
+    // Signing requires every signed program to name the product and its version.
+    let (program, description) = match env::var("CARGO_PKG_NAME")?.as_str() {
+        "cli" => ("rufin-cli", format!("{display_name} command")),
+        _ => ("rufin", display_name.to_owned()),
+    };
 
     Ok(format!(
         r#"#define APP_ICON 1
@@ -84,10 +97,10 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "{display_name}\0"
+            VALUE "FileDescription", "{description}\0"
             VALUE "FileVersion", VER_FILEVERSION_STR
-            VALUE "InternalName", "rufin\0"
-            VALUE "OriginalFilename", "rufin.exe\0"
+            VALUE "InternalName", "{program}\0"
+            VALUE "OriginalFilename", "{program}.exe\0"
             VALUE "ProductName", "{display_name}\0"
             VALUE "ProductVersion", VER_FILEVERSION_STR
         END

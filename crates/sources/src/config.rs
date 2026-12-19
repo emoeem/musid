@@ -272,8 +272,8 @@ impl SourceConfiguration {
         if self.is_local() {
             let config = crate::file::local::LocalSourceConfig::from_configuration(self).ok()?;
             for (index, root) in config.document_roots.into_iter().enumerate() {
-                if let Ok(path) =
-                    crate::file::remote::FileSource::documents(self, root).relative(location)
+                if let Ok(path) = crate::file::remote::FileSource::documents(self, root, Vec::new())
+                    .relative(location)
                 {
                     return Some(format!("@document:{index}/{path}"));
                 }
@@ -302,7 +302,7 @@ impl SourceConfiguration {
                     .document_roots
                     .get(index.parse::<usize>().ok()?)?
                     .clone();
-                return crate::file::remote::FileSource::documents(self, root)
+                return crate::file::remote::FileSource::documents(self, root, Vec::new())
                     .location(relative)
                     .ok();
             }
@@ -329,10 +329,24 @@ impl SourceConfiguration {
     }
 
     /// Whether the source can tell that its server answers on this network: a local address
-    /// was entered for it, or it is a Plex server, which finds its own.
-    pub fn knows_local_address(&self) -> bool {
+    /// was entered for it, it is a Plex server, which finds its own, or it is a share with an
+    /// address on this network.
+    pub async fn knows_local_address(&self) -> bool {
         match self.kind.as_str() {
             "plex" => true,
+            "smb" | "webdav" => {
+                let Ok(settings) =
+                    crate::file::remote::FileSourceSettings::from_configuration(self)
+                else {
+                    return false;
+                };
+                for address in std::iter::once(&settings.url).chain(&settings.alternate_urls) {
+                    if crate::file::remote::on_local_network(address).await {
+                        return true;
+                    }
+                }
+                false
+            }
             "jellyfin" | "emby" => {
                 crate::jellyfin_emby::JellyfinEmbySourceConfig::from_configuration(self)
                     .is_ok_and(|config| config.local_url.is_some())

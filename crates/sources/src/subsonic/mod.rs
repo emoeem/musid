@@ -19,9 +19,11 @@ mod client;
 mod item;
 mod navidrome;
 mod refresh;
+mod smart_rules;
 mod stations;
 
 use crate::remote_json as json;
+pub use client::ServerQueue;
 use client::*;
 use item::*;
 

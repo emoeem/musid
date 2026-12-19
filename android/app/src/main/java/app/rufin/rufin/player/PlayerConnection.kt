@@ -6,7 +6,7 @@ import app.rufin.rufin.app.RufinConnection
 import android.app.Application
 import android.net.Uri
 import android.os.SystemClock
-import android.util.Log
+import app.rufin.rufin.diagnostics.AppLog
 import androidx.compose.runtime.*
 import app.rufin.rufin.core.AndroidLyricsState
 import app.rufin.rufin.core.AndroidPlayer
@@ -75,7 +75,7 @@ internal class PlayerConnection(private val connection: RufinConnection) {
     /** The places that show the picture of what plays. */
     internal val pictures = VideoPictures()
     /** The Video toggle: null while what plays has no video to offer, else whether every track with a video plays it. */
-    val videoToggle get() = playback?.videoToggle
+    val videoToggle by derivedStateOf(structuralEqualityPolicy()) { playback?.videoToggle }
     /** The picture that plays with the audio, once it has a size. */
     val picture by derivedStateOf(structuralEqualityPolicy()) {
         playback?.transport?.current?.stream?.picture?.takeIf { it.width > 0u && it.height > 0u }
@@ -92,7 +92,9 @@ internal class PlayerConnection(private val connection: RufinConnection) {
                 (it.state == TransportStatus.BUFFERING || it.state == TransportStatus.PAUSED)
         } == true
     }
-    val currentId get() = playback?.transport?.current?.id
+    // Derived, as is all read from [playback] here: the update changes with the position, twice a second while
+    // playing, and a plain read would recompose every reader with it.
+    val currentId by derivedStateOf(structuralEqualityPolicy()) { playback?.transport?.current?.id }
     /** A radio station plays: nothing to seek, skip, shuffle, repeat or favorite. */
     val live by derivedStateOf { playback?.transport?.current?.live != null }
     /** A room's host keeps playback: the listener neither goes back nor seeks, and Next is a vote. */
@@ -100,6 +102,7 @@ internal class PlayerConnection(private val connection: RufinConnection) {
     var metadataLinks by mutableStateOf<AndroidPlayerMetadata?>(null)
         private set
     var outputChoices by mutableStateOf<List<RemoteOutput>>(emptyList())
+    var streamOutputs by mutableStateOf<List<StreamOutput>>(emptyList())
         private set
     var waveform by mutableStateOf<Pair<CurrentMediaId?, List<Double>>?>(null)
         private set
@@ -121,7 +124,7 @@ internal class PlayerConnection(private val connection: RufinConnection) {
         message?.let { connection.showFeedback(it, control = true) }
     }
 
-    /** The Japanese dictionary's download, as GTK shows it: progress while it downloads, and a failure once. */
+    /** The Japanese dictionary's download, as GTK shows it: progress while it downloads, and a failure or private mode once. */
     private fun showDictionary(status: JapaneseDictionaryStatus) {
         val failed = status is JapaneseDictionaryStatus.Failed
         if (status is JapaneseDictionaryStatus.Loading || status is JapaneseDictionaryStatus.Downloading)
@@ -129,6 +132,8 @@ internal class PlayerConnection(private val connection: RufinConnection) {
         else connection.clearSticky("dictionary")
         if (failed && dictionaryState !is JapaneseDictionaryStatus.Failed) connection.showFeedback(translate("Couldn’t download Japanese dictionary"),
             action = RufinConnection.FeedbackAction(translate("Retry"), ::prepareDictionary))
+        if (status is JapaneseDictionaryStatus.Private && dictionaryState !is JapaneseDictionaryStatus.Private)
+            showFeedback(translate("Private mode is on, so Rufin does not download the Japanese dictionary"))
         dictionaryState = status
     }
 
@@ -279,11 +284,15 @@ internal class PlayerConnection(private val connection: RufinConnection) {
     }
 
     private fun action(block: suspend () -> Unit) = connection.runAction(block)
+    /** Saves a setting from the player's side: [editPreferences], [lyricsPreference] and the visualizer's calls all
+     *  end here. Settings pages save through `PreferencesConnection.changePreference`, to the same settings. */
     private suspend fun changeSettings(change: (SettingsOwner) -> Unit) {
         val current = settingsOwner ?: return
         withContext(Dispatchers.IO) { change(current) }
     }
     fun editPreferences(edit: SettingsOwner.() -> Unit) = action { changeSettings(edit) }
+    /** Turns audio analysis on in [form], then runs [then]: what asked for it. */
+    fun turnOnAnalysis(form: AnalysisForm, then: () -> Unit) = action { changeSettings { it.setAnalysisForm(form) }; then() }
     /** The Video toggle: every track with a video plays it, or none does. */
     fun toggleVideo() {
         val on = videoToggle != true
@@ -348,7 +357,7 @@ internal class PlayerConnection(private val connection: RufinConnection) {
         }
         lyricsToken?.let { lyricsOwner?.chooseSubtitle(it, label) }
     }
-    fun prepareDictionary() = action { lyricsOwner?.japaneseDictionary(true) }
+    fun prepareDictionary() = action { lyricsOwner?.japaneseDictionary() }
     suspend fun lyricsText(token: CurrentMediaId, offset: Long = lyricsOffset): String = withContext(readings) {
         check(currentId == token) { translate("This isn't available") }
         sourceLyrics?.takeIf { it.mediaId() == token }?.text(offset) ?: error(translate("No lyrics available."))
@@ -371,11 +380,15 @@ internal class PlayerConnection(private val connection: RufinConnection) {
 
     fun togglePlayback() = action { service?.let { if (playback?.transport?.desiredPlaying == true) it.pause() else it.play() } }
     fun next() {
-        if (connection.debugLogging) Log.d("Rufin", "Player next clicked run=${currentId?.run}")
+        if (connection.debugLogging) AppLog.debug("player", "Player next clicked run=${currentId?.run}")
         action { service?.next() }
     }
     fun previous() = action { service?.previous() }
     fun seek(millis: ULong) = action { service?.seekMillis(millis) }
+    fun seekBy(millis: Long) = action {
+        val current = playbackOwner ?: return@action
+        withContext(Dispatchers.IO) { current.seekBy(millis) }
+    }
     fun seekFromLyrics(token: CurrentMediaId, millis: ULong) = action {
         if (token == currentId) service?.seekMillis(playbackPositionForLyricsPosition(millis, lyricsOffset))
     }
@@ -383,13 +396,12 @@ internal class PlayerConnection(private val connection: RufinConnection) {
         val current = playback ?: return
         val uri = current.transport.current?.id?.mediaUri ?: return
         val favorite = !this.favorite
-        if (connection.debugLogging) Log.d("Rufin", "Player favorite clicked run=${currentId?.run} requested=$favorite")
+        if (connection.debugLogging) AppLog.debug("player", "Player favorite clicked run=${currentId?.run} requested=$favorite")
         action { sourceOwner?.setFavoriteWithResult(FavoriteTarget.Track(uri), favorite) }
     }
     fun shuffle() = action {
-        val enabled = playback?.controls?.shuffleEnabled != true
-        val current = service ?: return@action
-        withContext(Dispatchers.IO) { current.setShuffle(enabled) }
+        val current = playbackOwner ?: return@action
+        withContext(Dispatchers.IO) { current.toggleShuffle() }
     }
     fun autoDj() = action {
         val current = playbackOwner ?: return@action
@@ -409,7 +421,7 @@ internal class PlayerConnection(private val connection: RufinConnection) {
     suspend fun createQueuePlaylist(name: String, sourceId: String?, public: Boolean?) {
         val source = sourceOwner ?: return
         val selection = playbackOwner?.selection() ?: return
-        try { createPlaylist(source, sourceId, name, selection, public)?.settingsError?.let { error(it) } }
+        try { createPlaylist(source, sourceId, name, selection, public, null)?.settingsError?.let { error(it) } }
         finally { selection.destroy() }
         connection.showFeedback(translate("Saved"))
     }
@@ -429,16 +441,55 @@ internal class PlayerConnection(private val connection: RufinConnection) {
     }
     suspend fun outputs(): List<RemoteOutput> {
         outputChoices = emptyList()
+        streamOutputs = app.rufin.rufin.core.streamOutputs()
         val choices = playbackOwner?.remoteOutputs().orEmpty()
         outputChoices = choices
         return choices
     }
     suspend fun selectOutput(output: PlaybackOutput) { playbackOwner?.chooseOutput(output) }
+    fun playsLiveRoute(output: RemoteOutput): Boolean = playbackOwner?.playsLiveRoute(output) == true
+    /** The renderers added by address, as this device last reached them. */
+    fun addedRenderers(): List<AddedRenderer> = playbackOwner?.addedRenderers().orEmpty()
+    /** Asks the renderer at `entry` from this device. */
+    suspend fun checkRenderer(entry: String): AddedRenderer? = playbackOwner?.checkRenderer(entry)
+    /** Keeps the renderers added by address as the user typed them. */
+    suspend fun saveRenderers(entries: List<String>) = changeSettings { it.setCastRenderers(entries) }
+    suspend fun chooseLiveRoute(output: RemoteOutput, live: Boolean) { playbackOwner?.chooseLiveRoute(output, live) }
     suspend fun selectAndroidOutput(routeId: String) {
         playbackOwner?.chooseOutput(PlaybackOutput.Local)
+        // Android's routing chooses the output again: Rufin holds none.
+        settings?.playback?.audioOutput?.let { setBitPerfect(it, false) }
         service?.outputs?.select(routeId)
     }
+    suspend fun bitPerfectOutputs(): List<BitPerfectOutputView> = withContext(Dispatchers.IO) { bridge?.bitPerfectOutputs().orEmpty() }
+    /** Turns bit-perfect playback on for the output [id], once Android lets Rufin use it, or off. */
+    suspend fun setBitPerfect(id: String, on: Boolean) {
+        if (on) service?.outputs?.allow(id)
+        withContext(Dispatchers.IO) { playbackOwner?.setBitPerfect(id, on) }
+    }
+    /** Plays the quiet tone through the output of [options], held and playing as they say, once Android lets Rufin
+     *  use the output. */
+    suspend fun checkOutput(options: BitPerfectOptions) {
+        service?.outputs?.allow(options.output)
+        withContext(Dispatchers.IO) { playbackOwner?.checkOutput(options) }
+    }
+    /** Saves how the output of [options] plays held. Another mode checks it again, which holds it: Android is asked
+     *  to let Rufin use it first. */
+    suspend fun saveBitPerfectOptions(options: BitPerfectOptions) {
+        val saved = settings?.playback?.bitPerfectOptions?.find { it.output == options.output }
+        if (options.fullMode != (saved?.fullMode ?: false)) service?.outputs?.allow(options.output)
+        withContext(Dispatchers.IO) { playbackOwner?.saveBitPerfectOptions(options) }
+    }
     fun volume(value: Double) = action { service?.setVolume(value) }
+    /** Moves the volume one volume step up (1) or down (-1), as a volume shortcut does. */
+    fun stepVolume(direction: Int) = action {
+        val step = (connection.preferences?.volumeStep?.toInt() ?: 5) / 100.0
+        playbackOwner?.adjustVolume(direction * step)
+    }
+    fun toggleMute() = action {
+        val muted = playbackOwner?.toggleMute() ?: return@action
+        connection.showFeedback(translate(if (muted) "Muted" else "Unmuted"), control = true)
+    }
     fun reportError(error: Exception) = action { throw error }
 }
 
@@ -450,5 +501,18 @@ internal fun rememberPlayerConnection(connection: RufinConnection): PlayerConnec
         catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { player.reportError(error) }
     }
+    // An output held from before is asked for while the app is in front, where Android can show the question.
+    val held = player.settings?.playback?.let { playback -> playback.audioOutput?.takeIf { it in playback.bitPerfectOutputs } }
+    LaunchedEffect(player.service, held) { held?.let { player.service?.outputs?.allow(it) } }
     return player
+}
+
+/** The outputs Rufin can hold, as the bit-perfect settings show them: they follow what RufinService lists, the
+ *  settings and a running check. */
+@Composable
+internal fun rememberBitPerfectOutputs(player: PlayerConnection): List<BitPerfectOutputView> {
+    val listed = player.service?.outputs?.holdable?.collectAsState()?.value
+    val playback = player.settings?.playback
+    val setup = player.playback?.controls?.outputSetup
+    return produceState(emptyList(), player.bridge, listed, playback, setup) { value = player.bitPerfectOutputs() }.value
 }

@@ -10,6 +10,7 @@ mod item;
 mod lyrics;
 mod metadata;
 mod operations;
+mod smart_rules;
 mod stream;
 
 use crate::remote_http::{self, BodyLimit, RemoteHttpPolicy, RemoteTimeouts};
@@ -379,4 +380,17 @@ pub(crate) async fn edit(
             Some(credential),
         ),
     )))
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::plex_id;
+    use crate::policy::raw_item_id;
+
+    #[test]
+    fn a_saved_id_gives_back_the_server_id() {
+        for raw in ["12345", "t:7", "a:b:c"] {
+            assert_eq!(raw_item_id(&plex_id("track", raw)), raw);
+        }
+    }
 }

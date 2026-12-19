@@ -35,6 +35,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import app.rufin.rufin.ui.CoverShape
 import androidx.compose.material3.*
@@ -43,6 +44,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
@@ -85,6 +88,8 @@ import app.rufin.rufin.core.videoCountText
 import app.rufin.rufin.core.AndroidDetailSummary
 import app.rufin.rufin.shared.rufin_core.createPlaylist
 import app.rufin.rufin.core.AndroidArtistReleaseGroup
+import app.rufin.rufin.core.AndroidArtistTrackSection
+import app.rufin.rufin.shared.rufin_core.ArtistTrackSection
 import app.rufin.rufin.core.AndroidSortField
 import app.rufin.rufin.core.translate
 import app.rufin.rufin.ui.FavoriteHeart
@@ -93,7 +98,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
 internal fun DetailContent(
-    summary: AndroidDetailSummary?, page: BrowsePage, rows: LazyPagingItems<BrowseItem>, player: PlayerConnection,
+    summary: AndroidDetailSummary, page: BrowsePage, rows: LazyPagingItems<BrowseItem>, player: PlayerConnection,
     releaseGroups: List<AndroidArtistReleaseGroup>,
     onActivate: (BrowseItem) -> Unit, onMenu: (BrowseItem) -> Unit,
     onPlay: (BrowseItem, QueuePlacement, Boolean) -> Unit, onFavorite: (BrowseItem) -> Unit,
@@ -101,7 +106,7 @@ internal fun DetailContent(
     onScrolled: (Boolean) -> Unit, onRadio: (BrowseItem) -> Unit,
     onDownload: (BrowseItem) -> Unit,
 ) {
-    val favorites = page.favoritePages.collectAsLazyPagingItems()
+    val sectionRows = ArtistTrackSection.entries.associateWith { page.sectionPages.getValue(it).collectAsLazyPagingItems() }
     val state = rememberLazyListState()
     // A pull past the top opens the Find field's row above the cover; scrolling
     // up closes it before the page moves, and a release settles it open or closed.
@@ -137,14 +142,25 @@ internal fun DetailContent(
         snapshotFlow { state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 0 }
             .distinctUntilChanged().collect(onScrolled)
     }
-    if (summary == null) {
-        if (page.loading) PageLoading(shape = app.rufin.rufin.ui.PageShape.Rows)
-        else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(translate("This isn't available")) }
-        return
-    }
     val route = page.location.route
     val reading = rows.itemCount == 0 && rows.loadState.refresh is LoadState.Loading
-    val arrival = app.rufin.rufin.ui.rememberArrival(reading)
+    // The header shows before its tracks do: their shapes show under it at once, as its placeholder showed them.
+    val arrival = app.rufin.rufin.ui.rememberArrival(reading, immediate = true)
+    val tiny = app.rufin.rufin.app.LocalTinyScreen.current
+    /** The shapes of the tracks while they read, which then stay under them as they arrive, in [grid] or rows. */
+    fun LazyListScope.placeholder(grid: Boolean) {
+        if (arrival.showing) item("detail-placeholder") {
+            val display = page.options.displaySettings ?: page.displaySettings
+            val size = display?.size ?: DisplaySize.DEFAULT
+            // A detail page's cards come a line at a time, 6 dp above and below each.
+            val listing = app.rufin.rufin.ui.Listing(grid, size, displayScale(size), gridGap(display?.gridSpacing), lineGap = 12.dp, top = 6.dp, fields = page.fields, tiny = tiny)
+            PageLoading(Modifier.zIndex(-1f).layout { measurable, constraints ->
+                // Once the tracks are there they take its place: it lies under them, taking no room of its own.
+                val placed = measurable.measure(constraints)
+                layout(placed.width, if (reading) placed.height else 0) { placed.place(0, 0) }
+            }.fillMaxWidth().height(392.dp), app.rufin.rufin.ui.PageShape.List(listing), arrival)
+        }
+    }
     val headerItem = remember(summary, page.pageView, page.displaySettings) { BrowseItem(summary.row, 0UL, page.pageView, page.displaySettings) }
     // A playlist page in edit mode; a writable one's tracks are edited on it.
     val edit = page.options.edit
@@ -161,6 +177,11 @@ internal fun DetailContent(
     val playlistPage = route is Route.PlaylistDetail
     val releasesVisible = route.showsReleases
     fun images(fields: List<AndroidSortField>) = fields.any { it.id == LibraryField.IMAGE || it.id == LibraryField.TITLE_MERGED }
+    /** An artist page's track section `which`, when it lists tracks. */
+    fun trackSection(which: ArtistTrackSection) = page.trackSections.firstOrNull { it.section == which && it.count > 0UL }
+        ?.takeIf { artist }
+    @Composable fun TrackSection(section: AndroidArtistTrackSection) = TrackSectionRows(section, sectionRows.getValue(section.section),
+        page, player, images(page.sectionFields), onActivate, onMenu, onFavorite, onAddToPlaylist)
     BoxWithConstraints(Modifier.fillMaxSize().then(if (edit != null) Modifier.releasesNameFocus(edit) else Modifier)) {
         val width = maxWidth
         val findHeight = with(LocalDensity.current) { findOpen.toDp() }
@@ -175,28 +196,7 @@ internal fun DetailContent(
             } }
             // The filters the page has on, as a list names them: an artist's Videos opens their tracks so.
             if (page.filters?.chips?.isNotEmpty() == true) item("detail-filters") { FilterChipRow(player.model.browse, page, page.options) }
-            if (artist && page.favoriteCount > 0UL) item("detail-favorites") {
-                Column {
-                    val display = favorites.itemSnapshotList.items.firstOrNull()?.displaySettings
-                    DetailSectionHeading(translate("Favorite tracks"))
-                    if (display?.showHeader != false) FieldHeader(page.favoriteFields, display?.size)
-                    val visibleRows = if (favorites.loadState.refresh is LoadState.Loading)
-                        minOf(page.favoriteCount, 4UL).toInt() else minOf(favorites.itemCount, 4)
-                    val baseHeight = (64.dp * displayScale(display?.size ?: DisplaySize.DEFAULT)).coerceAtLeast(48.dp)
-                    val rowHeight = baseHeight * LocalDensity.current.fontScale.coerceAtLeast(1f)
-                    if (favorites.itemCount == 0 && favorites.loadState.refresh is LoadState.NotLoading) {
-                        BrowseEmptyState(page.options.filter.text.isNotBlank(), resetFilters = page::resetFilters)
-                    } else LazyColumn(Modifier.fillMaxWidth().height(rowHeight * visibleRows.coerceAtLeast(1))) {
-                        items(favorites.itemCount, key = favorites.itemKey { "${it.row.key}:${it.index}" }) { index ->
-                            val item = favorites[index]
-                            if (item == null) Spacer(Modifier.height(64.dp)) else FieldRow(item, player,
-                                images(page.favoriteFields), page.favoriteFields, onActivate, onMenu, onFavorite, onAddToPlaylist, allowSwipe = true)
-                        }
-                        item { DetailLoadState(favorites.loadState.append, favorites::retry) }
-                    }
-                    DetailLoadState(favorites.loadState.refresh, favorites::retry)
-                }
-            }
+            trackSection(ArtistTrackSection.FAVORITES)?.let { section -> item("detail-favorites") { TrackSection(section) } }
             if (releasesVisible) {
                 releaseGroups.filter { it.total > 0UL }.forEach { group ->
                     val display = page.options.displaySettings ?: page.displaySettings
@@ -229,6 +229,8 @@ internal fun DetailContent(
                     DetailLoadState(rows.loadState.refresh, rows::retry)
                     DetailLoadState(rows.loadState.append, rows::retry)
                 }
+                // The artist's tracks on no album, which no release lists.
+                trackSection(ArtistTrackSection.OTHER)?.let { section -> item("detail-other") { TrackSection(section) } }
             } else {
                 val display = page.options.displaySettings ?: page.displaySettings
                 // Edit mode keeps the page's rows, which take their picks and handles; Move to… lists its places
@@ -249,6 +251,7 @@ internal fun DetailContent(
                 }
                 if (edit != null && drag != null && edit.placing) placeTracks(edit) { item, modifier -> row(item, modifier, null) }
                 else if (display?.layout == LibraryLayout.GRID && drag == null) {
+                    placeholder(grid = true)
                     val cardSize = 128.dp * displayScale(display.size)
                     val gap = gridGap(display.gridSpacing)
                     val columns = ((width - 32.dp + gap) / (cardSize + gap)).toInt().coerceAtLeast(1)
@@ -268,9 +271,10 @@ internal fun DetailContent(
                     if (display?.showHeader != false && drag == null) item("detail-track-header") {
                         Column(if (playlistPage) editItem() else Modifier) { FieldHeader(page.fields, display?.size) }
                     }
+                    placeholder(grid = false)
                     items(rows.itemCount, key = rows.itemKey { "${it.row.key}:${it.index}" }) { index ->
                         val item = rows[index]
-                        Column((if (playlistPage) editItem() else Modifier).graphicsLayer { alpha = arrival() }) {
+                        Column((if (playlistPage) editItem() else Modifier).graphicsLayer { alpha = arrival.content() }) {
                             page.discHeadings[index]?.let { DiscHeading(it) }
                             if (item == null) Spacer(Modifier.height(48.dp))
                             else if (playlistPage) EditedTrack(edit, drag, item, index + (drag?.firstIndex ?: 0), !filtered) { modifier, pick ->
@@ -281,9 +285,7 @@ internal fun DetailContent(
                     }
                 }
                 item {
-                    // The tracks' shapes hold their place until the first read returns.
-                    if (reading) PageLoading(Modifier.fillMaxWidth().height(392.dp), app.rufin.rufin.ui.PageShape.TrackRows)
-                    else DetailLoadState(rows.loadState.refresh, rows::retry)
+                    if (!reading) DetailLoadState(rows.loadState.refresh, rows::retry)
                     DetailLoadState(rows.loadState.append, rows::retry)
                 }
                 if (rows.itemCount == 0 && rows.loadState.refresh is LoadState.NotLoading) item {
@@ -341,10 +343,41 @@ private fun FindField(name: String, open: () -> Unit, modifier: Modifier) {
     }
 }
 
+/** An artist page's track `section`: its heading and fields over at most four of its `rows`, the rest
+ *  scrolling under them. */
+@Composable
+private fun TrackSectionRows(
+    section: AndroidArtistTrackSection, rows: LazyPagingItems<BrowseItem>, page: BrowsePage, player: PlayerConnection,
+    images: Boolean, onActivate: (BrowseItem) -> Unit, onMenu: (BrowseItem) -> Unit, onFavorite: (BrowseItem) -> Unit,
+    onAddToPlaylist: (BrowseItem) -> Unit,
+) {
+    Column {
+        val display = rows.itemSnapshotList.items.firstOrNull()?.displaySettings
+        DetailSectionHeading(translate(section.title))
+        if (display?.showHeader != false) FieldHeader(page.sectionFields, display?.size)
+        val visibleRows = if (rows.loadState.refresh is LoadState.Loading)
+            minOf(section.count, 4UL).toInt() else minOf(rows.itemCount, 4)
+        val baseHeight = (64.dp * displayScale(display?.size ?: DisplaySize.DEFAULT)).coerceAtLeast(48.dp)
+        val rowHeight = baseHeight * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        if (rows.itemCount == 0 && rows.loadState.refresh is LoadState.NotLoading) {
+            BrowseEmptyState(page.options.filter.text.isNotBlank(), resetFilters = page::resetFilters)
+        } else LazyColumn(Modifier.fillMaxWidth().height(rowHeight * visibleRows.coerceAtLeast(1))) {
+            items(rows.itemCount, key = rows.itemKey { "${it.row.key}:${it.index}" }) { index ->
+                val item = rows[index]
+                if (item == null) Spacer(Modifier.height(64.dp)) else FieldRow(item, player,
+                    images, page.sectionFields, onActivate, onMenu, onFavorite, onAddToPlaylist, allowSwipe = true)
+            }
+            item { DetailLoadState(rows.loadState.append, rows::retry) }
+        }
+        DetailLoadState(rows.loadState.refresh, rows::retry)
+    }
+}
+
 /** The name of the section an artist's sub-page shows, which has a plain band for a header. */
 private val Route.sectionTitle get() = when (this) {
     is Route.ArtistDiscography, is Route.AlbumArtistDiscography -> "Discography"
     is Route.ArtistFavoriteTracks, is Route.AlbumArtistFavoriteTracks -> "Favorite tracks"
+    is Route.ArtistOtherTracks, is Route.AlbumArtistOtherTracks -> "Other tracks"
     is Route.ArtistTracks, is Route.AlbumArtistTracks -> "Tracks"
     else -> null
 }
@@ -388,6 +421,8 @@ private fun DetailHeader(
     }
     // A playlist's Edit, where its menu offers it, turns the page editable; a smart playlist's opens its rules.
     val browse = player.model.browse
+    // A row offers what its swipes do; a Quick mix what its menu does.
+    val swipes = remember(item.row, browse.library) { browse.library?.swipes(item.row) }
     val editable = remember(item.row, browse.library) { playlist && quickMix == null && browse.library?.menu(item.row)?.edit == true }
     var editing by remember { mutableStateOf(false) }
     val edited = item.row.route as? Route.PlaylistDetail
@@ -397,7 +432,7 @@ private fun DetailHeader(
     var creating by remember { mutableStateOf(false) }
     if (creating && quickMix != null) PlaylistCreateSheet(player.model, { creating = false }, item.row.title) { name, sourceId, public ->
         val source = player.model.sourceOwner ?: return@PlaylistCreateSheet
-        quickMix.tracks()?.use { selection -> createPlaylist(source, sourceId, name, selection, public)?.settingsError?.let { error(it) } }
+        quickMix.tracks()?.use { selection -> createPlaylist(source, sourceId, name, selection, public, null)?.settingsError?.let { error(it) } }
         creating = false
     }
     if (editing) item.row.smartPlaylist?.let { SmartPlaylistEditor(player.model, browse, { editing = false }, it) }
@@ -476,7 +511,8 @@ private fun DetailHeader(
             if (edited != null) browse.editPlaylist(edited, item.row.title) else editing = true
         })
         if (quickMix?.menu?.createPlaylist == true) ShowcaseRound("rufin-playlists-compact-symbolic", "Create a playlist", { creating = true })
-        if (quickMix == null || quickMix.menu.download || quickMix.menu.removeDownload)
+        if (if (quickMix != null) quickMix.menu.download || quickMix.menu.removeDownload
+            else swipes?.download == true || swipes?.removeDownload == true)
             ShowcaseRound("rufin-download-symbolic", if (item.row.downloaded) "Remove Downloads" else "Download", {
                 if (quickMix != null) player.model.runAction { quickMix.tracks()?.use { browse.library?.downloadSelection(it, item.row.downloaded) } }
                 else onDownload(item)
@@ -730,8 +766,9 @@ internal fun DetailPlaceholder(location: BrowseLocation, row: PageOpening, playe
                     verticalArrangement = Arrangement.Bottom) { name() }
                 Box(Modifier.padding(start = 16.dp, top = top)) { coverBox() }
             }
-            PageLoading(Modifier.fillMaxWidth().weight(1f),
-                if (factsOnBand) app.rufin.rufin.ui.PageShape.ButtonsAndTracks else app.rufin.rufin.ui.PageShape.Tracks)
+            val listing = rememberListing(player.model.browse.library, location.route, location.options.category,
+                location.options.sort, location.options.displaySettings).copy(rail = 0.dp)
+            PageLoading(Modifier.fillMaxWidth().weight(1f), app.rufin.rufin.ui.PageShape.Detail(factsOnBand, listing))
         }
     }
 }
@@ -821,7 +858,7 @@ internal fun FieldRow(
     BrowseSwipeActions(item, allowSwipe && pick == null) {
     Row(Modifier.fillMaxWidth().heightIn(min = rowHeight).pickedRow(item).background(pickFill)
         .then(if (pick != null) Modifier.clickable(onClick = pick.onToggle).carries(pick.carrying, hold = true)
-            else Modifier.combinedClickable(onClick = { activate(item) }, onLongClick = { menu(projected) }))
+            else Modifier.combinedClickable(onClick = { activate(item) }, onLongClick = { menu(projected) }).middleClick(item, LocalMiddleClick.current))
         .padding(start = 8.dp, end = 4.dp, top = rowPadding, bottom = rowPadding),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         androidx.compose.animation.AnimatedVisibility(pick != null,

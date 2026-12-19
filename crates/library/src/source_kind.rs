@@ -65,6 +65,11 @@ impl SourceKind {
         matches!(self, Self::Navidrome | Self::Subsonic)
     }
 
+    /// Whether the server keeps a queue for its user, which Rufin saves to and restores from.
+    pub fn keeps_queue(self) -> bool {
+        self.subsonic()
+    }
+
     /// Whether the server counts a play from the report that its playback started, as
     /// Jellyfin, Emby and Plex do. An OpenSubsonic server counts the plays Rufin sends it.
     pub fn counts_started_plays(self) -> bool {
@@ -79,6 +84,11 @@ impl SourceKind {
     /// Whether a playlist can belong to the source: its server stores it.
     pub fn owns_playlists(self) -> bool {
         matches!(self, Self::Jellyfin | Self::Emby | Self::Plex) || self.subsonic()
+    }
+
+    /// Whether its server keeps smart playlists whose rules Rufin edits.
+    pub fn smart_playlists(self) -> bool {
+        matches!(self, Self::Plex | Self::Navidrome)
     }
 
     pub fn playlist_public(self) -> bool {

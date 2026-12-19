@@ -104,7 +104,7 @@ internal class MediaLibraryTree(private val service: RufinService, private val c
         val rows = buildList {
             addAll(opened.rows.drop(offset.toInt()).take((end - offset).toInt().coerceAtLeast(0)))
             while (offset + size < end) {
-                val read = opened.view.rows((offset + size).toULong(), (end - offset - size).toUInt(), false).rows
+                val read = opened.view.rows((offset + size).toULong(), (end - offset - size).toUInt(), null).rows
                 if (read.isEmpty()) break
                 addAll(read)
             }
@@ -114,10 +114,12 @@ internal class MediaLibraryTree(private val service: RufinService, private val c
 
     private suspend fun stations(): List<MediaItem> {
         val page = radio.page()
-        fun item(station: Station, group: String?) = playable(STATION + (station.key?.let { "k:$it" } ?: "l:${station.listed}"),
-            station.name, station.description.ifEmpty { null }, station.artworkBinding?.let(::artwork), group)
-        return page.stations.map { item(it, null) } + page.suggested.map { item(it, translate("Suggested")) }
+        return page.stations.map { stationItem(it, null) } + page.suggested.map { stationItem(it, translate("Suggested")) }
     }
+
+    /** A station as the Radio page lists it: it plays. */
+    private fun stationItem(station: Station, group: String?) = playable(stationId(station),
+        station.name, station.description.ifEmpty { null }, station.artworkBinding?.let(::artwork), group)
 
     /** A row opens its page where it has one, as a tap on it does in the app, and plays otherwise. */
     private fun rowItem(row: AndroidBrowseRow, playId: String, group: String?): MediaItem {
@@ -155,55 +157,79 @@ internal class MediaLibraryTree(private val service: RufinService, private val c
     suspend fun search(query: String, again: Boolean = false): List<MediaItem> = withContext(Dispatchers.IO) {
         searched?.takeIf { !again && it.first == query }?.let { return@withContext it.third }
         val found = library.search(query, SearchMode.TITLE)
+        // Each section Search shows, in its order under its title; a station is the Radio page's item.
         found.kinds.flatMapIndexed { kind, results ->
-            val group = translate(when (results.category) {
-                CollectionCategory.TRACKS -> "Tracks"
-                CollectionCategory.ALBUMS -> "Albums"
-                CollectionCategory.ARTISTS -> "Artists"
-            })
-            results.rows.mapIndexed { index, row -> rowItem(row, "$SEARCH$kind:$index:$query", group) }
+            results.rows.mapIndexed { index, row ->
+                row.station?.let { stationItem(it, results.title) } ?: rowItem(row, "$SEARCH$kind:$index:$query", results.title)
+            }
         }.also { searched = Triple(query, found, it) }
     }
 
     /** Plays the item `id` names, as a tap on it plays in the app; a spoken request plays what a search for it finds
-     *  first. False when the id names nothing that plays. */
-    suspend fun play(id: String, query: String?): Boolean = withContext(Dispatchers.IO) {
+     *  first. A page, a saved list and a track or album by its address keep their ids for as long as they exist, so
+     *  the home screen's widgets and shortcuts name what they play by them; a page and a saved list play [shuffled]
+     *  when asked. False when the id names nothing that plays. */
+    suspend fun play(id: String, query: String?, shuffled: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         val placement = QueuePlacement.Replace(0UL)
         when {
+            id.startsWith(PAGE) -> {
+                val route = mediaIdRoute(id.removePrefix(PAGE)) ?: return@withContext false
+                library.open(route, if (route.showsReleases) CollectionCategory.ALBUMS else CollectionCategory.TRACKS,
+                    "", null, false, app.rufin.rufin.browse.noFilters, null, null, true).view.playAll(placement, shuffled, null)
+            }
+            id.startsWith(SAVED) -> {
+                val saved = pinned { it.saved?.id == id.removePrefix(SAVED) }?.saved ?: return@withContext false
+                core.source().selectSaved(saved.list)
+                library.open(saved.list.route, saved.list.category, "", null, false, saved.list.filters, null, null, true)
+                    .view.playAll(placement, shuffled, saved.name)
+            }
+            id.startsWith(ADDRESS) -> library.playUri(id.removePrefix(ADDRESS), null)
             id.isEmpty() && !query.isNullOrBlank() -> {
                 val found = library.search(query, SearchMode.TITLE)
                 val row = found.kinds.firstOrNull { it.rows.isNotEmpty() }?.rows?.first() ?: return@withContext false
-                library.play(row, found.view, false, 0UL, placement, false, query)
+                library.play(row, found.view, null, 0UL, placement, false, query)
             }
             id.startsWith(QUICK_MIX) -> if (library.playQuickMix(id.removePrefix(QUICK_MIX).toUInt(), placement))
                 throw IllegalStateException(translate("No matching tracks found"))
+            // A station Rufin keeps, with the channel of it a Saved entry pins, or one of the suggested.
             id.startsWith(STATION) -> id.removePrefix(STATION).let { station ->
-                if (station.startsWith("k:")) radio.play(station.removePrefix("k:").toLong(), null, null)
+                if (station.startsWith("k:")) station.removePrefix("k:").split('/', limit = 2).let { radio.play(it[0].toLong(), null, it.getOrNull(1)) }
                 else radio.play(null, station.removePrefix("l:"), null)
             }
             id.startsWith(HOME) -> {
                 val (section, index) = id.removePrefix(HOME).split(':').map { it.toInt() }
                 val (view, sections, titles) = home ?: return@withContext false
                 val shown = sections.getOrNull(section) ?: return@withContext false
-                library.play(shown.rows.getOrNull(index) ?: return@withContext false, view, false, index.toULong(), placement,
+                library.play(shown.rows.getOrNull(index) ?: return@withContext false, view, null, index.toULong(), placement,
                     false, titles.getOrNull(section) ?: shown.title)
             }
             id.startsWith(SEARCH) -> {
                 val (kind, index, text) = id.removePrefix(SEARCH).split(':', limit = 3)
                 val found = searched?.takeIf { it.first == text }?.second ?: return@withContext false
                 val row = found.kinds.getOrNull(kind.toInt())?.rows?.getOrNull(index.toInt()) ?: return@withContext false
-                library.play(row, found.view, false, index.toULong(), placement, false, text)
+                library.play(row, found.view, null, index.toULong(), placement, false, text)
             }
             id.startsWith(ROW) -> {
                 val (index, key) = id.removePrefix(ROW).split(':', limit = 2)
                 val route = mediaIdRoute(key) ?: return@withContext false
                 val view = view(route)
-                val row = view.rows(index.toULong(), 1u, false).rows.firstOrNull() ?: return@withContext false
-                library.play(row, view, false, index.toULong(), placement, false, null)
+                val row = view.rows(index.toULong(), 1u, null).rows.firstOrNull() ?: return@withContext false
+                library.play(row, view, null, index.toULong(), placement, false, null)
             }
             else -> return@withContext false
         }
         true
+    }
+
+    /** The Saved entry `match` finds, among all of them. */
+    private suspend fun pinned(match: (AndroidBrowseRow) -> Boolean): AndroidBrowseRow? {
+        var offset: ULong? = 0UL
+        while (offset != null) {
+            val page = library.pins(offset, 256u)
+            page.rows.firstOrNull(match)?.let { return it }
+            offset = page.nextOffset
+        }
+        return null
     }
 
     /** The page `route` as the browser read it last, or read again. */
@@ -237,6 +263,22 @@ internal class MediaLibraryTree(private val service: RufinService, private val c
         private const val SEARCH = "search:"
         private const val STATION = "station:"
         private const val QUICK_MIX = "quick-mix:"
+        private const val PAGE = "page:"
+        private const val SAVED = "saved:"
+        private const val ADDRESS = "address:"
+
+        /** The id that plays `row` from the home screen, which lasts as long as the row's item does; None for a row
+         *  that names nothing of its own to play. */
+        fun playId(row: AndroidBrowseRow): String? = row.station?.let(::stationId) ?: row.saved?.let { SAVED + it.id }
+            ?: row.route?.let { route -> if (route is Route.QuickMix) QUICK_MIX + route.v1 else PAGE + routeMediaId(route) }
+            ?: row.track?.let { ADDRESS + it.mediaUri }
+
+        fun playId(route: Route): String = PAGE + routeMediaId(route)
+        fun addressId(mediaUri: String): String = ADDRESS + mediaUri
+        fun savedId(id: String): String = SAVED + id
+        fun quickMixId(entry: UInt): String = "$QUICK_MIX$entry"
+        fun stationId(station: Station): String = STATION + (station.key?.let { key -> "k:$key" + station.channel?.let { "/$it" }.orEmpty() }
+            ?: "l:${station.listed}")
         /** The rows a page lists at most in the car, past which its search finds them. */
         private const val LIMIT = 500
 

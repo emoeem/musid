@@ -33,16 +33,17 @@ impl Preview {
 
 #[cfg_attr(feature = "bindings", uniffi::export)]
 impl PlaybackOwner {
-    /// Plays `track` in the background while nothing plays here. Anything that plays stops it.
+    /// Plays `track` in the background while nothing plays here and no output is held for
+    /// bit-perfect playback. Anything that plays stops it.
     pub fn preview(&self, track: library::TrackKey, media_uri: String) {
         let playing = self
             .updates
             .current()
             .is_some_and(|current| current.transport.effective_state() == TransportStatus::Playing);
-        if playing {
+        if playing || self.holds_output.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
-        let mut preview = self.preview.lock().unwrap_or_else(|p| p.into_inner());
+        let mut preview = self.preview.lock();
         let previous = preview.stop();
         let generation = preview.generation;
         let stream = self.track_stream(track, None, false, StreamRequest::original(media_uri));
@@ -71,11 +72,7 @@ impl PlaybackOwner {
     }
 
     pub fn stop_preview(&self) {
-        let backend = self
-            .preview
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .stop();
+        let backend = self.preview.lock().stop();
         shut_down(backend);
     }
 }
@@ -100,8 +97,11 @@ impl PlaybackOwner {
             });
         }));
         let settings = self.settings.load().ui.playback.clone();
+        // A preview plays shared: holding an output is playback's alone.
+        let mut audio = playback::BackendAudioSettings::from(settings.clone());
+        audio.bit_perfect = false;
         let started = [
-            BackendCommand::ConfigureAudio(settings.clone().into()),
+            BackendCommand::ConfigureAudio(audio),
             BackendCommand::SetOutputVolume {
                 volume: settings.volume,
                 volume_scale: settings.volume_scale,
@@ -113,11 +113,13 @@ impl PlaybackOwner {
                 next: None,
                 start_position_millis: 0,
                 playback_rate: 1.0,
+                skip_fade_millis: 0,
+                fade_in_millis: 0,
             },
         ]
         .into_iter()
         .try_for_each(|command| backend.send(command));
-        let mut preview = self.preview.lock().unwrap_or_else(|p| p.into_inner());
+        let mut preview = self.preview.lock();
         if started.is_err() || preview.generation != generation {
             drop(preview);
             shut_down(Some(backend));
@@ -125,11 +127,14 @@ impl PlaybackOwner {
         }
         preview.task = None;
         preview.backend = Some(backend);
+        drop(preview);
+        // The mailbox wakes only as it fills: what came before the backend was kept is read now.
+        self.preview_events(generation);
     }
 
     /// The preview ends with its track or a failure.
     fn preview_events(&self, generation: u64) {
-        let mut preview = self.preview.lock().unwrap_or_else(|p| p.into_inner());
+        let mut preview = self.preview.lock();
         if preview.generation != generation {
             return;
         }

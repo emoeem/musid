@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::runtime::{DiagnosticsHandle, ProductHandles, ProductReceivers, RuntimeInputs};
 use crate::scrobbling::Scrobbler;
-use async_channel::{bounded, unbounded};
+use async_channel::unbounded;
 use playback::PlaybackBackend;
 use secrets::SwitchableSecretStore;
 use tracing::warn;
@@ -53,6 +53,8 @@ where
         + Sync
         + 'static,
 {
+    // Only the process that runs the profile gets here, so the log file is its to write.
+    diagnostics.own_profile();
     let runtime = tokio::runtime::Handle::current();
     let secret_storage_fallbacks = settings.secret_storage_fallbacks.1.clone();
     // A first run goes online only once its setup ends: `SourceOwner::finish_setup`.
@@ -64,13 +66,14 @@ where
     }
     let stored = settings.load();
     let secrets = Arc::new(SwitchableSecretStore::new(platform_secret_store(&settings)));
-    // Source credentials saved before they were sealed are sealed once; the keyring may wait.
+    // Credentials saved before they were sealed, or sealed to an X25519 key, are sealed once; the
+    // keyring may wait.
     let (legacy_settings, legacy_secrets) = (settings.clone(), Arc::clone(&secrets));
     runtime.spawn_blocking(move || {
         if let Err(error) =
-            crate::settings::migrate_source_credentials(&legacy_settings, legacy_secrets.as_ref())
+            crate::settings::migrate_credentials(&legacy_settings, legacy_secrets.as_ref())
         {
-            warn!(%error, "could not migrate saved source credentials");
+            warn!(%error, "could not migrate saved credentials");
         }
     });
     let store_path = paths.store_file();
@@ -124,7 +127,6 @@ where
     ));
 
     let (source_events, source_receiver) = unbounded();
-    let (visualizer_events, visualizer_receiver) = bounded(1);
     let (download_events, download_receiver) = unbounded();
     let (waveform_events, waveform_receiver) = unbounded();
     let (lyrics_events, lyrics_receiver) = unbounded();
@@ -134,6 +136,7 @@ where
         runtime.clone(),
         release_update_events,
         paths.release_history_file(),
+        diagnostics.build().version,
         take_previous_update_result,
     );
     let release_history = release_updates.initial_history();
@@ -205,8 +208,6 @@ where
         library.clone(),
         settings.clone(),
         runtime.clone(),
-        visualizer_events,
-        visualizer_receiver.clone(),
         Arc::clone(&waveform),
         crate::video_previews::VideoPreviewOwner::new(runtime.clone(), &paths.playback_dir()),
         Arc::clone(&lyrics),
@@ -236,9 +237,6 @@ where
     });
 
     let mut features = source.features();
-    features.push(Arc::new(crate::loudness::Normalization(Arc::downgrade(
-        &playback,
-    ))));
     features.push(Arc::new(crate::scrobbling::Listens(Arc::downgrade(
         &scrobbler,
     ))));
@@ -294,36 +292,40 @@ where
     source.start()?;
     let source_handle: crate::runtime::SourceHandle = source.clone();
 
+    let products = ProductHandles {
+        diagnostics,
+        settings: Arc::clone(&settings_handle),
+        appearance: tokio::sync::watch::channel(crate::themes::controller_colors(
+            &stored.ui,
+            &paths.config_dir().join("themes"),
+        ))
+        .0,
+        backup,
+        connect,
+        room,
+        library,
+        runtime,
+        downloads: source.downloads().clone(),
+        source: source_handle,
+        playback,
+        artwork,
+        lyrics: lyrics.handle(),
+        waveform: waveform_watch,
+        release_updates,
+        scrobbling,
+    };
+    products
+        .runtime
+        .spawn(crate::queue_history::start(products.clone()));
+    crate::queue_history::follow_server_saves(&products);
     Ok(RuntimeInputs {
         temporary_store,
         secret_storage_fallbacks,
-        diagnostics,
-        products: ProductHandles {
-            settings: Arc::clone(&settings_handle),
-            appearance: tokio::sync::watch::channel(crate::themes::controller_colors(
-                &stored.ui,
-                &paths.config_dir().join("themes"),
-            ))
-            .0,
-            backup,
-            connect,
-            room,
-            library,
-            runtime,
-            downloads: source.downloads().clone(),
-            source: source_handle,
-            playback,
-            artwork,
-            lyrics: lyrics.handle(),
-            waveform: waveform_watch,
-            release_updates,
-            scrobbling,
-        },
+        products,
         receivers: ProductReceivers {
             source: source_receiver,
             changes,
             downloads: download_receiver,
-            visualizer: visualizer_receiver,
             waveform: waveform_receiver,
             lyrics: lyrics_receiver,
             release_updates: release_update_receiver,

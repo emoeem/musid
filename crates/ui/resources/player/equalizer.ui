@@ -150,7 +150,6 @@
     </child>
     <child>
       <object class="GtkLabel" id="unavailable">
-        <property name="label" translatable="yes">Equalizer is controlled by the receiver</property>
         <property name="wrap">true</property>
         <property name="visible">false</property>
       </object>
@@ -469,6 +468,13 @@
                     <style>
                       <class name="error" />
                     </style>
+                    <property name="visible">false</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkButton" id="lower_preamp">
+                    <property name="label" translatable="yes">Lower preamp</property>
+                    <property name="valign">center</property>
                     <property name="visible">false</property>
                   </object>
                 </child>

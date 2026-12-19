@@ -202,8 +202,7 @@ pub(super) fn album_from_json(
         },
         user_data: library::NativeUserState {
             rating: user_rating(album),
-            favorite: favorite(&json::field(album, "starred")),
-            ..Default::default()
+            ..starred(album)
         },
         object_id: source.id("album", &raw_id),
         artwork_binding: image_ref(source, json::id(&album["coverArt"]))
@@ -258,7 +257,7 @@ pub(super) fn track_from_json(
                 .to_lowercase(),
             title: title,
             artist: artist,
-            album: json::field(song, "album").unwrap_or_else(|| "Unknown Album".to_string()),
+            album: json::field(song, "album").unwrap_or_default(),
             year: Some(i64::from(u16_from_option(json::field(song, "year"))))
                 .filter(|year| *year > 0),
             release_date: None,
@@ -324,7 +323,23 @@ pub(super) fn song_state(song: &Value) -> library::NativeUserState {
         play_count: json::field::<u64>(song, "playCount")
             .map(|value| i64::from(value.min(u64::from(u32::MAX)) as u32)),
         rating: user_rating(song),
-        favorite: favorite(&json::field(song, "starred")),
+        ..starred(song)
+    }
+}
+
+/// A record's `starred`: whether it is a favorite and, from its ISO 8601 text, when it was
+/// starred. An absent field says nothing.
+pub(super) fn starred(item: &Value) -> library::NativeUserState {
+    let (favorite, favorited_at) = match &item["starred"] {
+        Value::Bool(value) => (Some(*value), None),
+        Value::String(value) if value.trim().is_empty() => (Some(false), None),
+        Value::String(value) => (Some(true), crate::policy::unix_seconds(Some(value.clone()))),
+        _ => (None, None),
+    };
+    library::NativeUserState {
+        favorite,
+        favorited_at,
+        ..Default::default()
     }
 }
 
@@ -370,7 +385,7 @@ pub(super) fn artist_from_json(
     let Some(raw_id) = json::id(&artist["id"]) else {
         return Ok(None);
     };
-    let name = json::field(artist, "name").unwrap_or_else(|| "Unknown Artist".to_string());
+    let name = json::field::<String>(artist, "name").unwrap_or_default();
     Ok(Some(library::ArtistObservation {
         metadata: library::ArtistMetadata {
             sort_text: Some(
@@ -383,9 +398,8 @@ pub(super) fn artist_from_json(
             ..Default::default()
         },
         user_data: library::NativeUserState {
-            favorite: favorite(&json::field(artist, "starred")),
             rating: user_rating(artist),
-            ..Default::default()
+            ..starred(artist)
         },
         object_id: source.id("artist", &raw_id),
         artwork_binding: image_ref(source, json::id(&artist["coverArt"]))
@@ -414,7 +428,7 @@ pub(super) fn album_title(album: &Value) -> String {
     json::field(album, "title")
         .or_else(|| json::field(album, "name"))
         .or_else(|| json::field(album, "album"))
-        .unwrap_or_else(|| "Untitled Album".to_string())
+        .unwrap_or_default()
 }
 
 pub(super) fn display_artist(item: &Value) -> String {
@@ -430,7 +444,7 @@ pub(super) fn display_artist(item: &Value) -> String {
                 .collect::<Vec<_>>();
             (!names.is_empty()).then(|| names.join(", "))
         })
-        .unwrap_or_else(|| "Unknown Artist".to_string())
+        .unwrap_or_default()
 }
 
 pub(super) fn playlist_from_json(

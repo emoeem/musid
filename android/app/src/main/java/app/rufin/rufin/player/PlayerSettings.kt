@@ -2,18 +2,26 @@ package app.rufin.rufin.player
 
 
 import app.rufin.rufin.ui.PagerTabs
+import app.rufin.rufin.shared.rufin_core.AnalysisForm
 import app.rufin.rufin.shared.rufin_core.SettingsOwner
+import app.rufin.rufin.shared.rufin_core.ApplicationPreferences
+import app.rufin.rufin.shared.rufin_core.StartSettings
+import app.rufin.rufin.shared.rufin_core.analysisTexts
+import app.rufin.rufin.shared.rufin_core.transitionTexts
 import app.rufin.rufin.shared.rufin_core.SettingsSection
 import app.rufin.rufin.settings.LocalSettingsSections
 import app.rufin.rufin.settings.sectionChanged
 import app.rufin.rufin.settings.confirmedReset
+import app.rufin.rufin.settings.analysisFirst
 import app.rufin.rufin.shared.rufin_core.SourceSummary
 import app.rufin.rufin.shared.rufin_core.showsServerRecommendations
 import app.rufin.rufin.shared.library.SameArtist
 import app.rufin.rufin.ui.RufinIcon
+import app.rufin.rufin.ui.SourceIcon
 import app.rufin.rufin.ui.showPage
 import androidx.activity.compose.BackHandler
 import app.rufin.rufin.settings.PreferenceChoice
+import app.rufin.rufin.settings.InfoTip
 import app.rufin.rufin.settings.SettingsPage
 import app.rufin.rufin.settings.SettingsGroup
 import app.rufin.rufin.settings.SettingsRow
@@ -39,6 +47,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material3.*
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -144,51 +153,88 @@ private fun SettingsStage(player: PlayerConnection, page: PlayerSettingsPage) {
     }
 }
 
-/** As GTK's player settings popover: audio processing stays with the receiver while casting. */
+/** As GTK's player settings popover: audio processing stays with the receiver while casting, and speed and pitch
+ *  are off while a bit-perfect output takes every sample unchanged. */
 @Composable
-private fun PlayerPlaybackSettings(player: PlayerConnection) {
+internal fun PlayerPlaybackSettings(player: PlayerConnection) {
     val local = player.playback?.controls?.playbackOutput !is PlaybackOutput.Remote
-    SettingsGroup(description = if (local) null else translate("Audio processing is unavailable while casting")) {
-        Transition(player, local)
-        Speed(player, local)
+    val off = if (local) player.playbackRows?.processingOff else translate("Audio processing is unavailable while casting")
+    SettingsGroup(description = off) {
+        Transition(player, local, sameAlbum = false)
+        Speed(player, off == null)
         PictureInPictureSwitch()
     }
 }
 
+/** The crossfade behavior, with a tip that says what each one does. Adaptive fits each overlap to what
+ *  analysis measured and stays chosen without it: chosen while analysis is off, the dialog that turns it on follows. */
 @Composable
 internal fun TransitionMode(player: PlayerConnection, enabled: Boolean = true) {
     val playback = player.settings?.playback ?: return
-    PreferenceChoice(translate("Transition mode"), playback.transitionMode.name,
-        listOf(PlaybackTransitionMode.GAPLESS.name to translate("Gapless"), PlaybackTransitionMode.CROSSFADE.name to translate("Crossfade")),
-        enabled = { enabled }, select = { player.editPreferences { setTransitionMode(PlaybackTransitionMode.valueOf(it)) } })
+    val mode = playback.transitionMode
+    val texts = remember(mode) { transitionTexts(mode) }
+    val withAnalysis = analysisFirst(player)
+    PreferenceChoice(texts.title, mode.name,
+        listOf(PlaybackTransitionMode.OFF.name to texts.off, PlaybackTransitionMode.FIXED.name to texts.fixed,
+            PlaybackTransitionMode.ADAPTIVE.name to texts.adaptive),
+        tip = {
+            InfoTip(texts.tipLabel) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    texts.tip.forEach { behavior ->
+                        Column {
+                            Text(behavior.name, fontWeight = FontWeight.Bold)
+                            Text(behavior.text)
+                        }
+                    }
+                    Text(texts.tipNote)
+                }
+            }
+        },
+        enabled = { enabled }, select = {
+            val chosen = PlaybackTransitionMode.valueOf(it)
+            player.editPreferences { setTransitionMode(chosen) }
+            if (chosen == PlaybackTransitionMode.ADAPTIVE && chosen != mode) withAnalysis {}
+        })
 }
 
-/** Transition and crossfade: the first rows of both GTK's playback page and its player settings. */
+/** Crossfade behavior, its options and the silence switch: the first rows of both GTK's playback page and its
+ *  player settings. The same-album switch is among the options only where `sameAlbum` asks for it: the player's
+ *  settings leave it to the playback page. */
 @Composable
-private fun Transition(player: PlayerConnection, enabled: Boolean = true) {
+private fun Transition(player: PlayerConnection, enabled: Boolean = true, sameAlbum: Boolean = true) {
     val playback = player.settings?.playback ?: return
     val options = player.preferenceOptions ?: return
     val transitionDuration = if (LocalReduceMotion.current) 0 else 180
     fun change(edit: SettingsOwner.() -> Unit) { player.editPreferences(edit) }
     TransitionMode(player, enabled)
     val rows = player.playbackRows ?: return
-    AnimatedVisibility(rows.crossfade,
-        enter = expandVertically(tween(transitionDuration)) + fadeIn(tween(transitionDuration)),
-        exit = shrinkVertically(tween(transitionDuration)) + fadeOut(tween(transitionDuration))) {
+    val texts = remember(playback.transitionMode) { transitionTexts(playback.transitionMode) }
+    // The options and the silence switch slide in and out together, so a behavior that swaps them moves the rows
+    // under them once. The seconds keep their title while they slide away.
+    val enter = expandVertically(tween(transitionDuration)) + fadeIn(tween(transitionDuration))
+    val exit = shrinkVertically(tween(transitionDuration)) + fadeOut(tween(transitionDuration))
+    val secondsTitle = remember { arrayOf(texts.secondsTitle) }
+    if (rows.crossfade) secondsTitle[0] = texts.secondsTitle
+    AnimatedVisibility(rows.crossfade, enter = enter, exit = exit) {
         Column {
-            SettingsSliderNumber(translate("Crossfade duration"), playback.crossfadeSeconds.toDouble(),
+            SettingsSliderNumber(secondsTitle[0], playback.crossfadeSeconds.toDouble(),
                 options.minCrossfadeSeconds.toDouble()..options.maxCrossfadeSeconds.toDouble(), 1.0, unit = "s",
                 default = options.defaultCrossfadeSeconds.toDouble(), marks = options.crossfadeMarks, enabled = enabled) {
                 change { setCrossfadeSeconds(it.toInt().toUByte()) }
             }
-            PreferenceSwitch("Skip same-album crossfade", playback.skipSameAlbumCrossfade, enabled) { change { setSkipSameAlbumCrossfade(it) } }
+            if (sameAlbum) PreferenceSwitch("Skip same-album crossfade", playback.skipSameAlbumCrossfade, enabled) { change { setSkipSameAlbumCrossfade(it) } }
+        }
+    }
+    AnimatedVisibility(rows.skipSilence, enter = enter, exit = exit) {
+        SettingsSwitch(texts.skipSilenceTitle, playback.skipSilenceBetweenTracks, texts.skipSilenceSubtitle, enabled) {
+            change { setSkipSilenceBetweenTracks(it) }
         }
     }
 }
 
 /** Speed and pitch: in the player settings, and under Speed on the playback page's Audio tab. */
 @Composable
-private fun Speed(player: PlayerConnection, enabled: Boolean = true) {
+internal fun Speed(player: PlayerConnection, enabled: Boolean = true) {
     val playback = player.settings?.playback ?: return
     val options = player.preferenceOptions ?: return
     fun change(edit: SettingsOwner.() -> Unit) { player.editPreferences(edit) }
@@ -210,6 +256,8 @@ internal fun PlaybackPreferences(player: PlayerConnection, preferences: Preferen
     val reduceMotion = LocalReduceMotion.current
     SearchedTab<PlaybackTab> { scope.launch { pager.showPage(it.ordinal, fade, reduceMotion) } }
     fun change(edit: SettingsOwner.() -> Unit) { player.editPreferences(edit) }
+    // A bit-perfect output leaves the rows that change the sound off, their settings kept, and says why.
+    val off = player.playbackRows?.processingOff
     Column(Modifier.fillMaxSize()) {
         PagerTabs(pager, PlaybackTab.entries.map { translate(it.title) }, fade)
         HorizontalPager(pager, Modifier.fillMaxWidth().weight(1f).graphicsLayer { alpha = fade.value }, verticalAlignment = Alignment.Top) { index ->
@@ -221,6 +269,7 @@ internal fun PlaybackPreferences(player: PlayerConnection, preferences: Preferen
                         PreferenceSwitch("Skip unplayable tracks", playback.skipUnplayableTracks) { change { setSkipUnplayableTracks(it) } }
                         PreferenceSwitch("Clearing queue also clears the current song", state.display.clearQueueIncludesCurrent) { change { setClearQueueIncludesCurrent(it) } }
                     }
+                    StartGroup(player, preferences.applicationSettings)
                     SettingsGroup(translate("Stream quality")) {
                         AudioQualityControls(playback.streamQuality) { quality -> quality?.let { change { setStreamQuality(it) } } }
                     }
@@ -245,20 +294,26 @@ internal fun PlaybackPreferences(player: PlayerConnection, preferences: Preferen
                             }
                         }
                         SettingsSwitch(translate("Skip on the local network"), playback.streamCacheSkipsLocal,
-                            summary = translate("A server reached at its local address is not cached"), enabled = enabled) { skips ->
-                            // No source says where its server is on this network, as GTK tells.
-                            val refusal = if (skips) player.playbackOwner?.streamCacheLocalRefusal() else null
-                            if (refusal != null) preferences.showFeedback(refusal)
-                            else change { setStreamCacheSkipsLocal(skips) }
+                            summary = translate("A server or share on the local network is not cached"), enabled = enabled) { skips ->
+                            scope.launch {
+                                // No source says where its server is on this network, as GTK tells.
+                                val refusal = if (skips) player.playbackOwner?.streamCacheLocalRefusal() else null
+                                if (refusal != null) preferences.showFeedback(refusal)
+                                else change { setStreamCacheSkipsLocal(skips) }
+                            }
                         }
                     }
                 }
                 PlaybackTab.AutoDj -> {
                     preferences.applicationSettings?.let { application ->
                         SettingsGroup(description = translate("What Auto DJ and radio pick"), reset = SettingsSection.AUTO_DJ) {
-                            // The choice shows where a configured server recommends; unset reads as on.
-                            if (showsServerRecommendations(sources)) SettingsSwitch(translate("Override server recommendations"), application.overrideServerRecommendations != false,
-                                summary = translate("Play Rufin's picks instead of the server's own")) { preferences.changePreference { setOverrideServerRecommendations(it) } }
+                            // The share shows where a configured server recommends; unset reads as none.
+                            if (showsServerRecommendations(sources)) SettingsSliderNumber(translate("Server recommendations"),
+                                (application.serverRecommendationShare?.toInt() ?: 0).toDouble(), 0.0..100.0, options.serverRecommendationShareStep,
+                                unit = "%", default = preferences.defaultServerRecommendationShare(), marks = options.serverRecommendationShareMarks,
+                                summary = translate("Share of the picks that come from the server; Rufin picks the rest")) {
+                                preferences.changePreference { setServerRecommendationShare(it.toInt().toUByte()) }
+                            }
                             SimilarArtistsSwitch(preferences)
                             SettingsNumber(translate("Auto DJ refill threshold"), application.autoDjRefillThreshold.toDouble(),
                                 options.minAutoDjRefillThreshold.toDouble()..options.maxAutoDjRefillThreshold.toDouble()) {
@@ -273,26 +328,38 @@ internal fun PlaybackPreferences(player: PlayerConnection, preferences: Preferen
                                 select = { preferences.changePreference { setAutoDjSameArtist(SameArtist.valueOf(it)) } })
                             SettingsSwitch(translate("Skip low-rated tracks"), application.autoDjSkipLowRated,
                                 summary = translate("Leave out tracks rated two stars or lower")) { preferences.changePreference { setAutoDjSkipLowRated(it) } }
+                            SettingsSwitch(translate("Keep a steady tempo"), application.autoDjSteadyTempo,
+                                summary = translate("Prefer tracks near the tempo of the one before; tracks without a tempo are unaffected")) { preferences.changePreference { setAutoDjSteadyTempo(it) } }
                         }
                     }
                 }
                 PlaybackTab.Audio -> {
-                    SettingsGroup {
+                    SettingsGroup(description = off) {
                         SettingsRow(translate("Audio output"), modifier = Modifier.clickable(onClick = output))
-                        LoudnessNormalizationChoice(player)
+                        LoudnessNormalizationChoice(player, off == null)
                         val rows = player.playbackRows
                         if (rows?.normalizationScope == true) PreferenceChoice(translate("Normalization scope"), playback.loudnessNormalizationScope.name,
                             listOf(LoudnessNormalizationScope.TRACK.name to translate("Track"), LoudnessNormalizationScope.ALBUM.name to translate("Album")),
-                            select = { change { setLoudnessNormalizationScope(LoudnessNormalizationScope.valueOf(it)) } })
+                            enabled = { off == null }, select = { change { setLoudnessNormalizationScope(LoudnessNormalizationScope.valueOf(it)) } })
                         if (rows?.targetLoudness == true) SettingsSliderNumber(translate("Target loudness"), playback.ebuR128TargetLufs,
                             options.minEbuR128TargetLufs..options.maxEbuR128TargetLufs, .1, unit = "LUFS",
-                            default = options.defaultEbuR128TargetLufs, marks = options.ebuR128TargetMarks) { change { setEbuR128TargetLufs(it) } }
+                            default = options.defaultEbuR128TargetLufs, marks = options.ebuR128TargetMarks, enabled = off == null) { change { setEbuR128TargetLufs(it) } }
+                        val analysis = remember { analysisTexts() }
+                        val form = state.application.analysisForm
+                        PreferenceChoice(analysis.title, form.name,
+                            listOf(AnalysisForm.OFF.name to analysis.off, AnalysisForm.AS_YOU_PLAY.name to analysis.asYouPlay,
+                                AnalysisForm.WHOLE_LIBRARY.name to analysis.wholeLibrary),
+                            summary = analysis.subtitle, select = { change { setAnalysisForm(AnalysisForm.valueOf(it)) } })
+                        if (form == AnalysisForm.WHOLE_LIBRARY) {
+                            SettingsSwitch(analysis.chargingTitle, state.application.analysisWhileCharging, analysis.chargingSubtitle) { change { setAnalysisWhileCharging(it) } }
+                        }
                         PreferenceChoice(translate("Volume scale"), playback.volumeScale.name,
                             listOf(VolumeScale.PERCEPTUAL.name to translate("Perceptual"), VolumeScale.LINEAR.name to translate("Linear")),
                             select = { change { setVolumeScale(VolumeScale.valueOf(it)) } })
-                        PreferenceSwitch("Audio fade on play/pause", playback.audioFadeOnStatusChange) { change { setAudioFadeOnStatusChange(it) } }
+                        PreferenceSwitch("Audio fade on play/pause", playback.audioFadeOnStatusChange, off == null) { change { setAudioFadeOnStatusChange(it) } }
                     }
-                    SettingsGroup(translate("Speed")) { Speed(player) }
+                    BitPerfectSettings(player, preferences)
+                    SettingsGroup(translate("Speed"), description = off) { Speed(player, off == null) }
                 }
                 PlaybackTab.Video -> SettingsGroup {
                     SettingsSwitch(translate("Show video"), playback.showVideo,
@@ -318,22 +385,18 @@ internal fun SimilarArtistsSwitch(preferences: PreferencesConnection) {
         summary = translate("Look up the artists that listeners play alongside the current one")) { preferences.changePreference { setAutoDjSimilarArtists(it) } }
 }
 
-/** Loudness normalization; EBU R128 analyses the whole library, so it asks first. */
+/** Loudness normalization. EBU R128 needs analysis: while it is off, the dialog that turns it on comes first. */
 @Composable
-internal fun LoudnessNormalizationChoice(player: PlayerConnection) {
+internal fun LoudnessNormalizationChoice(player: PlayerConnection, enabled: Boolean = true) {
     val playback = player.settings?.playback ?: return
-    var confirmEbu by remember { mutableStateOf(false) }
+    val withAnalysis = analysisFirst(player)
     PreferenceChoice(translate("Loudness normalization"), playback.loudnessNormalization.name,
-        listOf(LoudnessNormalization.OFF.name to translate("Off"), LoudnessNormalization.REPLAY_GAIN.name to "ReplayGain", LoudnessNormalization.EBU_R128.name to "EBU R128"), select = {
+        listOf(LoudnessNormalization.OFF.name to translate("Off"), LoudnessNormalization.REPLAY_GAIN.name to "ReplayGain", LoudnessNormalization.EBU_R128.name to "EBU R128"),
+        enabled = { enabled }, select = {
             val mode = LoudnessNormalization.valueOf(it)
-            if (mode == LoudnessNormalization.EBU_R128 && playback.loudnessNormalization != mode) confirmEbu = true
-            else player.editPreferences { setLoudnessNormalization(mode) }
+            val apply = { player.editPreferences { setLoudnessNormalization(mode) } }
+            if (mode == LoudnessNormalization.EBU_R128 && playback.loudnessNormalization != mode) withAnalysis(apply) else apply()
         })
-    if (confirmEbu) AlertDialog(onDismissRequest = { confirmEbu = false },
-        title = { Text(translate("Enable EBU R128 Analysis?")) },
-        text = { Text(translate("Rufin will calculate the missing EBU R128 metadata for the whole library. This can use significant CPU, battery, and network bandwidth for a long time.")) },
-        confirmButton = { TextButton({ confirmEbu = false; player.editPreferences { setLoudnessNormalization(LoudnessNormalization.EBU_R128) } }) { Text(translate("Enable")) } },
-        dismissButton = { TextButton({ confirmEbu = false }) { Text(translate("Cancel")) } })
 }
 
 @Composable
@@ -523,7 +586,8 @@ private fun VisualizerSettings(player: PlayerConnection) {
         PreferenceSwitch("Fit to height", appearance.shadowFit) { change { setVisualizerShadowFit(it) } }
     }
     val accent = MaterialTheme.colorScheme.primary
-    PreferenceSwitch("Use accent color", (appearance.colors == null)) { enabled ->
+    SettingsSwitch(translate("Use the player's colors"), appearance.colors == null,
+        translate("The cover's color in the fullscreen player, the app accent elsewhere, with lighter and darker tones")) { enabled ->
         if (enabled) change { setVisualizerColors(null) }
         else {
             player.bridge?.defaultVisualizerColors(app.rufin.rufin.core.AndroidRgb(accent.red, accent.green, accent.blue))?.let { colors ->
@@ -551,7 +615,8 @@ private fun VisualizerSettings(player: PlayerConnection) {
     PreferenceSlider("Peak hold (seconds)", appearance.peakHold, 0.0..5.0, .1, defaults.peakHold, listOf(0.0, 2.5, 5.0)) { change { setVisualizerPeakHold(it) } }
     PreferenceSlider("Peak fall speed (% per second)", appearance.peakFall * 100, 1.0..200.0, 1.0, defaults.peakFall * 100, listOf(1.0, 100.0, 200.0)) { change { setVisualizerPeakFall(it / 100.0) } }
     }
-    SettingsGroup { PreferenceSlider("Lyrics background opacity", appearance.fullscreenLyricsOpacity * 100, 0.0..100.0, 1.0, defaults.fullscreenLyricsOpacity * 100, listOf(0.0, 50.0, 100.0)) { change { setVisualizerFullscreenLyricsOpacity(it / 100.0) } } }
+    // The visualizer always lies under the player's content: how strongly it shows there.
+    SettingsGroup(translate("Opacity behind content")) { PreferenceSlider("Fullscreen player", appearance.fullscreenLyricsOpacity * 100, 0.0..100.0, 1.0, defaults.fullscreenLyricsOpacity * 100, listOf(0.0, 50.0, 100.0)) { change { setVisualizerFullscreenLyricsOpacity(it / 100.0) } } }
     SectionResetRow("Reset appearance", SettingsSection.VISUALIZER_APPEARANCE)
     nameAction?.let { action ->
         PresetNameDialog(action, presetName, { presetName = it }, { nameAction = null }) {
@@ -604,6 +669,30 @@ private fun ColorSetting(label: String, color: Color, edit: () -> Unit) {
         modifier = Modifier.clickable(onClick = edit))
 }
 
+/** "When Rufin starts": whether the queue is restored by asking, by itself or not at all, whose queue, and the
+ *  servers this device's queue is saved to. Core decides the choices and their text; they are read again as the settings change. */
+@Composable
+private fun StartGroup(player: PlayerConnection, settings: ApplicationPreferences?) {
+    val bridge = player.bridge ?: return
+    val start by produceState<StartSettings?>(null, bridge, settings) { value = bridge.startSettings() }
+    val shown = start ?: return
+    fun change(edit: SettingsOwner.() -> Unit) { player.editPreferences(edit) }
+    SettingsGroup(shown.title) {
+        PreferenceChoice(shown.restoreTitle, shown.restore, shown.restoreChoices.map { it.value to it.label },
+            summary = shown.restoreSubtitle, select = { restore -> change { setStartRestore(restore) } })
+        PreferenceChoice(shown.queueTitle, shown.selected.toInt(), shown.choices.mapIndexed { index, choice -> index to choice.label },
+            preview = { index -> shown.choices.getOrNull(index)?.let { SourceIcon(it.kind, Modifier.size(24.dp)) } },
+            enabled = { shown.queueEnabled }, heading = { shown.choices.getOrNull(it)?.heading },
+            select = { index -> shown.choices.getOrNull(index)?.let { choice -> change { setStartQueue(choice.value) } } })
+        shown.saves.forEach { save ->
+            SettingsSwitch(save.title, save.enabled, summary = shown.saveSubtitle) { enabled ->
+                val others = shown.saves.filter { it.enabled && it.source != save.source }.map { it.source }
+                change { setServerQueueSaves(if (enabled) others + save.source else others) }
+            }
+        }
+    }
+}
+
 @Composable
 private fun PreferenceSwitch(label: String, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
     SettingsSwitch(translate(label), checked, enabled = enabled, change = change)
@@ -634,7 +723,7 @@ private fun PlayerColorDialog(label: String, initial: Color, onDismiss: () -> Un
     }, confirmButton = { TextButton({ save(Color(red, green, blue)) }) { Text(translate("Save")) } },
         dismissButton = {
             Row {
-                followAccent?.let { TextButton(it) { Text(translate("Use accent color")) } }
+                followAccent?.let { TextButton(it) { Text(translate("Use the player's colors")) } }
                 TextButton(onDismiss) { Text(translate("Cancel")) }
             }
         })

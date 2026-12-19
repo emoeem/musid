@@ -1,15 +1,88 @@
-use rufin_core::settings::visualizer::{
-    VisualizerPeak, visualizer_accent_gradient, visualizer_bar_levels, visualizer_column_geometry,
-    visualizer_radial_shadow_geometry, visualizer_row_geometry, visualizer_shadow_geometry,
-    visualizer_smoothed_level, visualizer_smoothing_weights, visualizer_spectrum_levels,
-};
+use parking_lot::Mutex;
+use rufin_core::settings::visualizer::{VisualizerDrawer, visualizer_accent_gradient};
 use std::sync::Arc;
-use std::sync::Mutex;
 
 use rufin_core::runtime::{ProductHandles, VisualizerPublication};
 
 use crate::browse::AndroidArtistLink;
 use crate::host::{AndroidError, error};
+
+/// What holding an output means here, and when Rufin lets go of it: the note under the outputs
+/// Rufin can hold.
+#[uniffi::export]
+pub fn output_holding_text() -> String {
+    rufin_core::settings::presentation::output_holding_text()
+}
+
+/// The note in place of the outputs Rufin can hold while there are none.
+#[uniffi::export]
+pub fn no_holdable_output_text() -> String {
+    rufin_core::settings::presentation::no_holdable_output_text()
+}
+
+/// The browser pages of the controller that have played, which this device may play to.
+#[uniffi::export]
+pub fn stream_outputs() -> Vec<playback::StreamOutput> {
+    playback::streams().list()
+}
+
+/// Whether the output sheet's row `row` is the output `selected` plays to: the row itself, or the
+/// renderer whose live route plays.
+#[uniffi::export]
+pub fn playback_output_shows_as(
+    selected: playback::PlaybackOutput,
+    row: playback::PlaybackOutput,
+) -> bool {
+    selected.shows_as(&row)
+}
+
+/// The words of the renderers added by address: their group, rows and dialog.
+#[uniffi::export]
+pub fn added_renderer_texts() -> rufin_core::settings::presentation::AddedRendererTexts {
+    rufin_core::settings::presentation::added_renderer_texts()
+}
+
+/// "Looking for a renderer at {address}...", while the dialog asks it.
+#[uniffi::export]
+pub fn looking_for_renderer(address: String) -> String {
+    rufin_core::settings::presentation::looking_for_renderer(&address)
+}
+
+/// Whether `entry` names a host by multicast DNS, which stops at the network's edge.
+#[uniffi::export]
+pub fn is_local_renderer_name(entry: String) -> bool {
+    rufin_core::settings::presentation::is_local_name(&entry)
+}
+
+/// The switch under a UPnP renderer: Play through Rufin, and what it changes.
+#[uniffi::export]
+pub fn live_route_text() -> Vec<String> {
+    vec![
+        rufin_core::settings::presentation::live_route_title(),
+        rufin_core::settings::presentation::live_route_subtitle(),
+    ]
+}
+
+/// What `output` is, beside its name in the output sheet.
+#[uniffi::export]
+pub fn playback_output_kind(output: playback::PlaybackOutput) -> Option<String> {
+    rufin_core::settings::presentation::playback_output_kind(&output)
+}
+
+/// The tip beside the Bit-perfect switch.
+#[uniffi::export]
+pub fn bit_perfect_tip() -> String {
+    rufin_core::settings::presentation::bit_perfect_tip()
+}
+
+/// The status beside the Bit-perfect switch of `output`, while `current` plays.
+#[uniffi::export]
+pub fn bit_perfect_row_status(
+    output: Option<playback::BitPerfectOutputView>,
+    current: Option<playback::CurrentMedia>,
+) -> Option<String> {
+    rufin_core::settings::presentation::bit_perfect_row_status(output.as_ref(), current.as_ref())
+}
 
 #[derive(uniffi::Record)]
 pub struct AndroidCastNetwork {
@@ -70,18 +143,13 @@ pub struct AndroidVisualizerDrawing {
     pub end_color: AndroidRgb,
 }
 
-#[derive(Default)]
-struct VisualizerDrawingState {
-    levels: Vec<f64>,
-    peaks: Vec<VisualizerPeak>,
-    last_frame: Option<u64>,
-}
-
 #[derive(uniffi::Object)]
 pub struct AndroidPlayer {
     products: ProductHandles,
     visualizer: tokio::sync::watch::Receiver<Arc<VisualizerPublication>>,
-    drawing: Mutex<VisualizerDrawingState>,
+    drawing: Mutex<VisualizerDrawer>,
+    /// Keeps the engine measuring while the app shows a visualizer.
+    visualizer_observer: Mutex<Option<rufin_core::playback::VisualizerObserver>>,
     lyrics_events: tokio::sync::Mutex<async_channel::Receiver<rufin_core::lyrics::LyricsEvent>>,
     waveform: tokio::sync::Mutex<async_channel::Receiver<rufin_core::runtime::WaveformProjection>>,
 }
@@ -99,6 +167,13 @@ impl AndroidPlayer {
                 address: network.address.to_string(),
             })
             .collect()
+    }
+
+    /// The outputs RufinService lists, as the bit-perfect settings show them.
+    pub fn bit_perfect_outputs(&self) -> Vec<playback::BitPerfectOutputView> {
+        self.products
+            .playback
+            .bit_perfect_outputs(crate::outputs::listed())
     }
 
     pub async fn next_waveform(
@@ -126,23 +201,14 @@ impl AndroidPlayer {
 impl AndroidPlayer {
     pub(crate) fn new(
         products: &ProductHandles,
-        frames: async_channel::Receiver<VisualizerPublication>,
         lyrics_events: async_channel::Receiver<rufin_core::lyrics::LyricsEvent>,
         waveform: async_channel::Receiver<rufin_core::runtime::WaveformProjection>,
     ) -> Self {
-        let (sender, visualizer) = tokio::sync::watch::channel(Arc::new(VisualizerPublication {
-            run: playback::RunId::new(0),
-            levels: Vec::new(),
-        }));
-        products.runtime.spawn(async move {
-            while let Ok(frame) = frames.recv().await {
-                sender.send_replace(Arc::new(frame));
-            }
-        });
         Self {
             products: products.clone(),
-            visualizer,
-            drawing: Mutex::new(VisualizerDrawingState::default()),
+            visualizer: products.playback.visualizer_frames(),
+            visualizer_observer: Mutex::new(None),
+            drawing: Mutex::new(VisualizerDrawer::default()),
             lyrics_events: tokio::sync::Mutex::new(lyrics_events),
             waveform: tokio::sync::Mutex::new(waveform),
         }
@@ -412,105 +478,42 @@ impl AndroidPlayer {
         frame_nanos: u64,
         accent: AndroidRgb,
     ) -> AndroidVisualizerDrawing {
-        let (fps_limit, appearance) = self.products.settings.visualizer_render_settings();
-        let targets = visualizer_spectrum_levels(&targets, &appearance);
-        let mut state = self
-            .drawing
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if targets.is_empty() {
-            state.levels.clear();
-            state.peaks.clear();
-            state.last_frame = None;
-        }
-        let len = targets.len().max(state.levels.len());
-        state.levels.resize(len, 0.0);
-        state.peaks.resize(len, VisualizerPeak::default());
-        let advance = !targets.is_empty() && state.last_frame != Some(frame_nanos);
-        let elapsed_frames = state.last_frame.map_or(1.0, |last| {
-            frame_nanos.saturating_sub(last) as f64
-                / 1000.0
-                / rufin_core::settings::visualizer::VISUALIZER_REFERENCE_FRAME_MICROS
-        });
-        let (rise, fall) =
-            visualizer_smoothing_weights(elapsed_frames, appearance.rise, appearance.fall);
-        if advance {
-            for index in 0..len {
-                let next = targets.get(index).copied().unwrap_or(0.0);
-                let value = state.levels[index];
-                let level =
-                    visualizer_smoothed_level(value, next, if next >= value { rise } else { fall });
-                state.levels[index] = level;
-                if appearance.peaks {
-                    state.peaks[index].advance(
-                        level,
-                        elapsed_frames / 60.0,
-                        appearance.peak_hold,
-                        appearance.peak_fall,
-                    );
-                } else {
-                    state.peaks[index] = VisualizerPeak::default();
-                }
-            }
-            state.last_frame = Some(frame_nanos);
-        }
-        let (columns, cell) = visualizer_column_geometry(
+        let frame = self.drawing.lock().draw(
+            &targets,
             width,
-            appearance.bar_count.clamp(8, 256) as usize,
-            appearance.spacing,
+            height,
+            frame_nanos,
+            [accent.red, accent.green, accent.blue],
+            self.products.settings.visualizer_render_settings(),
         );
-        let (main_height, shadow_height) = visualizer_shadow_geometry(height, &appearance);
-        let (inward_shadow_scale, inward_shadow_limit) = if matches!(
-            appearance.style,
-            rufin_core::settings::visualizer::VisualizerStyle::Circular
-                | rufin_core::settings::visualizer::VisualizerStyle::Halo
-        ) {
-            let size = width.min(main_height);
-            visualizer_radial_shadow_geometry(size * 0.22, size * 0.25, &appearance)
-        } else {
-            (0.0, 0.0)
-        };
-        let (rows, row_height) = visualizer_row_geometry(main_height, cell, 2.0);
-        let peak_levels = state
-            .peaks
-            .iter()
-            .map(|peak| peak.level)
-            .collect::<Vec<_>>();
-        let colors = appearance
-            .colors
-            .unwrap_or_else(|| visualizer_accent_gradient([accent.red, accent.green, accent.blue]));
         let color = |value: [f32; 3]| AndroidRgb {
             red: value[0],
             green: value[1],
             blue: value[2],
         };
         AndroidVisualizerDrawing {
-            mirrored: appearance.mirrored,
-            main_height,
-            shadow_height,
-            inward_shadow_scale,
-            inward_shadow_limit,
-            shadow_opacity: appearance.shadow_opacity,
-            shadow_brightness: appearance.shadow_brightness,
-            bars: visualizer_bar_levels(&state.levels, columns, appearance.mirrored),
-            peaks: if appearance.peaks {
-                visualizer_bar_levels(&peak_levels, columns, appearance.mirrored)
-            } else {
-                Vec::new()
-            },
-            cell,
-            rows: rows as u32,
-            row_height,
-            gap: appearance.spacing,
-            style: serde_json::to_value(appearance.style)
+            mirrored: frame.mirrored,
+            main_height: frame.main_height,
+            shadow_height: frame.shadow_height,
+            inward_shadow_scale: frame.inward_shadow_scale,
+            inward_shadow_limit: frame.inward_shadow_limit,
+            shadow_opacity: frame.shadow_opacity,
+            shadow_brightness: frame.shadow_brightness,
+            bars: frame.bars,
+            peaks: frame.peaks,
+            cell: frame.cell,
+            rows: frame.rows,
+            row_height: frame.row_height,
+            gap: frame.gap,
+            style: serde_json::to_value(frame.style)
                 .expect("Visualizer style serialization")
                 .as_str()
                 .expect("Visualizer style name")
                 .into(),
-            opacity: appearance.opacity,
-            fps_limit,
-            start_color: color(colors[0]),
-            end_color: color(colors[1]),
+            opacity: frame.opacity,
+            fps_limit: frame.fps_limit,
+            start_color: color(frame.start_color),
+            end_color: color(frame.end_color),
         }
     }
     /// What [`Self::artwork_identity`] reads besides the binding: the artwork policy and the
@@ -574,6 +577,32 @@ impl AndroidPlayer {
             .map_err(error)?
     }
 
+    /// The cover as an image file, for readers in other processes (the media session, Android Auto).
+    pub async fn artwork_file(
+        &self,
+        identity: Vec<u8>,
+        size: u32,
+    ) -> Result<Option<Vec<u8>>, AndroidError> {
+        let request = self.artwork_request(&identity, size);
+        let artwork = self.products.artwork.clone();
+        self.products
+            .runtime
+            .spawn(async move {
+                let image = match artwork.load(request).finish().await {
+                    rufin_core::artwork::ArtworkOutcome::Ready(image) => image,
+                    rufin_core::artwork::ArtworkOutcome::Missing => {
+                        return Ok(None);
+                    }
+                    rufin_core::artwork::ArtworkOutcome::Failed(message) => {
+                        return Err(error(message));
+                    }
+                };
+                image.pixels().encode().map(Some).map_err(error)
+            })
+            .await
+            .map_err(error)?
+    }
+
     /// The cover's frames when it is an animated image, read from the original.
     pub async fn artwork_animation(
         &self,
@@ -614,13 +643,12 @@ impl AndroidPlayer {
 
     pub fn set_visualizer_enabled(&self, enabled: bool) {
         if !enabled {
-            *self
-                .drawing
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                VisualizerDrawingState::default();
+            self.drawing.lock().clear();
         }
-        self.products.playback.set_visualizer_enabled(enabled);
+        let mut observer = self.visualizer_observer.lock();
+        if enabled != observer.is_some() {
+            *observer = enabled.then(|| self.products.playback.observe_visualizer());
+        }
     }
 
     /// Whether a view shows the picture of what plays; a video's picture is decoded only
@@ -655,6 +683,65 @@ impl AndroidPlayer {
             }),
             updates: self.products.playback.updates.clone(),
         })
+    }
+
+    /// The rows of the queue's history. A server's row says what the server keeps once
+    /// `queue_history_servers` asked it.
+    pub async fn queue_history(
+        &self,
+    ) -> Result<rufin_core::queue_history::QueueHistory, AndroidError> {
+        let products = self.products.clone();
+        self.on_runtime(async move { rufin_core::queue_history::list(&products).await })
+            .await?
+            .map_err(error)
+    }
+
+    /// The servers' rows of the queue's history once each server said what it keeps.
+    pub async fn queue_history_servers(
+        &self,
+        rows: Vec<rufin_core::queue_history::ServerRow>,
+    ) -> Result<Vec<rufin_core::queue_history::ServerRow>, AndroidError> {
+        let products = self.products.clone();
+        self.on_runtime(
+            async move { rufin_core::queue_history::server_rows(&products, rows).await },
+        )
+        .await
+    }
+
+    /// Brings a queue of the history back and plays it.
+    pub async fn restore_queue(
+        &self,
+        id: rufin_core::queue_history::HistoryId,
+    ) -> Result<(), AndroidError> {
+        let products = self.products.clone();
+        self.on_runtime(async move { rufin_core::queue_history::restore(&products, id).await })
+            .await?
+            .map_err(error)
+    }
+
+    /// The choices and text of the Queue preferences' "When Rufin starts" group.
+    pub fn start_settings(&self) -> rufin_core::queue_history::StartSettings {
+        rufin_core::queue_history::start_settings(&self.products)
+    }
+
+    /// Saves this player's queue as the one the server `source` keeps.
+    pub async fn save_queue_to_server(&self, source: String) -> Result<(), AndroidError> {
+        let products = self.products.clone();
+        self.on_runtime(async move {
+            rufin_core::queue_history::save_to_server(&products, source).await
+        })
+        .await?
+        .map_err(error)
+    }
+}
+
+impl AndroidPlayer {
+    /// Runs `work` on the products' runtime, which the queue's history needs for its timeouts.
+    async fn on_runtime<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> Result<T, AndroidError> {
+        self.products.runtime.spawn(work).await.map_err(error)
     }
 }
 
@@ -762,12 +849,7 @@ impl AndroidArtworkAnimation {
     /// Decodes the next frame, starting over after the last; none once its plays are over.
     pub fn next_frame(&self) -> Option<AndroidArtworkFrame> {
         self.wanted.send(()).ok()?;
-        self.frames
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .recv()
-            .ok()
-            .flatten()
+        self.frames.lock().recv().ok().flatten()
     }
 }
 

@@ -183,21 +183,15 @@ impl SubsonicSource {
             tracks
         } else {
             match seed {
-                crate::SourceRadioSeed::Track(id)
-                | crate::SourceRadioSeed::Album(id)
-                | crate::SourceRadioSeed::Artist(id) => {
+                crate::SourceRadioSeed::Track(id) => self.track_radio(id, limit).await?,
+                crate::SourceRadioSeed::Album(id) | crate::SourceRadioSeed::Artist(id) => {
                     self.similar_songs(raw_item_id(id), limit).await?
                 }
-                crate::SourceRadioSeed::Playlist(id) => {
-                    let body = self
-                        .get_json("getPlaylist", &[("id", raw_item_id(id).to_string())])
-                        .await?;
-                    json::id(&body["playlist"]["id"]).ok_or(SourceError::NotFound)?;
-                    let first = json::items(&body["playlist"]["entry"])
-                        .iter()
-                        .find_map(|song| json::id(&song["id"]))
-                        .ok_or(SourceError::NotFound)?;
-                    self.similar_songs(raw_item_id(&first), limit).await?
+                crate::SourceRadioSeed::Playlist { tracks, .. } => {
+                    crate::source::merged_picks(tracks, limit, |track| {
+                        self.track_radio(track, limit)
+                    })
+                    .await?
                 }
                 crate::SourceRadioSeed::Genre(name) => {
                     let body: Value = self
@@ -336,20 +330,20 @@ impl SubsonicSource {
                 let body: Value = self
                     .get_json("getArtist", &[("id", raw_item_id(id).to_string())])
                     .await?;
-                json::items(&body["artist"]["album"])
-                    .iter()
-                    .filter(|album| json::id(&album["id"]).is_some())
-                    .cloned()
-                    .collect()
+                json::items(&body["artist"]["album"]).to_vec()
             }
         };
         for mut album in albums {
-            let album_id = json::id(&album["id"]).expect("album identity");
+            let Some(album_id) = json::id(&album["id"]) else {
+                continue;
+            };
             let mut body = self
                 .get_json("getAlbum", &[("id", album_id.clone())])
                 .await?;
-            if let Value::Object(detail) = body["album"].take() {
-                album.as_object_mut().expect("album summary").extend(detail);
+            if let (Value::Object(summary), Value::Object(detail)) =
+                (&mut album, body["album"].take())
+            {
+                summary.extend(detail);
             }
             let metadata = self
                 .read_albums(source_id, std::slice::from_ref(&album))
@@ -605,7 +599,9 @@ impl SubsonicSource {
             .iter()
             .find(|item| json::id(&item["id"]).as_deref() == Some(raw_item_id(playlist_id)))
             .ok_or(SourceError::NotFound)?;
-        Ok(json::boolean(&playlist["public"]))
+        // Navidrome leaves out public for a private playlist.
+        Ok(json::boolean(&playlist["public"])
+            .or((self.flavor == SubsonicFlavor::Navidrome).then_some(false)))
     }
 
     /// A public link to the item. Without a description Navidrome names the share after what it
@@ -734,6 +730,102 @@ impl SubsonicSource {
     }
 }
 
+/// The queue a server keeps for its user.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerQueue {
+    /// Its songs in order, by the object ids this library gives the server's tracks.
+    pub tracks: Vec<String>,
+    /// The song it stopped at, and where in it.
+    pub current: usize,
+    pub position_millis: u64,
+    /// When it was saved, in unix seconds, and the client that saved it.
+    pub saved_at: Option<i64>,
+    pub saved_by: String,
+}
+
+impl SubsonicSource {
+    /// Whether the server names the queue's current song by its place, which also tells two
+    /// entries of one song apart.
+    async fn queue_by_index(&self) -> bool {
+        self.extension_version("indexBasedQueue")
+            .await
+            .unwrap_or_default()
+            > 0
+    }
+
+    /// The queue the server keeps for this user, if it keeps one.
+    pub async fn server_queue(&self) -> SourceResult<Option<ServerQueue>> {
+        let indexed = self.queue_by_index().await;
+        let (method, field) = match indexed {
+            true => ("getPlayQueueByIndex", "playQueueByIndex"),
+            false => ("getPlayQueue", "playQueue"),
+        };
+        let body = self.get_json(method, &[]).await?;
+        let queue = &body[field];
+        let id = |value: &Value| match value {
+            Value::String(id) => Some(id.clone()),
+            Value::Number(id) => Some(id.to_string()),
+            _ => None,
+        };
+        let songs = json::items(&queue["entry"])
+            .iter()
+            .filter_map(|song| id(&song["id"]))
+            .collect::<Vec<_>>();
+        if songs.is_empty() {
+            return Ok(None);
+        }
+        let current = match indexed {
+            true => queue["currentIndex"].as_u64().map(|index| index as usize),
+            false => id(&queue["current"])
+                .and_then(|current| songs.iter().position(|song| *song == current)),
+        };
+        let tracks = songs
+            .iter()
+            .map(|song| self.id("track", song))
+            .collect::<Vec<_>>();
+        Ok(Some(ServerQueue {
+            current: current.unwrap_or(0).min(tracks.len() - 1),
+            tracks,
+            position_millis: queue["position"].as_u64().unwrap_or(0),
+            saved_at: (queue["changed"].as_str())
+                .and_then(|changed| {
+                    time::OffsetDateTime::parse(
+                        changed,
+                        &time::format_description::well_known::Rfc3339,
+                    )
+                    .ok()
+                })
+                .map(time::OffsetDateTime::unix_timestamp),
+            saved_by: (queue["changedBy"].as_str()).unwrap_or_default().to_owned(),
+        }))
+    }
+
+    /// Saves these tracks, by their object ids, as the queue the server keeps for this user,
+    /// stopped at `current`.
+    pub async fn save_server_queue(
+        &self,
+        tracks: &[String],
+        current: usize,
+        position_millis: u64,
+    ) -> SourceResult<()> {
+        let mut fields = tracks
+            .iter()
+            .map(|track| ("id", raw_item_id(track).to_owned()))
+            .collect::<Vec<_>>();
+        fields.push(("position", position_millis.to_string()));
+        let method = if self.queue_by_index().await {
+            fields.push(("currentIndex", current.to_string()));
+            "savePlayQueueByIndex"
+        } else {
+            if let Some(track) = tracks.get(current) {
+                fields.push(("current", raw_item_id(track).to_owned()));
+            }
+            "savePlayQueue"
+        };
+        self.change(method, &fields).await.map(drop)
+    }
+}
+
 impl SubsonicSource {
     async fn extension_version(&self, name: &str) -> SourceResult<u64> {
         let extensions = self
@@ -804,6 +896,7 @@ impl SubsonicSource {
                 offset_millis: 0,
                 length_millis: None,
                 label: None,
+                subtitle_file: None,
                 lines: value
                     .lines()
                     .filter(|line| !line.trim().is_empty())
@@ -909,6 +1002,7 @@ pub(super) fn native_lyrics_from_structured(entries: &[Value]) -> LyricsBundle {
                     offset_millis: json::field(entry, "offset").unwrap_or_default(),
                     length_millis: None,
                     label: None,
+                    subtitle_file: None,
                     lines,
                     agents,
                 };
@@ -1426,14 +1520,6 @@ pub(super) fn random_salt() -> String {
     }
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
-pub(super) fn favorite(value: &Option<serde_json::Value>) -> Option<bool> {
-    match value.as_ref()? {
-        serde_json::Value::Bool(value) => Some(*value),
-        serde_json::Value::String(value) => Some(!value.trim().is_empty()),
-        _ => None,
-    }
-}
-
 impl SubsonicSource {
     fn source_id(&self) -> &str {
         self.flavor.source_id()
@@ -1479,6 +1565,32 @@ impl SubsonicSource {
     ) -> SourceResult<()> {
         let url = self.authenticated_url(method, extra)?;
         subsonic_json(self.client.get(url)).await.map(|_| ())
+    }
+
+    async fn sonic_similar_tracks(&self, raw_id: &str, count: usize) -> SourceResult<Vec<String>> {
+        let body: Value = self
+            .get_json(
+                "getSonicSimilarTracks",
+                &[
+                    ("id", raw_id.to_string()),
+                    ("count", count.clamp(1, 500).to_string()),
+                ],
+            )
+            .await?;
+        Ok(json::items(&body["sonicMatch"])
+            .iter()
+            .filter_map(|matched| json::id(&matched["entry"]["id"]).map(|id| self.id("track", &id)))
+            .collect())
+    }
+
+    /// A track's radio: by how it sounds where the server analyses that, else its similar
+    /// songs.
+    async fn track_radio(&self, id: &str, limit: usize) -> SourceResult<Vec<String>> {
+        if self.extension_version("sonicSimilarity").await? >= 1 {
+            self.sonic_similar_tracks(raw_item_id(id), limit).await
+        } else {
+            self.similar_songs(raw_item_id(id), limit).await
+        }
     }
 
     pub(super) async fn similar_songs(
@@ -2185,6 +2297,84 @@ mod tests {
                 .expect("OpenSubsonic recommendations"),
             ["subsonic:track:track-two"]
         );
+    }
+
+    #[tokio::test]
+    async fn sonic_similarity_picks_for_a_track_seed() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/rest/getOpenSubsonicExtensions.view"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "subsonic-response": {
+                    "status": "ok",
+                    "version": "1.16.1",
+                    "openSubsonicExtensions": [{"name": "sonicSimilarity", "versions": [1]}]
+                }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/rest/getSonicSimilarTracks.view"))
+            .and(query_param("id", "track-one"))
+            .and(query_param("count", "25"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "subsonic-response": {
+                    "status": "ok",
+                    "version": "1.16.1",
+                    "sonicMatch": [
+                        {"entry": {"id": "track-two", "title": "Two"}, "similarity": 0.9},
+                        {"entry": {"id": "track-three", "title": "Three"}, "similarity": 0.4}
+                    ]
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let credential = SubsonicCredential::from_password("password").serialize();
+        let source = SubsonicSource::open(
+            SubsonicFlavor::Subsonic,
+            SubsonicSourceConfig {
+                base_url: server.uri(),
+                local_url: None,
+                username: "listener".to_string(),
+                trust_invalid_cert: false,
+                navidrome_library_version: 0,
+                authentication: SubsonicAuthentication::Password,
+            },
+            credential,
+        )
+        .expect("OpenSubsonic source");
+
+        assert_eq!(
+            source
+                .generated_track_object_ids(
+                    &crate::SourceRadioSeed::Track("subsonic:track:track-one".to_string()),
+                    25,
+                )
+                .await
+                .expect("sonic picks"),
+            ["subsonic:track:track-two", "subsonic:track:track-three"]
+        );
+    }
+
+    #[test]
+    fn a_saved_id_gives_back_the_server_id() {
+        let source = source("https://music.test");
+        for raw in ["42", "t:7", "a:b:c"] {
+            assert_eq!(crate::policy::raw_item_id(&source.id("track", raw)), raw);
+        }
+    }
+
+    #[test]
+    fn stream_urls_carry_server_ids_that_contain_colons_unchanged() {
+        let stream = source("https://music.test")
+            .resolve_audio("subsonic:track:t:2401070209", None)
+            .expect("stream");
+        let url = Url::parse(stream.uri()).expect("stream URL");
+        let id = url
+            .query_pairs()
+            .find_map(|(key, value)| (key == "id").then(|| value.into_owned()));
+        assert_eq!(id.as_deref(), Some("t:2401070209"));
     }
 
     #[tokio::test]

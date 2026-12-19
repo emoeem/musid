@@ -2,12 +2,12 @@ name: Checks
 
 on:
   pull_request:
+  merge_group:
   push:
     branches:
       - master
     paths:
       - .cargo/**
-      - nextest.toml
       - Cargo.lock
       - Cargo.toml
       - CMakeLists.txt
@@ -15,7 +15,7 @@ on:
       - cmake/**
       - crates/**
       - justfile
-      - packaging/container/**
+      - packaging/devcontainer/**
       - scripts/container
       - scripts/rust-cache-command
       - sgconfig.yml
@@ -25,6 +25,7 @@ on:
       - '!**/resources/**'
       - xtask/**
       - android/**
+      - '!android/app/fastlane/**'
       - .github/workflows/android-build.yml
   workflow_dispatch:
 
@@ -39,6 +40,9 @@ jobs:
   changes:
     name: Changes
     runs-on: ubuntu-latest
+    permissions:
+      checks: read
+      contents: read
     outputs:
       build_container_image: ${{ steps.select.outputs.build_container_image }}
       check_workflows: ${{ steps.select.outputs.check_workflows }}
@@ -55,7 +59,8 @@ jobs:
       - name: Classify changed paths
         id: select
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           HEAD_BRANCH: ${{ github.head_ref }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
@@ -74,7 +79,7 @@ jobs:
 
           select_android() {
             case "$1" in
-              *.md|*.css|*.ui|locales/*|resources/*|*/resources/*)
+              *.md|*.css|*.ui|locales/*|resources/*|*/resources/*|android/app/fastlane/*)
                 ;;
               android/*|*.kt|*.kts|Cargo.toml|Cargo.lock|justfile|.cargo/*|xtask/src/android.rs|xtask/src/main.rs|xtask/src/process.rs|xtask/Cargo.toml|.github/workflows/checks.yml|.github/workflows/android-build.yml)
                 add_jobs android
@@ -85,6 +90,31 @@ jobs:
                 add_jobs android
                 ;;
             esac
+          }
+
+          # A merge queue group of release preparation pull requests only: each one's merge commit
+          # has the head of a release/v* branch as its second parent.
+          release_group() {
+            local merge merges=0
+            [[ "$GITHUB_EVENT_NAME" == "merge_group" ]] || return 1
+            while IFS= read -r merge; do
+              merges=$((merges + 1))
+              git for-each-ref --points-at "$(git rev-parse "$merge^2")" --format='%(refname)' \
+                'refs/remotes/origin/release/v*' | grep -q . || return 1
+            done < <(git rev-list --first-parent --merges "$BASE_SHA..$HEAD_SHA")
+            ((merges > 0))
+          }
+
+          # A merge queue commit whose tree is its PR head's, because that head already holds the base
+          # and the PRs ahead, merges exactly what the head's own run checked (every job here checks
+          # out the head).
+          tested_head() {
+            local head
+            [[ "$GITHUB_EVENT_NAME" == "merge_group" ]] || return 1
+            head="$(git rev-parse "$HEAD_SHA^2")"
+            [[ "$(git rev-parse "$HEAD_SHA^{tree}")" == "$(git rev-parse "$head^{tree}")" ]] || return 1
+            (($(gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs" -X GET -f check_name=Required \
+              --jq '[.check_runs[] | select(.conclusion == "success")] | length') > 0))
           }
 
           build_container_image=false
@@ -107,16 +137,20 @@ jobs:
                 crates/ui/*|crates/rufin/*|xtask/*|justfile|scripts/container)
                   add_jobs source_checks workspace
                   ;;
-                packaging/container/*)
+                packaging/devcontainer/*)
                   add_jobs source_checks workspace
                   build_container_image=true
+                  ;;
+                Dockerfile|.dockerignore)
                   ;;
                 *)
                   add_jobs source_checks "${workspace_jobs[@]}"
                   ;;
               esac
             done < <(git diff --name-only --no-renames -z "$BASE_SHA" "$HEAD_SHA")
-          elif [[ "$HEAD_REPOSITORY" == "$GITHUB_REPOSITORY" && "$HEAD_BRANCH" == release/v* ]]; then
+          elif tested_head; then
+            echo "The queue merges the tree its PR head passed Required on."
+          elif [[ "$HEAD_REPOSITORY" == "$GITHUB_REPOSITORY" && "$HEAD_BRANCH" == release/v* ]] || release_group; then
             # The release helper builds and verifies every package in the draft.
             echo "Release preparation defers checks to the draft release builds."
           else
@@ -133,7 +167,7 @@ jobs:
             for path in "${changed_paths[@]}"; do
               select_android "$path"
               case "$path" in
-                *.rs|*.ui|web/*.html|web/*.js|locales/*.pot|ast-grep/*|sgconfig.yml|Cargo.toml|*/Cargo.toml|Cargo.lock|.cargo/*|.github/workflows/checks.yml)
+                *.rs|*.ui|web/*.html|web/*.js|locales/*.pot|ast-grep/*|sgconfig.yml|Cargo.toml|*/Cargo.toml|Cargo.lock|clippy.toml|.cargo/*|.github/workflows/checks.yml)
                   add_jobs source_checks
                   ;;
               esac
@@ -151,6 +185,10 @@ jobs:
               esac
 
               case "$path" in
+                # The flake's android shell takes these versions from nixpkgs.
+                android/sdk.toml)
+                  add_jobs nix
+                  ;;
                 android/*|*.kt|*.kts|crates/rufin-android/*)
                   ;;
                 packaging/linux/*)
@@ -159,11 +197,13 @@ jobs:
                 Cargo.lock|Cargo.toml|*/Cargo.toml)
                   add_jobs "${workspace_jobs[@]}" cargo-deny
                   ;;
-                crates/ui/*)
-                  # Other pull requests' workspace runs cover the UI tests.
+                clippy.toml)
+                  add_jobs "${workspace_jobs[@]}"
                   ;;
-                crates/rufin/*)
+                crates/rufin/*|crates/ui/*.rs)
                   add_jobs workspace
+                  ;;
+                crates/ui/*)
                   ;;
                 CMakeLists.txt|CMakePresets.json|cmake/*)
                   # Package builds otherwise run manually or for a draft release.
@@ -171,9 +211,6 @@ jobs:
                   ;;
                 .github/workflows/container-image.yml|scripts/container|justfile)
                   add_jobs source_checks workspace
-                  ;;
-                nextest.toml)
-                  add_jobs "${workspace_jobs[@]}"
                   ;;
                 .github/workflows/checks.yml)
                   add_jobs "${workspace_jobs[@]}"
@@ -192,11 +229,11 @@ jobs:
                 deny.toml)
                   add_jobs cargo-deny
                   ;;
-                packaging/container/*)
+                packaging/devcontainer/*)
                   add_jobs source_checks workspace
                   build_container_image=true
                   ;;
-                packaging/*|scripts/*|.github/workflows/*.yml|.github/workflows/*.yaml)
+                Dockerfile|.dockerignore|packaging/*|scripts/*|.github/workflows/*.yml|.github/workflows/*.yaml)
                   ;;
                 *.avif|*.gif|*.ico|*.icns|*.jpeg|*.jpg|*.png|*.po|*.pot|*.svg|*.webp)
                   ;;
@@ -338,7 +375,7 @@ jobs:
           image=ghcr.io/rufin-app/rufin-dev:latest
           if [[ "$BUILD_CONTAINER_IMAGE" == "true" ]]; then
             image=localhost/rufin-dev:ci
-            docker build --file packaging/container/Containerfile --tag "$image" packaging/container
+            docker build --file packaging/devcontainer/Containerfile --tag "$image" packaging/devcontainer
           fi
           RUFIN_CONTAINER_IMAGE="$image" RUFIN_CONTAINER_RUNTIME=docker scripts/container setup
 
@@ -378,7 +415,7 @@ jobs:
           image=ghcr.io/rufin-app/rufin-dev:latest
           if [[ "$BUILD_CONTAINER_IMAGE" == "true" ]]; then
             image=localhost/rufin-dev:ci
-            docker build --file packaging/container/Containerfile --tag "$image" packaging/container
+            docker build --file packaging/devcontainer/Containerfile --tag "$image" packaging/devcontainer
           fi
           RUFIN_CONTAINER_IMAGE="$image" RUFIN_CONTAINER_RUNTIME=docker scripts/container setup
 
@@ -391,29 +428,16 @@ jobs:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
           cmd-format: bash scripts/container run none {0}
 
-      - name: Check Rust lints
-        if: github.event_name != 'push'
-        run: >-
-          scripts/container run none
-          cargo clippy --workspace --all-targets --locked
-          --features app-identity/development
-
-      - name: Run Rust tests
-        if: github.event_name != 'push'
-        run: >-
-          scripts/container run none
-          cargo nextest run --config-file nextest.toml --workspace --all-targets --locked
-          --features app-identity/development --test-threads 4
-
-      - name: Warm Rust build cache
-        if: github.event_name == 'push'
+      # clippy-driver compiles the workspace's crates for the tests and lints them in the same pass.
+      - name: Lint and test Rust or warm the build cache
         run: |
-          scripts/container run none \
-            cargo check --workspace --all-targets --locked \
-              --features app-identity/development
-          scripts/container run none \
-            cargo test --workspace --all-targets --locked --no-run \
-              --features app-identity/development
+          args=(--workspace --all-targets --locked --features app-identity/development)
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            args+=(--no-run)
+          else
+            args+=(--no-fail-fast)
+          fi
+          scripts/container run none env RUSTC_WORKSPACE_WRAPPER=clippy-driver cargo test "${args[@]}"
 
   workspace_macos:
     name: Workspace (macOS)
@@ -435,7 +459,7 @@ jobs:
       - name: Install test dependencies
         id: packages
         run: |
-          brew install adwaita-icon-theme cargo-nextest chromaprint cmake gettext game-music-emu gstreamer \
+          brew install adwaita-icon-theme cmake gettext game-music-emu gstreamer \
             gtk4 libadwaita libbs2b libnice-gstreamer libopenmpt libsoup librsvg meson ninja openssl@3 \
             pkgconf shared-mime-info wavpack
           gettext_prefix="$(brew --prefix gettext)"
@@ -475,15 +499,19 @@ jobs:
           shared-key: macos-arm64-${{ steps.packages.outputs.versions }}
           workspaces: ". -> .local/target"
 
-      - name: Test platform packages or warm their cache
+      # clippy-driver compiles the workspace's crates for the tests and lints them in the same pass,
+      # which covers code built only on this platform.
+      - name: Lint and test Rust or warm the build cache
+        env:
+          RUSTC_WORKSPACE_WRAPPER: clippy-driver
         run: |
-          args=(--locked --all-targets
-            -p library -p sources -p secrets -p desktop-integration
-            -p audio-processing -p playback-gstreamer)
+          args=(--workspace --all-targets --locked --features app-identity/development)
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             args+=(--no-run)
+          else
+            args+=(--no-fail-fast)
           fi
-          cargo nextest run --config-file nextest.toml --test-threads 4 "${args[@]}"
+          cargo test "${args[@]}"
 
   workspace_windows:
     name: Workspace (Windows)
@@ -507,12 +535,11 @@ jobs:
           msystem: UCRT64
           update: true
           # No package cache: downloading the packages is as fast as restoring them, and each
-          # copy takes 530 MB of the repository's 10 GB.
+          # copy takes 530 MB of the repository's cache.
           cache: false
           install: >-
             base-devel
             git
-            mingw-w64-ucrt-x86_64-cargo-nextest
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-adwaita-icon-theme
             mingw-w64-ucrt-x86_64-gdk-pixbuf2
@@ -559,16 +586,20 @@ jobs:
           shared-key: windows-ucrt64
           workspaces: ". -> .local/target"
 
-      - name: Test platform packages or warm their cache
+      # clippy-driver compiles the workspace's crates for the tests and lints them in the same pass,
+      # which covers code built only on this platform.
+      - name: Lint and test Rust or warm the build cache
         shell: msys2 {0}
+        env:
+          RUSTC_WORKSPACE_WRAPPER: clippy-driver
         run: |
-          args=(--locked --all-targets
-            -p library -p sources -p secrets -p desktop-integration
-            -p audio-processing -p playback-gstreamer -p windows-updater)
+          args=(--workspace --all-targets --locked --features app-identity/development)
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             args+=(--no-run)
+          else
+            args+=(--no-fail-fast)
           fi
-          cargo nextest run --config-file nextest.toml --test-threads 4 "${args[@]}"
+          cargo test "${args[@]}"
 
   cargo-deny:
     name: cargo-deny
@@ -608,6 +639,8 @@ jobs:
       - cargo-deny
     if: always()
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
 
     steps:
       - name: Enforce selected jobs
@@ -629,27 +662,22 @@ jobs:
             fi
           done < <(jq -r '.[]' <<< "$SELECTED_JOBS")
 
-  # A saved cache does not replace the entry it was restored from, so each lockfile or toolchain
-  # change leaves stale copies that push the repository past its 10 GB. Eviction then drops
-  # Android's GStreamer SDK, Gradle and Robolectric entries, and every run downloads them again.
-  prune_caches:
-    name: Prune caches
-    needs: required
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/master'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-
-    steps:
-      - name: Keep the newest master entry of each cache
+      # A job cancelled before its first step never got a runner. The queue would drop the PR for
+      # it, so it goes back in at the end instead; Retry reruns such jobs of other events' runs.
+      - name: Requeue a run that got no runner
+        if: failure() && github.event_name == 'merge_group'
         env:
-          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
+          QUEUE_TOKEN: ${{ secrets.RENOVATE_TOKEN }}
         run: |
           set -euo pipefail
-          # Keys end in content hashes; the part before them names the cache.
-          gh cache list --ref refs/heads/master --limit 1000 --json id,key,createdAt |
-            jq -r 'group_by(.key | sub("(-[0-9a-f]{8,})+$"; "")) | .[] | sort_by(.createdAt) | .[:-1][] | .id' |
-            while read -r id; do
-              gh cache delete "$id"
-            done
+          unstarted="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .name')"
+          [[ -n "$unstarted" ]] || exit 0
+          echo "No runner for: $unstarted"
+          number="${GITHUB_REF_NAME##*/pr-}"
+          number="${number%%-*}"
+          export GH_TOKEN="$QUEUE_TOKEN"
+          id="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number" --jq .node_id)"
+          gh api graphql --silent -f query="mutation { dequeuePullRequest(input: { id: \"$id\" }) { clientMutationId } }"
+          gh pr merge --auto --repo "$GITHUB_REPOSITORY" "$number"

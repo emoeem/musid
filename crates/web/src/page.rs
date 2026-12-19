@@ -3,10 +3,12 @@
 //! View and serializes the typed rows it reads.
 
 use super::*;
-use library::{Header, Item, PlaylistListRow, ReadCancellation, Row, TagKind};
+use library::{
+    Header, Item, LyricsSnippet, PlaylistListRow, ReadCancellation, Row, SearchSection, TagKind,
+};
 use rufin_core::route::Route;
-use rufin_core::settings::LibraryLayout;
-use rufin_core::view::{HomeSection, OpenOptions, View};
+use rufin_core::settings::{LibraryLayout, presentation};
+use rufin_core::view::{ArtistTrackSection, HomeSection, OpenOptions, View};
 use serde::Serialize;
 
 /// A web page: its route, the source and music folder it shows, and how it opens.
@@ -19,6 +21,9 @@ pub(super) struct PageToken {
     pub folder: Option<String>,
     #[serde(default)]
     pub options: OpenOptions,
+    /// The section a Search page shows; its first when the search shows no such section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<SearchSection>,
 }
 
 impl PageToken {
@@ -39,6 +44,7 @@ impl PageToken {
             source: None,
             folder: None,
             options: OpenOptions::default(),
+            section: None,
         }
     }
 
@@ -62,9 +68,28 @@ impl PageToken {
         serde_json::to_string(self).expect("page token")
     }
 
-    /// The list whose settings the page reads with.
+    /// The list whose settings the page reads with: a Search page's, that of the section it
+    /// shows.
     pub fn list(&self) -> LibraryListKey {
-        rufin_core::view::library_list_key(&self.route, self.options.category)
+        match self.route {
+            Route::Search => self
+                .section
+                .and_then(rufin_core::view::search_list_key)
+                .unwrap_or(LibraryListKey::Tracks),
+            _ => rufin_core::view::library_list_key(&self.route, self.options.category),
+        }
+    }
+
+    /// Whether the page lists collections, as cards with their pictures: a Search page when its
+    /// section's list does.
+    pub fn cards(&self) -> bool {
+        match self.route {
+            Route::Search => !matches!(
+                self.section,
+                None | Some(SearchSection::Tracks | SearchSection::Stations)
+            ),
+            _ => cards(&self.route),
+        }
     }
 }
 
@@ -250,6 +275,30 @@ pub(super) async fn selection(
             .await
             .map_err(read_error);
     };
+    // A Search page's selected tracks are the results at those places.
+    if token.route == Route::Search {
+        let page = open(products, token, 0, 0).await?;
+        if page.token.section != Some(SearchSection::Tracks) {
+            return Ok(None);
+        }
+        let cancel = ReadCancellation::new();
+        let mut keys = Vec::new();
+        for range in ranges {
+            let rows = (page
+                .view
+                .search_rows(SearchSection::Tracks, range, &cancel)
+                .await)
+                .map_err(read_error)?;
+            keys.extend(rows.into_iter().filter_map(|(row, _)| match row {
+                Row::Track(track) => Some(track.track_key),
+                _ => None,
+            }));
+        }
+        return Ok(Some(library::MemberSelection::Keys {
+            source: None,
+            keys: keys.into(),
+        }));
+    }
     let view = open(products, token, 0, 0).await?.view;
     Ok(match view.members() {
         Some(read) => Some(library::MemberSelection::Members {
@@ -292,7 +341,12 @@ pub(super) struct Opened {
     pub offset: usize,
     pub rows: Vec<Row>,
     /// An artist page's favorite tracks, from the first of them.
-    pub favorites: Vec<Row>,
+    /// An artist page's track sections, by [`ArtistTrackSection`].
+    pub sections: [Vec<Row>; library::ARTIST_TRACK_SECTIONS],
+    /// A Search page's tracks' lyrics that a lyrics search matched, by row.
+    pub lyrics: Vec<Option<LyricsSnippet>>,
+    /// A Search page's stations, when it shows them.
+    pub stations: Vec<rufin_core::stations::Station>,
     /// What committed while it read, as an update frame shows it on this page; the client
     /// shows it once it shows the rows.
     pub missed: Option<Value>,
@@ -308,6 +362,7 @@ pub(super) async fn open(
     let selected = scope(products, token.source.as_ref(), token.folder.as_deref()).await?;
     let reading = products.source.opening();
     let cancel = ReadCancellation::new();
+    let search = token.route == Route::Search;
     let opened = products
         .source
         .open(
@@ -315,7 +370,8 @@ pub(super) async fn open(
             selected,
             token.options.clone(),
             library::RouteSeedWindow::rows(offset..offset.saturating_add(limit)),
-            cards(&token.route),
+            // Search's sections other than tracks show as cards.
+            search || cards(&token.route),
             &cancel,
         )
         .await
@@ -332,15 +388,85 @@ pub(super) async fn open(
         show_changed(&mut value, Some(refresh), &missed);
         value
     });
-    Ok(Opened {
+    let mut page = Opened {
         token,
         view: opened.view,
         header: opened.header,
         offset: opened.first,
         rows: opened.rows,
-        favorites: opened.favorites.unwrap_or_default(),
+        sections: opened.sections.unwrap_or_default(),
+        lyrics: Vec::new(),
+        stations: Vec::new(),
         missed: missed.filter(|value| value.as_object().is_some_and(|value| !value.is_empty())),
-    })
+    };
+    if search {
+        page.search(offset, limit).await?;
+    }
+    Ok(page)
+}
+
+impl Opened {
+    /// A Search page of `view`, which a read of it opened, at `limit` results from `offset`.
+    pub async fn searched(
+        token: PageToken,
+        view: Arc<View>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Self, Error> {
+        let mut page = Self {
+            token,
+            view,
+            header: None,
+            offset,
+            rows: Vec::new(),
+            sections: Default::default(),
+            lyrics: Vec::new(),
+            stations: Vec::new(),
+            missed: None,
+        };
+        page.search(offset, limit).await?;
+        Ok(page)
+    }
+
+    /// Reads the results of the section the Search page shows at `limit` from `offset`: the
+    /// token's section while the search shows it, else its first. A range past the results
+    /// read so far asks the server for its next page.
+    async fn search(&mut self, offset: usize, limit: usize) -> Result<(), Error> {
+        let sections = self.view.search_sections();
+        let section = (self.token.section)
+            .filter(|section| sections.contains(section))
+            .or(sections.first().copied());
+        self.token.section = section;
+        self.offset = offset;
+        let range = offset..offset.saturating_add(limit);
+        let cancel = ReadCancellation::new();
+        match section {
+            None => {}
+            Some(SearchSection::Stations) => {
+                self.stations =
+                    (self.view.search_stations(range, &cancel).await).map_err(read_error)?;
+            }
+            Some(section) => {
+                let rows =
+                    (self.view.search_rows(section, range, &cancel).await).map_err(read_error)?;
+                (self.rows, self.lyrics) = rows.into_iter().unzip();
+            }
+        }
+        Ok(())
+    }
+
+    /// How many rows the page lists. A Search page counts the results read so far, and one
+    /// more while its server holds more, which a read of that row asks for.
+    pub fn total(&self) -> usize {
+        match (&self.token.route, self.token.section) {
+            (Route::Search, Some(section)) => {
+                let (len, more) = self.view.search_len(section);
+                len + usize::from(more)
+            }
+            (Route::Search, None) => 0,
+            _ => self.view.len(),
+        }
+    }
 }
 
 pub(super) fn read_error(error: library::LibraryError) -> Error {
@@ -406,15 +532,10 @@ pub(super) fn release_sections(view: &View) -> Vec<(usize, String, usize)> {
         .collect()
 }
 
-/// The page that lists an artist page's favorite tracks, in the artist page's search: they
+/// The page that lists an artist page's track `section`, in the artist page's search: they
 /// are its rows, which it plays and selects.
-pub(super) fn favorites_page(token: &PageToken) -> Option<PageToken> {
-    let route = match &token.route {
-        Route::ArtistDetail(uri) => Route::ArtistFavoriteTracks(uri.clone()),
-        Route::AlbumArtistDetail(uri) => Route::AlbumArtistFavoriteTracks(uri.clone()),
-        _ => return None,
-    };
-    let mut page = token.at(route);
+pub(super) fn section_page(token: &PageToken, section: ArtistTrackSection) -> Option<PageToken> {
+    let mut page = token.at(section.route(&token.route)?);
     page.options.filter.clone_from(&token.options.filter);
     page.options.read = token.options.read;
     Some(page)
@@ -426,16 +547,29 @@ pub(super) fn artist_section(route: &Route) -> Option<&'static str> {
     match route {
         Route::ArtistDiscography(_) | Route::AlbumArtistDiscography(_) => Some("Discography"),
         Route::ArtistTracks(_) | Route::AlbumArtistTracks(_) => Some("Tracks"),
-        Route::ArtistFavoriteTracks(_) | Route::AlbumArtistFavoriteTracks(_) => {
-            Some("Favorite tracks")
-        }
+        Route::ArtistFavoriteTracks(_) | Route::AlbumArtistFavoriteTracks(_) => Some(
+            presentation::artist_track_section_title(ArtistTrackSection::Favorites),
+        ),
+        Route::ArtistOtherTracks(_) | Route::AlbumArtistOtherTracks(_) => Some(
+            presentation::artist_track_section_title(ArtistTrackSection::Other),
+        ),
         _ => None,
     }
 }
 
-/// The name a page's rows go under in its JSON.
-fn rows_name(route: &Route) -> &'static str {
-    match route {
+/// The name a page's rows go under in its JSON; a Search page's, its section's list's.
+fn rows_name(token: &PageToken) -> &'static str {
+    match &token.route {
+        Route::Search => match token.section {
+            Some(SearchSection::Albums) => "albums",
+            Some(SearchSection::Artists | SearchSection::AlbumArtists) => "artists",
+            Some(SearchSection::Genres) => "genres",
+            Some(SearchSection::Moods) => "moods",
+            Some(SearchSection::Playlists) => "playlists",
+            Some(SearchSection::SmartPlaylists) => "smart_playlists",
+            Some(SearchSection::Stations) => "rows",
+            Some(SearchSection::Tracks) | None => "tracks",
+        },
         Route::Albums => "albums",
         route if releases(route) => "albums",
         Route::Artists | Route::AlbumArtists => "artists",
@@ -451,7 +585,7 @@ fn rows_name(route: &Route) -> &'static str {
 /// The fields a page's rows show: a card list's grid fields, else its list's columns.
 pub(super) fn fields(products: &ProductHandles, token: &PageToken) -> Vec<LibraryField> {
     let list = products.settings.load().library_list(token.list());
-    if cards(&token.route) {
+    if token.cards() {
         list.grid_fields
     } else {
         list.row_fields
@@ -582,6 +716,32 @@ pub(super) fn links(products: &ProductHandles, scope: &PageToken, row: &Row, val
     value["go_to"] = json!(go_to.collect::<Vec<_>>());
 }
 
+/// The words of a track's lyrics a lyrics search matched, as `[{text, highlighted}]`.
+pub(super) fn lyrics_json(lyrics: &LyricsSnippet) -> Value {
+    (lyrics.parts.iter())
+        .map(|part| json!({"text":part.text,"highlighted":part.highlighted}))
+        .collect()
+}
+
+/// What a Search page searched by (`title` or `lyrics`), the section it shows and the tabs of
+/// the sections the search shows, each `{section, title, icon}`; none for another page.
+pub(super) fn search_json(opened: &Opened) -> Option<Value> {
+    (opened.token.route == Route::Search).then(|| {
+        let sections = opened.view.search_sections().into_iter().map(|section| {
+            json!({
+                "section": section,
+                "title": localization::tr(presentation::search_section_title(section)),
+                "icon": presentation::search_section_icon(section),
+            })
+        });
+        json!({
+            "mode": opened.token.options.search_mode,
+            "section": opened.token.section,
+            "sections": sections.collect::<Vec<_>>(),
+        })
+    })
+}
+
 /// What a row shows for `fields`, as `[{field, text}]`.
 pub(super) fn field_texts(row: &Row, fields: &[LibraryField]) -> Value {
     fields
@@ -641,10 +801,12 @@ pub(super) fn parent(token: &PageToken) -> Option<PageToken> {
         Route::AlbumArtistDetail(_) => Route::AlbumArtists,
         Route::ArtistDiscography(uri)
         | Route::ArtistTracks(uri)
-        | Route::ArtistFavoriteTracks(uri) => Route::ArtistDetail(uri.clone()),
+        | Route::ArtistFavoriteTracks(uri)
+        | Route::ArtistOtherTracks(uri) => Route::ArtistDetail(uri.clone()),
         Route::AlbumArtistDiscography(uri)
         | Route::AlbumArtistTracks(uri)
-        | Route::AlbumArtistFavoriteTracks(uri) => Route::AlbumArtistDetail(uri.clone()),
+        | Route::AlbumArtistFavoriteTracks(uri)
+        | Route::AlbumArtistOtherTracks(uri) => Route::AlbumArtistDetail(uri.clone()),
         Route::GenreDetail(_) | Route::QuickMix(_) => Route::Home,
         Route::PlaylistDetail(_) | Route::PlaylistFolder { smart: false, .. } => Route::Playlists,
         Route::SmartPlaylistDetail(_) | Route::PlaylistFolder { smart: true, .. } => {
@@ -669,7 +831,9 @@ pub(super) fn section(route: &Route) -> &'static str {
         | Route::ArtistTracks(_)
         | Route::AlbumArtistTracks(_)
         | Route::ArtistFavoriteTracks(_)
-        | Route::AlbumArtistFavoriteTracks(_) => "Artists",
+        | Route::AlbumArtistFavoriteTracks(_)
+        | Route::ArtistOtherTracks(_)
+        | Route::AlbumArtistOtherTracks(_) => "Artists",
         Route::Playlists
         | Route::PlaylistDetail(_)
         | Route::PlaylistFolder { smart: false, .. } => "Playlists",
@@ -698,16 +862,32 @@ pub(super) fn json(products: &ProductHandles, opened: &Opened, limit: usize, tot
         rows.collect::<Vec<_>>()
     };
     let fields = fields(products, &opened.token);
-    let rows = listed(&opened.rows, &fields);
+    let mut rows = listed(&opened.rows, &fields);
+    for (row, lyrics) in rows.iter_mut().zip(&opened.lyrics) {
+        if let Some(lyrics) = lyrics {
+            row["lyrics"] = lyrics_json(lyrics);
+        }
+    }
+    // A Search page's count grows as its server finds more: it comes with every window.
+    let search = search_json(opened);
+    let total = total || search.is_some();
     let mut value = json!({
         "sort":sort_name(opened.token.list(), sort),"descending":descending,
-        "total":total.then_some(opened.view.len()),"offset":opened.offset,"limit":limit,"page":opened.token,
+        "total":total.then(|| opened.total()),"offset":opened.offset,"limit":limit,"page":opened.token,
     });
-    value[rows_name(&opened.token.route)] = rows.into();
+    value[rows_name(&opened.token)] = rows.into();
+    if let Some(search) = search {
+        value["search"] = search;
+        if opened.token.section == Some(SearchSection::Stations) {
+            value["stations"] = (opened.stations.iter())
+                .map(|station| stations::station_json(products, station))
+                .collect();
+        }
+    }
     if let Some(missed) = &opened.missed {
         value["missed"] = missed.clone();
     }
-    if !cards(&opened.token.route) {
+    if !opened.token.cards() {
         value["columns"] = json!(fields);
     }
     match &opened.token.route {
@@ -726,10 +906,15 @@ pub(super) fn json(products: &ProductHandles, opened: &Opened, limit: usize, tot
                 .into_iter()
                 .map(|(index, title, total)| json!({"index":index,"title":title,"total":total}))
                 .collect();
-            if let Some(page) = favorites_page(&opened.token) {
-                let rows = listed(&opened.favorites, &self::fields(products, &page));
-                value["favorite_tracks"] = rows.into();
-                value["favorites_page"] = json!(page);
+            for (section, (rows_key, page_key)) in ArtistTrackSection::ALL.into_iter().zip([
+                ("favorite_tracks", "favorites_page"),
+                ("other_tracks", "other_page"),
+            ]) {
+                if let Some(page) = section_page(&opened.token, section) {
+                    let rows = &opened.sections[section as usize];
+                    value[rows_key] = listed(rows, &self::fields(products, &page)).into();
+                    value[page_key] = json!(page);
+                }
             }
         }
         _ => {}

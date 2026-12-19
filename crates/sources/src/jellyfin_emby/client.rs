@@ -241,13 +241,25 @@ impl JellyfinEmbySource {
         seed: &crate::SourceRadioSeed,
         limit: usize,
     ) -> SourceResult<Vec<String>> {
-        let raw = match seed {
+        let id = match seed {
             crate::SourceRadioSeed::Track(id)
             | crate::SourceRadioSeed::Album(id)
             | crate::SourceRadioSeed::Artist(id)
-            | crate::SourceRadioSeed::Playlist(id)
-            | crate::SourceRadioSeed::Genre(id) => raw_item_id(id),
+            | crate::SourceRadioSeed::Playlist { id: Some(id), .. }
+            | crate::SourceRadioSeed::Genre(id) => id,
+            // A playlist the server does not hold mixes from its tracks.
+            crate::SourceRadioSeed::Playlist { id: None, tracks } => {
+                return crate::source::merged_picks(tracks, limit, |track| {
+                    self.instant_mix(track, limit)
+                })
+                .await;
+            }
         };
+        self.instant_mix(id, limit).await
+    }
+
+    async fn instant_mix(&self, seed: &str, limit: usize) -> SourceResult<Vec<String>> {
+        let raw = raw_item_id(seed);
         // The instant mix is the server's recommendation, and the one its plugins replace.
         let mut url = endpoint(&self.base_url(), &format!("Items/{raw}/InstantMix"))?;
         url.query_pairs_mut()
@@ -825,6 +837,9 @@ impl JellyfinEmbySource {
                         .as_deref()
                         .and_then(lyrics::normalize_language_tag);
                     document.label = field(stream, "DisplayTitle");
+                    document.subtitle_file = (stream["IsExternal"].as_bool() == Some(true))
+                        .then(|| field(stream, "Path"))
+                        .flatten();
                     Some(document)
                 }
             })
@@ -857,8 +872,9 @@ impl JellyfinEmbySource {
         let url = endpoint(&self.base_url(), path)?;
         let mut body =
             serde_json::to_value(PlaybackReportDto::from_report(track_object_id, report))?;
-        if self.kind == ServerKind::Emby {
-            let object = body.as_object_mut().unwrap();
+        if self.kind == ServerKind::Emby
+            && let Value::Object(object) = &mut body
+        {
             object.remove("PlaybackOrder");
             object.insert("Shuffle".into(), Value::Bool(report.shuffle));
             if report.phase == SourceReportPhase::Ended {

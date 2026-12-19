@@ -34,6 +34,10 @@
                   </object>
                 </child>
                 <child>
+                  <object class="AdwPreferencesGroup" id="start_group">
+                  </object>
+                </child>
+                <child>
                   <object class="AdwPreferencesGroup" id="stream_quality_group">
                     <property name="title" translatable="yes">Stream quality</property>
                   </object>
@@ -66,7 +70,7 @@
                     <child>
                       <object class="AdwSwitchRow" id="stream_cache_skips_local">
                         <property name="title" translatable="yes">Skip on the local network</property>
-                        <property name="subtitle" translatable="yes">A server reached at its local address is not cached</property>
+                        <property name="subtitle" translatable="yes">A server or share on the local network is not cached</property>
                       </object>
                     </child>
                   </object>
@@ -106,6 +110,11 @@
               <object class="AdwPreferencesPage">
                 <child>
                   <object class="AdwPreferencesGroup" id="audio_group">
+                  </object>
+                </child>
+                <child>
+                  <object class="AdwPreferencesGroup" id="bit_perfect_group">
+                    <property name="title" translatable="yes">Bit-perfect playback</property>
                   </object>
                 </child>
                 <child>
@@ -190,9 +199,19 @@
       </object>
     </child>
   </object>
-  <object class="AdwSwitchRow" id="server_recommendations_row">
-    <property name="title" translatable="yes">Override server recommendations</property>
-    <property name="subtitle" translatable="yes">Play Musid's picks instead of the server's own</property>
+  <object class="AdwActionRow" id="server_recommendations_row">
+    <property name="title" translatable="yes">Server recommendations</property>
+    <property name="subtitle" translatable="yes">Share of the picks that come from the server; Musid picks the rest</property>
+    <child type="suffix">
+      <object class="GtkScale" id="server_share">
+        <property name="orientation">horizontal</property>
+        <property name="width-request">240</property>
+        <property name="valign">center</property>
+        <style>
+          <class name="playback-setting-scale" />
+        </style>
+      </object>
+    </child>
   </object>
   <object class="AdwSwitchRow" id="similar_artists_row">
     <property name="title" translatable="yes">Similar artists from ListenBrainz</property>
@@ -209,6 +228,10 @@
   <object class="AdwSwitchRow" id="skip_low_rated_row">
     <property name="title" translatable="yes">Skip low-rated tracks</property>
     <property name="subtitle" translatable="yes">Leave out tracks rated two stars or lower</property>
+  </object>
+  <object class="AdwSwitchRow" id="steady_tempo_row">
+    <property name="title" translatable="yes">Keep a steady tempo</property>
+    <property name="subtitle" translatable="yes">Prefer tracks near the tempo of the one before; tracks without a tempo are unaffected</property>
   </object>
   <object class="AdwSwitchRow" id="clear_queue_row">
     <property name="title" translatable="yes">Clearing queue also clears the current song</property>

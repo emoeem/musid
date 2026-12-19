@@ -1,5 +1,6 @@
+use parking_lot::RwLock;
 use std::sync::{
-    Arc, RwLock,
+    Arc,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -46,6 +47,27 @@ fn file_source_locations_preserve_server_authority_and_encoded_names() {
                 .is_err()
         );
         assert!(source.location("../outside.flac").is_err());
+    }
+}
+
+/// A share counts as on this network by where its address leads, so the stream cache leaves
+/// it out as it does a server reached at its local address.
+#[tokio::test]
+async fn a_share_is_on_this_network_where_its_address_leads_there() {
+    for (address, local) in [
+        ("smb://192.168.1.20/Music/", true),
+        ("smb://10.0.0.2:1445/Music/", true),
+        ("https://172.16.4.1/dav/", true),
+        ("http://169.254.10.10/dav/", true),
+        ("http://127.0.0.1:8080/dav/", true),
+        ("http://localhost:8080/dav/", true),
+        ("http://[fd12::1]/dav/", true),
+        ("http://[fe80::1]/dav/", true),
+        ("smb://8.8.8.8/Music/", false),
+        ("https://[2001:4860:4860::8888]/dav/", false),
+        ("https://100.64.0.1/dav/", false),
+    ] {
+        assert_eq!(super::on_local_network(address).await, local, "{address}");
     }
 }
 
@@ -105,19 +127,19 @@ async fn dav_scan_attempts_remaining_files_after_an_unreadable_file() {
             .reconcile_source(source.source_id(), "webdav", "DAV")
             .await
             .unwrap();
-        let progress = std::sync::Mutex::new(Vec::new());
+        let progress = parking_lot::Mutex::new(Vec::new());
         for _ in 0..2 {
-            progress.lock().unwrap().clear();
+            progress.lock().clear();
             source
                 .acquire_catalog(
                     &catalog,
-                    &|value| progress.lock().unwrap().push(value),
+                    &|value| progress.lock().push(value),
                     Arc::new(false.into()),
                     crate::Refresh::Changed,
                 )
                 .await
                 .unwrap();
-            let updates = progress.lock().unwrap();
+            let updates = progress.lock();
             let counts = updates
                 .iter()
                 .filter(|p| p.stage == crate::SourceProgressStage::Tracks)
@@ -155,7 +177,7 @@ async fn dav_scan_attempts_remaining_files_after_an_unreadable_file() {
                     .any(|r| r.method == "GET" && r.url.path() == name)
             );
         }
-        let progress = progress.lock().unwrap();
+        let progress = progress.lock();
         let counts = progress
             .iter()
             .filter(|p| p.stage == crate::SourceProgressStage::Tracks)
@@ -393,7 +415,7 @@ async fn dav_inventory_reuses_tags_and_follows_native_file_identity() {
     let audio = wave();
     Mock::given(any()).respond_with(move |request: &Request| {
         assert_eq!(request.headers.get("authorization").unwrap(), "Basic bGlzdGVuZXI6c2VjcmV0");
-        let path = current_path.read().unwrap();
+        let path = current_path.read();
         match request.method.as_str() {
             "PROPFIND" => {
                 let file = if request.headers.get("depth").unwrap() == "1" {
@@ -451,7 +473,7 @@ async fn dav_inventory_reuses_tags_and_follows_native_file_identity() {
     let mut reads_after_first = 0;
     for round in 0..4 {
         if round == 3 {
-            *path.write().unwrap() = "renamed.wav".into();
+            *path.write() = "renamed.wav".into();
             catalog
                 .reconcile_source(
                     &library::SourceId::new(configuration.source_id.as_str()),
@@ -576,12 +598,7 @@ async fn dav_inventory_reuses_tags_and_follows_native_file_identity() {
                 "a listing interrupted before completion must not retain the absent old path"
             );
             let stream = source
-                .stream(
-                    playable.file.as_ref().unwrap(),
-                    &first_uri,
-                    playable.window,
-                    playable.format.as_deref(),
-                )
+                .stream(playable.file.as_ref().unwrap(), &first_uri, playable.window)
                 .await
                 .unwrap();
             let response = reqwest::get(stream.uri()).await.unwrap();
@@ -774,7 +791,6 @@ async fn dav_cue_inventory_preserves_segments_and_refreshes_backing_audio() {
                         playable.file.as_ref().unwrap(),
                         &row.media_uri,
                         playable.window,
-                        playable.format.as_deref(),
                     )
                     .await
                     .unwrap();

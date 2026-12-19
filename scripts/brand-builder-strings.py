@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-off: rename the product in translatable builder strings and keep the catalogs in step.
+"""Rename the product in translatable builder strings and keep the catalogs in step.
 
 1. Every translatable property text in crates/ui/resources/**/*.ui that says the source product
    name (Rufin) says the fork's display name (Musid) instead.
@@ -11,7 +11,7 @@ import pathlib
 import re
 import sys
 
-ROOT = pathlib.Path(__file__).resolve().parents[1] if 'scripts' in str(pathlib.Path(__file__).parent) else pathlib.Path('/media/emo/code/rufin')
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 OLD, NEW = 'Rufin', 'Musid'
 PROPERTY = re.compile(r'(<property\b[^>]*\btranslatable="yes"[^>]*>)(.*?)(</property>)', re.S)
 
@@ -104,9 +104,14 @@ def po_rename(renamed):
             path.write_text(new_text, encoding='utf-8')
 
 
+# --ui-only renames the builder strings and leaves the catalogs alone: after a merge with
+# upstream they are rebuilt by scripts/merge_catalogs.py, which reads every message under
+# both spellings of the name.
 if __name__ == '__main__':
     mapping = ui_rename()
     print('builder strings renamed:', len(mapping))
+    if '--ui-only' in sys.argv:
+        sys.exit(0)
     po_rename(mapping)
     for path in sorted((ROOT / 'locales').glob('*.po')):
         text = path.read_text(encoding='utf-8')

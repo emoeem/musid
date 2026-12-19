@@ -86,15 +86,7 @@ mod imp {
             let color = [r0 + (r1 - r0) * t, g0 + (g1 - g0) * t, b0 + (b1 - b0) * t];
             self.current_color.set(color);
 
-            // The cover's color, darkened under the dark style's light text and paled under the
-            // light style's dark text, keeping enough of it to show.
-            let tone = |c: f32| {
-                if dark {
-                    c * 0.22
-                } else {
-                    1.0 - (1.0 - c) * 0.45
-                }
-            };
+            let tone = |c: f32| super::tone(c, dark);
             snapshot.append_color(
                 &gdk::RGBA::new(tone(color[0]), tone(color[1]), tone(color[2]), 1.0),
                 &bounds,
@@ -219,9 +211,43 @@ glib::wrapper! {
         @extends gtk::Widget, @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
+/// The cover's color, darkened under the dark style's light text and paled under the light
+/// style's dark text, keeping enough of it to show.
+pub fn tone(c: f32, dark: bool) -> f32 {
+    if dark {
+        c * 0.22
+    } else {
+        1.0 - (1.0 - c) * 0.45
+    }
+}
+
 impl FullscreenBackground {
     pub fn color(&self) -> [f32; 3] {
         self.imp().target_color.get()
+    }
+
+    /// The colour as the fade between covers shows it now.
+    pub fn shown_color(&self) -> [f32; 3] {
+        let imp = self.imp();
+        let Some(start) = imp.start_time.get() else {
+            return imp.target_color.get();
+        };
+        let p = (start.elapsed().as_secs_f32() / TRANSITION.as_secs_f32()).clamp(0.0, 1.0);
+        let p = if self.settings().is_gtk_enable_animations() {
+            p * p * (3.0 - 2.0 * p)
+        } else {
+            1.0
+        };
+        let (from, to) = (imp.previous_color.get(), imp.target_color.get());
+        std::array::from_fn(|i| from[i] + (to[i] - from[i]) * p)
+    }
+
+    /// Whether the colour is fading to a new cover's.
+    pub fn fading(&self) -> bool {
+        self.imp()
+            .start_time
+            .get()
+            .is_some_and(|start| start.elapsed() < TRANSITION)
     }
 
     pub fn new() -> Self {
@@ -280,8 +306,17 @@ impl FullscreenBackground {
                 + (color[1] - target[1]).abs()
                 + (color[2] - target[2]).abs();
 
-            if imp.current_texture.borrow().is_none() || color_distance < 0.03 {
-                // Initial appearance or identical track: apply immediately without transition
+            let fading = imp
+                .start_time
+                .get()
+                .is_some_and(|start| start.elapsed() < TRANSITION);
+            if fading {
+                // A cover that comes during a crossfade, such as the full one after its
+                // preview, is what it fades to; the one leaving goes on leaving.
+                imp.target_color.set(color);
+                *imp.current_texture.borrow_mut() = bg_texture;
+            } else if imp.current_texture.borrow().is_none() || color_distance < 0.03 {
+                // The first cover, or the same one again, shows at once.
                 imp.previous_color.set(color);
                 imp.current_color.set(color);
                 imp.target_color.set(color);
@@ -289,7 +324,6 @@ impl FullscreenBackground {
                 imp.previous_texture.borrow_mut().take();
                 imp.start_time.set(None);
             } else {
-                // Transition smoothly between songs
                 imp.previous_color.set(imp.current_color.get());
                 *imp.previous_texture.borrow_mut() = imp.current_texture.borrow().clone();
                 imp.target_color.set(color);

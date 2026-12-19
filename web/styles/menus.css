@@ -26,7 +26,7 @@
 }
 
 .menu-item.destructive {
-  color: var(--destructive, #e01b24);
+  color: var(--destructive-color);
 }
 
 .menu-item {
@@ -139,6 +139,14 @@ html:not(.enhanced) #track-menu {
   flex: none;
   margin: 0;
 }
+/* The crossfade rows' titles are the menu's size, and their subtitles wrap in the width the
+   other rows give the menu, as GTK's. */
+#playback-transition .pref-label > span:first-child {
+  font-size: inherit;
+}
+#playback-transition .pref-label > small {
+  contain: inline-size;
+}
 /* What a row that opens a page currently holds, before its arrow. */
 .menu-state {
   display: flex;
@@ -149,6 +157,25 @@ html:not(.enhanced) #track-menu {
 .menu-switch:hover {
   background: var(--hover);
 }
+.menu-tip > p {
+  margin: 0 0 10px;
+}
+.menu-tip > p:last-child {
+  margin-bottom: 0;
+}
+/* A text link, as GTK's label link. */
+.menu-tip > a {
+  display: inline;
+  background: transparent;
+  padding: 0;
+  color: var(--accent);
+  white-space: normal;
+}
+.menu-tip > a:hover {
+  text-decoration: underline;
+}
+.bit-perfect-status.unchanged { color: var(--success-color); }
+.bit-perfect-status.altered { color: var(--warning-color); }
 input[role="switch"] {
   appearance: none;
   flex: 0 0 38px;
@@ -221,6 +248,7 @@ input[role="switch"]:disabled {
 }
 #right-panel.open #close-right {
   display: inline-flex;
+  margin-left: auto;
 }
 
 /* A track, album or artist menu starts with its cover, title and subtitle, as GTK's. */

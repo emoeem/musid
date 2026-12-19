@@ -10,14 +10,21 @@ pub(super) fn routes() -> Router<ProductHandles> {
         )
         .route("/api/downloads", post(download).delete(download))
         .route("/api/downloads/quality", post(download_quality))
+        .route("/api/downloads/folder", post(download_folder))
         .route("/api/stream/quality", post(stream_quality))
         .route("/api/sources/progress", get(progress))
         .route("/api/sources/events", get(events))
         .route("/api/sources/local", post(add))
+        .route(
+            "/api/sources/local/folders",
+            axum::routing::delete(remove_folder),
+        )
         .route("/api/sources/found", get(found))
+        .route("/api/sources/local/browse", get(browse))
         .route("/api/sources/select", post(select))
         .route("/api/sources/library", post(select_library))
-        .route("/api/sources/rating-writes", post(rating_writes))
+        .route("/api/sources/tag-writes", post(tag_writes))
+        .route("/api/sources/write-stored-tags", post(write_stored_tags))
         .route("/api/sources/half-stars", post(half_stars))
         .route("/api/sources/edit", get(editable))
         .route("/api/sources/refresh", post(select))
@@ -150,6 +157,39 @@ async fn download_quality(
     ))
 }
 
+/// Where a source's downloads go, as Preferences' Download Folder sets it.
+async fn download_folder(
+    State(products): State<ProductHandles>,
+    request: Request<Body>,
+) -> Result<Response<Body>, Error> {
+    #[derive(Deserialize)]
+    struct Input {
+        source: sources::SourceId,
+        directory: Option<rufin_core::downloads::DownloadDirectory>,
+    }
+    let input: Input = body(request).await?;
+    if input
+        .directory
+        .as_ref()
+        .and_then(rufin_core::downloads::DownloadDirectory::native)
+        .is_some_and(|path| !path.is_absolute())
+    {
+        return Err(bad_request("The download folder must be an absolute path"));
+    }
+    let directory = input.directory.clone();
+    products
+        .settings
+        .update_preferences(|ui| {
+            ui.set_download_location(input.source.clone(), input.directory);
+            Ok(())
+        })
+        .map_err(bad_request)?;
+    Ok(json_response(
+        StatusCode::OK,
+        json!({"directory": directory}),
+    ))
+}
+
 /// The quality streams are asked for.
 async fn stream_quality(
     State(products): State<ProductHandles>,
@@ -250,8 +290,8 @@ async fn list(State(products): State<ProductHandles>) -> Result<Response<Body>, 
             "library": selected.as_ref().and_then(|source|source.music_folder_object_id.clone()),
             "libraries": selected.as_ref().map(|source|source.music_folders.iter().map(|folder|json!({"id":folder.object_id,"name":folder.name})).collect::<Vec<_>>()).unwrap_or_default(),
             "unavailable_folders": configured.local_folders.iter().filter(|folder|folder.unavailable).map(|folder|&folder.location).collect::<Vec<_>>(),
-            "sources": configured.sources.iter().map(|s| json!({"id":s.id,"name":s.name,"kind":s.kind,"unreachable":s.unreachable,"owns_playlists":s.owns_playlists,"supports_playlist_public":s.supports_playlist_public,"quality":products.settings.download_settings(s.id.clone()).quality,"download_quality":quality_view(products.settings.download_settings(s.id.clone()).quality)})).collect::<Vec<_>>(),
-            "ratings": json!({"half_stars":application.half_stars,"rating_writes":{"enabled":application.write_ratings,"texts":rufin_core::runtime::source::rating_writes_texts(configured.ratings_waiting)}}),
+            "sources": configured.sources.iter().map(|s| json!({"id":s.id,"name":s.name,"kind":s.kind,"unreachable":s.unreachable,"owns_playlists":s.owns_playlists,"supports_playlist_public":s.supports_playlist_public,"smart_playlists":s.smart_playlists,"quality":products.settings.download_settings(s.id.clone()).quality,"download_quality":quality_view(products.settings.download_settings(s.id.clone()).quality)})).collect::<Vec<_>>(),
+            "ratings": json!({"half_stars":application.half_stars,"tag_writes":{"enabled":application.write_tags,"texts":rufin_core::runtime::source::tag_writes_texts(configured.ratings_waiting),"stored_subtitle":rufin_core::runtime::source::stored_tags_subtitle(configured.stored_tags_run)}}),
         }),
     ))
 }
@@ -295,15 +335,21 @@ struct Switch {
     enabled: bool,
 }
 
-/// Sets whether file sources write ratings into their files. The sources are published again
-/// once they do.
-async fn rating_writes(
+/// Sets whether ratings and measured loudness are written into their files as they change.
+/// The sources are published again once they are.
+async fn tag_writes(
     State(products): State<ProductHandles>,
     request: Request<Body>,
 ) -> Result<Response<Body>, Error> {
     let input: Switch = body(request).await?;
-    products.source.set_rating_writes(input.enabled);
+    products.source.set_tag_writes(input.enabled);
     Ok(accepted())
+}
+
+/// Writes the ratings and measured loudness Rufin holds into their files.
+async fn write_stored_tags(State(products): State<ProductHandles>) -> Response<Body> {
+    products.source.write_stored_tags();
+    accepted()
 }
 
 /// Sets whether sources that keep whole stars rate in half stars too. The sources are
@@ -332,9 +378,26 @@ async fn editable(
         ..
     } = configuration.editable().map_err(bad_request)?
     {
+        // The folders chosen on the device itself list beside the paths; an excluded folder
+        // in one of them is named by where that folder is.
+        let folders = products.source.list_sources().local_folders;
+        let titles = excluded_folders
+            .iter()
+            .map(|folder| {
+                rufin_core::runtime::source::excluded_folder_title(
+                    folders.clone(),
+                    folder.to_string_lossy().into_owned(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let device = folders
+            .iter()
+            .filter(|folder| folder.root.contains("://"))
+            .map(|folder| json!({"path":folder.path,"name":folder.name,"location":folder.location,"unavailable":folder.unavailable}))
+            .collect::<Vec<_>>();
         return Ok(json_response(
             StatusCode::OK,
-            json!({"id":id,"kind":"local","roots":roots,"excluded_folders":excluded_folders}),
+            json!({"id":id,"kind":"local","roots":roots,"excluded_folders":excluded_folders,"excluded_titles":titles,"device_folders":device}),
         ));
     }
     let preset = products
@@ -402,6 +465,20 @@ async fn add(
         StatusCode::OK,
         json!({"id":selected.source_id}),
     ))
+}
+
+/// Takes one folder out of the Local source.
+async fn remove_folder(
+    State(products): State<ProductHandles>,
+    request: Request<Body>,
+) -> Result<Response<Body>, Error> {
+    #[derive(Deserialize)]
+    struct Input {
+        path: String,
+    }
+    let input: Input = body(request).await?;
+    completion(products.source.remove_local_folder(input.path)).await?;
+    Ok(accepted())
 }
 
 async fn update(
@@ -576,6 +653,64 @@ async fn nextcloud_login(
     )))
 }
 
+#[derive(Deserialize)]
+struct BrowseQuery {
+    path: Option<String>,
+}
+
+/// The folders in a folder of this machine, for a page to pick a local source's folders from, as
+/// the system's folder dialog does for the app: without a path, where the music folder is. Each
+/// says whether Rufin can read it, so a folder a container can't read shows as such.
+async fn browse(Query(query): Query<BrowseQuery>) -> Result<Response<Body>, Error> {
+    let folder = match query.path.filter(|path| !path.is_empty()) {
+        Some(path) if std::path::Path::new(&path).is_absolute() => std::path::PathBuf::from(path),
+        Some(_) => return Err(bad_request("The folder needs an absolute path")),
+        // The music folder, else the home it would be in, else the root.
+        None => rufin_core::runtime::source::music_folder()
+            .and_then(|(folder, readable)| {
+                if readable {
+                    Some(folder)
+                } else {
+                    folder.parent().map(std::path::Path::to_path_buf)
+                }
+            })
+            .unwrap_or_else(|| std::path::PathBuf::from("/")),
+    };
+    let listed = folder.clone();
+    let listing = crate::language::blocking(move || {
+        let entries = std::fs::read_dir(&listed).ok()?;
+        let mut folders = entries
+            .filter_map(Result::ok)
+            .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .map(|path| {
+                let readable = std::fs::read_dir(&path).is_ok();
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                (name, path, readable)
+            })
+            .collect::<Vec<_>>();
+        folders.sort_by_key(|(name, _, _)| name.to_lowercase());
+        Some(folders)
+    })
+    .await
+    .map_err(internal)?;
+    Ok(json_response(
+        StatusCode::OK,
+        json!({
+            "path": folder,
+            "parent": folder.parent(),
+            "readable": listing.is_some(),
+            "folders": listing.unwrap_or_default().into_iter().map(|(name, path, readable)| {
+                json!({"name": name, "path": path, "readable": readable})
+            }).collect::<Vec<_>>(),
+        }),
+    ))
+}
+
 /// What the source list offers before any typing: this machine's music folder, when Rufin can
 /// read it, and the servers on its network.
 async fn found(State(products): State<ProductHandles>) -> Response<Body> {
@@ -721,6 +856,9 @@ async fn musid_qr_poll(
     Ok(json_response(StatusCode::OK, json!(poll)))
 }
 
+/// The largest body the musid routes read: a 10 MiB LX script and the JSON around it.
+const MUSID_BODY_LIMIT: usize = 11 * 1024 * 1024;
+
 async fn musid_cookies(
     State(products): State<ProductHandles>,
     request: Request<Body>,
@@ -730,7 +868,7 @@ async fn musid_cookies(
         provider_id: String,
         cookies: String,
     }
-    let input: Input = body(request).await?;
+    let input: Input = body_up_to(request, MUSID_BODY_LIMIT).await?;
     products
         .source
         .musid_set_cookies(input.provider_id, input.cookies)
@@ -787,7 +925,7 @@ async fn musid_lx_import(
         #[serde(default)]
         voicefox: bool,
     }
-    let input: Input = body(request).await?;
+    let input: Input = body_up_to(request, MUSID_BODY_LIMIT).await?;
     if input.voicefox {
         let imported = products
             .source
@@ -810,9 +948,18 @@ async fn musid_lx_import(
             .await
             .map_err(|e| bad_request(e.to_string()))?
     } else if let Some(url) = input.url.filter(|u| !u.trim().is_empty()) {
+        // A path on this machine is not importable from the web: only an http(s) URL is fetched,
+        // and only from a host off this machine and its local network.
+        let is_http = url::Url::parse(url.trim())
+            .is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https"));
+        if !is_http {
+            return Err(bad_request(
+                "url must be an http:// or https:// script URL; a local script is imported from the app",
+            ));
+        }
         products
             .source
-            .musid_lx_import_url(url)
+            .musid_lx_import_url_public(url)
             .await
             .map_err(|e| bad_request(e.to_string()))?
     } else {

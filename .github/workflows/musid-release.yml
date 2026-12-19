@@ -302,7 +302,7 @@ jobs:
       - name: Collect the packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: "{musid-*,Rufin-setup.exe,Musid-macos-*.dmg}"
+          pattern: "{musid-*,Musid-windows-x64-setup.exe,Musid-windows-arm64-setup.exe,Musid-macos-*.dmg}"
           merge-multiple: true
           path: dist
 
@@ -311,9 +311,12 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
+          # An installer is named after the project, which keeps the name its data folder has.
           mv "dist/Rufin-$VERSION-setup.exe" "dist/Musid-$VERSION-setup.exe"
+          mv "dist/Rufin-$VERSION-arm64-setup.exe" "dist/Musid-$VERSION-arm64-setup.exe"
           expected=(
             "Musid-$VERSION-setup.exe"
+            "Musid-$VERSION-arm64-setup.exe"
             "Musid-macos-arm64.dmg"
             "Musid-macos-x86_64.dmg"
             "Musid-$VERSION-x86_64.AppImage"

@@ -44,6 +44,7 @@ import app.rufin.rufin.settings.SettingsResetButton
 import app.rufin.rufin.settings.SettingsRow
 import app.rufin.rufin.settings.SettingsReorderRows
 import app.rufin.rufin.settings.SettingsReorderItem
+import app.rufin.rufin.settings.analysisFirst
 import app.rufin.rufin.ui.Artwork
 import app.rufin.rufin.ui.rememberArtwork
 import app.rufin.rufin.ui.MediaNavigationPills
@@ -125,6 +126,7 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import app.rufin.rufin.core.AndroidBrowseRow
 import app.rufin.rufin.core.AndroidLibrary
+import app.rufin.rufin.sources.hasDocumentPicker
 import app.rufin.rufin.core.AndroidOpened
 import app.rufin.rufin.core.translate
 import kotlinx.coroutines.CancellationException
@@ -142,7 +144,7 @@ import androidx.compose.ui.semantics.setProgress
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun BrowseSortSheet(browse: BrowseConnection, onDismiss: () -> Unit, page: BrowsePage? = browse.visiblePage,
+internal fun BrowseSortSheet(browse: BrowseConnection, player: PlayerConnection, onDismiss: () -> Unit, page: BrowsePage? = browse.visiblePage,
     /** The page shows as the rows beside an opened page: Rows is its layout until Grid is picked, and the
      *  rows carry no fields to size or arrange. */
     beside: Boolean = false) {
@@ -155,6 +157,7 @@ internal fun BrowseSortSheet(browse: BrowseConnection, onDismiss: () -> Unit, pa
     val pager = rememberPagerState { tabs.size }
     val fade = remember { Animatable(1f) }
     val reduceMotion = LocalReduceMotion.current
+    val withAnalysis = analysisFirst(player)
     RufinSheet(onDismissRequest = onDismiss,
         sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))) {
         // As Mihon's: the sheet is as tall as the tab it shows, up to most of the screen.
@@ -200,7 +203,12 @@ internal fun BrowseSortSheet(browse: BrowseConnection, onDismiss: () -> Unit, pa
                         if (display.fieldChoices.isNotEmpty() && !beside) SettingsGroup(display.fieldsTitle) {
                             SettingsReorderRows(display.fieldChoices.map { SettingsReorderItem(it.id.name, it.title, it.shown, it.shown, it.canToggle) },
                                 onReorder = { _, id, target, after -> page?.reorderField(LibraryField.valueOf(id), LibraryField.valueOf(target), after) },
-                                onToggle = { id, shown -> page?.showField(LibraryField.valueOf(id), shown) })
+                                // A measured field needs analysis: while it is off, the dialog that turns it on comes first.
+                                onToggle = { id, shown ->
+                                    val field = LibraryField.valueOf(id)
+                                    val show = { page?.showField(field, shown); Unit }
+                                    if (shown && display.fieldChoices.any { it.id == field && it.measured }) withAnalysis(show) else show()
+                                })
                         }
                     }
                 }
@@ -239,7 +247,7 @@ internal fun BrowseMenuSheet(
      *  its translated label and action. */
     onRemoveFromPlaylist: Pair<String, () -> Unit>? = null,
     /** Opens a place the menu links to; the menu closes itself once it has faded over the page change. */
-    onNavigate: (Route, String, String?) -> Unit,
+    onNavigate: (Route, String) -> Unit,
     onPlayNow: ((Boolean) -> Unit)? = null,
     top: (@Composable () -> Unit)? = null,
 ) {
@@ -252,7 +260,13 @@ internal fun BrowseMenuSheet(
     var folderPicker by remember { mutableStateOf(false) }
     var pairing by remember { mutableStateOf<VideoEntry?>(null) }
     var creating by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
     val quickMix = listed.quickMix
+    val homeContext = androidx.compose.ui.platform.LocalContext.current
+    // A playlist exports to a document the person makes.
+    val documents = remember(homeContext) { homeContext.hasDocumentPicker() }
+    val homeScreenPins = remember(homeContext) { app.rufin.rufin.home.HomeShortcuts.pins(homeContext) }
+    val homeColors = app.rufin.rufin.home.WidgetColors.of(MaterialTheme.colorScheme)
     val playlistFolder = item.row.playlistFolder
     val smartPlaylist = item.row.smartPlaylist
     val folderMember = item.row.playlistFolderMember
@@ -311,7 +325,7 @@ internal fun BrowseMenuSheet(
                     val same = link.artworkIdentity?.let { it.contentEquals(item.row.artworkIdentity) } == true
                     browse.arrive(link, headerCover[0]?.takeIf { same && it.isAttached }?.boundsInWindow() ?: picture)
                     // The page changes under the menu from the tap on; the menu is gone once it has faded.
-                    onNavigate(link.route, link.title, links.sourceId)
+                    onNavigate(link.route, link.title)
                     back.launch { rise.dissolve(reduceMotion) }.invokeOnCompletion { onDismiss() }
                 }, onDismiss, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp))
             }
@@ -374,6 +388,7 @@ internal fun BrowseMenuSheet(
                 if (offered.createPlaylist) BrowseMenuAction("rufin-playlists-compact-symbolic", "Create a playlist") { creating = true }
                 if (offered.favorite) BrowseMenuAction(if (item.row.favorite) "rufin-heart-filled-symbolic" else "rufin-heart-outline-symbolic",
                     if (item.row.favorite) "Remove from Favorites" else "Add to Favorites") { browse.favorite(item); onDismiss() }
+                if (offered.export && documents) BrowseMenuAction("rufin-document-send-symbolic", "Export playlist") { exporting = true }
                 offered.folder?.let { inFolder ->
                     BrowseMenuAction("rufin-folders-symbolic", "Add to folder") { folderPicker = true }
                     if (inFolder && folderMember != null) BrowseMenuAction("rufin-list-remove-symbolic", "Remove from folder") { model.runAction {
@@ -428,6 +443,15 @@ internal fun BrowseMenuSheet(
                 if (item.row.target != null) BrowseMenuAction("rufin-info-symbolic", "Details") { details = true }
                 if (offered.pin != null) BrowseMenuAction("rufin-bookmark-symbolic",
                     if (offered.pinned) "Remove from Saved" else "Add to Saved") { browse.pin(item, !offered.pinned); onDismiss() }
+                // What can be saved, and a Quick mix entry, can sit on the launcher's home screen and play from there.
+                if ((offered.pin != null || quickMix != null) && homeScreenPins) BrowseMenuAction("rufin-insert-object-symbolic", app.rufin.rufin.core.msgid("Add to Home screen")) {
+                    val row = item.row
+                    model.runAction {
+                        app.rufin.rufin.home.HomeShortcuts.pin(homeContext, player.bridge, browse.library, row,
+                            row.station?.name ?: row.saved?.name ?: row.title, homeColors)
+                    }
+                    onDismiss()
+                }
                 if (offered.rating) {
                     MediaMenuDivider()
                     MenuRating(rating, halfStars) { value -> model.runAction {
@@ -442,7 +466,7 @@ internal fun BrowseMenuSheet(
     // Create a playlist makes one, named as the Quick mix entry, of what it lists.
     if (creating && quickMix != null) PlaylistCreateSheet(model, { creating = false; onDismiss() }, item.row.title) { name, sourceId, public ->
         val source = model.sourceOwner ?: return@PlaylistCreateSheet
-        quickMix.tracks()?.use { selection -> createPlaylist(source, sourceId, name, selection, public)?.settingsError?.let { error(it) } }
+        quickMix.tracks()?.use { selection -> createPlaylist(source, sourceId, name, selection, public, null)?.settingsError?.let { error(it) } }
         creating = false
         onDismiss()
     }
@@ -455,17 +479,13 @@ internal fun BrowseMenuSheet(
         else if (smartPlaylist != null) SmartPlaylistEditor(model, browse, { rename = false; onDismiss() }, smartPlaylist)
     }
     sharing?.let { share -> BrowseShareSheet(player, item, share) { sharing = null; onDismiss() } }
+    if (exporting) PlaylistExportDialog(model, browse.library, item.row.title, item.row.playlist?.playlistKey,
+        smartPlaylist?.smartPlaylistKey) { exporting = false; onDismiss() }
     if (delete) AlertDialog(onDismissRequest = { delete = false },
         title = { Text(translate("Delete \"{name}\"?").replace("{name}", item.row.title)) },
         confirmButton = { TextButton({ model.runAction {
-            if (playlistFolder != null) {
-                val source = model.sourceOwner ?: return@runAction
-                deletePlaylistFolder(source, playlistFolder.folderKey)
-                if ((browse.current?.route as? Route.PlaylistFolder)?.key == playlistFolder.folderKey) browse.back()
-            } else if (smartPlaylist != null) browse.library?.deleteSmartPlaylist(smartPlaylist.smartPlaylistKey)
-            else model.connectedService().runtime.value!!.getOrThrow().source().use { source ->
-                deletePlaylist(source, (item.row.route as Route.PlaylistDetail).v1)
-            }
+            deletePlaylistRows(model, browse.library, listOf(item.row))
+            if (playlistFolder != null && (browse.current?.route as? Route.PlaylistFolder)?.key == playlistFolder.folderKey) browse.back()
             delete = false
             onDismiss()
         } }) { Text(translate("Delete")) } },
@@ -812,7 +832,7 @@ internal fun PlaylistPickerSheet(
         browse.library?.let { library ->
             (selectionOf?.invoke() ?: playlistSelection(library, item!!)).use { selection ->
                 model.connectedService().runtime.value!!.getOrThrow().source().use { source ->
-                    createPlaylist(source, sourceId, name, selection, public)?.settingsError?.let { error(it) }
+                    createPlaylist(source, sourceId, name, selection, public, null)?.settingsError?.let { error(it) }
                 }
             }
         }
@@ -831,6 +851,9 @@ internal fun PlaylistCreateSheet(
     onDismiss: () -> Unit,
     /** The name it starts with. */
     initialName: String = "",
+    /** Where a playlist starts with no tracks: Next with Smart playlist on goes on to its rules, with the name, the
+     *  server and Public. */
+    smart: (suspend (String, String, Boolean?) -> Unit)? = null,
     // Name, owning source and public.
     save: suspend (String, String?, Boolean?) -> Unit,
 ) {
@@ -840,7 +863,10 @@ internal fun PlaylistCreateSheet(
     var name by remember { mutableStateOf(initialName) }
     var currentSource by remember(source?.id) { mutableStateOf(source != null) }
     var public by remember { mutableStateOf(false) }
+    var smartChosen by remember { mutableStateOf(false) }
     val supportsPublic = currentSource && source?.supportsPlaylistPublic == true
+    val offersSmart = smart != null && currentSource && source?.smartPlaylists == true
+    val makesSmart = offersSmart && smartChosen
     AlertDialog(onDismissRequest = onDismiss,
         title = { Text(translate("New Playlist")) },
         text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -856,18 +882,28 @@ internal fun PlaylistCreateSheet(
                     }
                 }))
         } },
-        // Public at the start where the owner offers it, Create at the end; Back or a tap outside dismisses it.
+        // Public and Smart playlist at the start where the owner offers them, one above the other so Create keeps
+        // its place on a phone, and Create at the end; Back or a tap outside dismisses it.
         confirmButton = { Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (supportsPublic) Row(Modifier.toggleable(public, role = Role.Switch) { public = it },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Switch(public, null)
-                Text(translate("Public"))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (supportsPublic) Row(Modifier.toggleable(public, role = Role.Switch) { public = it },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Switch(public, null)
+                    Text(translate("Public"))
+                }
+                if (offersSmart) Row(Modifier.toggleable(smartChosen, role = Role.Switch) { smartChosen = it },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Switch(smartChosen, null)
+                    Text(translate("Smart playlist"))
+                }
             }
             Spacer(Modifier.weight(1f))
             TextButton({ model.runAction {
-                save(name.trim(), source?.id?.takeIf { currentSource }, public.takeIf { supportsPublic })
-            } }, enabled = name.isNotBlank() && model.pendingActions == 0) { Text(translate("Create")) }
+                if (makesSmart) smart(name.trim(), source.id, public.takeIf { supportsPublic })
+                else save(name.trim(), source?.id?.takeIf { currentSource }, public.takeIf { supportsPublic })
+            } }, enabled = name.isNotBlank() && model.pendingActions == 0) { Text(translate(if (makesSmart) "Next" else "Create")) }
         } })
 }
 
@@ -898,7 +934,7 @@ internal class BrowseChoiceSource(
                 val page = opened ?: library.open(route, CollectionCategory.TRACKS, filter, LibraryField.TITLE, false, noFilters,
                     null, null, true).also { opened = it }
                 val count = page.count.toInt()
-                val rows = page.view.rows(offset.toULong(), params.loadSize.toUInt(), false).rows
+                val rows = page.view.rows(offset.toULong(), params.loadSize.toUInt(), null).rows
                 LoadResult.Page(items(rows), if (offset == 0) null else (offset - params.loadSize).coerceAtLeast(0),
                     if (offset + rows.size >= count) null else offset + rows.size,
                     itemsBefore = offset, itemsAfter = (count - offset - rows.size).coerceAtLeast(0))
@@ -907,4 +943,21 @@ internal class BrowseChoiceSource(
     } catch (cancelled: CancellationException) { throw cancelled }
     catch (error: Exception) { LoadResult.Error(error) }
     override fun getRefreshKey(state: PagingState<Int, BrowseItem>): Int? = state.anchorPosition
+}
+
+/** Deletes what each of [rows] is: a playlist folder, a smart playlist or a playlist. A menu and a selection both
+ *  delete through this. */
+internal suspend fun deletePlaylistRows(model: RufinConnection, library: AndroidLibrary?, rows: List<AndroidBrowseRow>) {
+    val owner = model.sourceOwner ?: return
+    model.connectedService().runtime.value!!.getOrThrow().source().use { source ->
+        rows.forEach { row ->
+            val folder = row.playlistFolder
+            val smart = row.smartPlaylist
+            when {
+                folder != null -> deletePlaylistFolder(owner, folder.folderKey)
+                smart != null -> library?.deleteSmartPlaylist(smart.smartPlaylistKey)
+                else -> (row.route as? Route.PlaylistDetail)?.let { deletePlaylist(source, it.v1) }
+            }
+        }
+    }
 }

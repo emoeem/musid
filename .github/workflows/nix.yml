@@ -21,6 +21,7 @@ on:
       - web/**
       - flake.lock
       - flake.nix
+      - android/sdk.toml
       - '!**/*.md'
   workflow_call:
     inputs:
@@ -28,6 +29,11 @@ on:
         required: true
         type: string
       upload_cache:
+        required: false
+        default: false
+        type: boolean
+      nightly:
+        description: Build the Nightly app, for both architectures
         required: false
         default: false
         type: boolean
@@ -50,15 +56,25 @@ concurrency:
 
 env:
   CACHIX_CACHE_NAME: rufin
+  PACKAGE: ${{ inputs.nightly && 'rufin-nightly' || 'rufin' }}
+  APP_ID: ${{ inputs.nightly && 'app.rufin.rufin.Nightly' || 'app.rufin.rufin' }}
 
 jobs:
   build:
-    name: Build flake
-    runs-on: ubuntu-latest
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Nightly builds fill the cache for both architectures.
+        include: ${{ fromJSON(inputs.nightly
+          && '[{"name":"Build flake","runner":"ubuntu-latest"},{"name":"Build flake aarch64","runner":"ubuntu-24.04-arm"}]'
+          || '[{"name":"Build flake","runner":"ubuntu-latest"}]') }}
+    runs-on: ${{ matrix.runner }}
 
     steps:
       - name: Validate manual build ref
-        if: github.event_name == 'workflow_dispatch'
+        # A Nightly run started by hand names the commit of master it builds.
+        if: github.event_name == 'workflow_dispatch' && !inputs.nightly
         env:
           BUILD_REF: ${{ inputs.ref }}
         run: |
@@ -116,10 +132,10 @@ jobs:
         id: build
         run: |
           set -euo pipefail
-          store_path="$(nix build .#rufin --no-link --print-out-paths --print-build-logs)"
+          store_path="$(nix build ".#$PACKAGE" --no-link --print-out-paths --print-build-logs)"
           echo "store-path=$store_path" >> "$GITHUB_OUTPUT"
 
       - name: Verify package layout
         env:
           STORE_PATH: ${{ steps.build.outputs.store-path }}
-        run: cargo run --locked -p xtask -- verify package-layout "$STORE_PATH" /
+        run: cargo run --locked -p xtask -- verify package-layout "$STORE_PATH" / "$APP_ID"

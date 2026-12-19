@@ -1,3 +1,9 @@
+//! The browser's Preferences. `POST /api/preferences` saves the settings in `SETTINGS`. Other
+//! settings have a route of their own: scrobbling (`scrobbling.rs`), the equalizer and
+//! bit-perfect playback, which checks the output first (`equalizer.rs`), stream and download
+//! quality, half stars and tag writes (`source.rs`), shortcuts (`shortcuts.rs`), outputs
+//! (`output.rs`) and the relay (here).
+
 use super::*;
 use rufin_core::runtime::CacheKind;
 use rufin_core::settings::{Settings, SettingsSection};
@@ -22,7 +28,7 @@ async fn set_iroh_relay(
     State(products): State<ProductHandles>,
     axum::Json(relay): axum::Json<rufin_core::settings::IrohRelay>,
 ) -> Result<StatusCode, Error> {
-    tokio::task::spawn_blocking(move || products.settings.set_iroh_relay(relay))
+    crate::language::blocking(move || products.settings.set_iroh_relay(relay))
         .await
         .map_err(bad_request)?
         .map_err(bad_request)?;
@@ -37,10 +43,14 @@ const SETTINGS: &[&str] = &[
     "/radio/compact_cards",
     "/release_check_interval_hours",
     "/allow_permanent_delete",
+    "/start_queue",
+    "/start_restore",
+    "/server_queue_saves",
     "/prefer_distinct_track_covers",
     "/use_sort_tags",
     "/folder_albums",
     "/split_featured_artists",
+    "/search_scope",
     "/fit_covers",
     "/external_metadata_enabled",
     "/cover_providers",
@@ -95,10 +105,10 @@ const SETTINGS: &[&str] = &[
     "/external_site_links/musicbrainz",
     "/external_site_links/server",
     "/playback/audio_output",
-    "/playback/bit_perfect_outputs",
     "/playback/transition_mode",
     "/playback/crossfade_seconds",
     "/playback/skip_same_album_crossfade",
+    "/playback/skip_silence_between_tracks",
     "/playback/playback_rate",
     "/playback/preserve_pitch",
     "/playback/show_video",
@@ -111,7 +121,7 @@ const SETTINGS: &[&str] = &[
     "/playback/loudness_normalization",
     "/playback/loudness_normalization_scope",
     "/playback/ebu_r128_target_lufs",
-    "/playback/write_ebu_r128_tags",
+    "/analysis_form",
     "/playback/volume_scale",
     "/volume_step",
     "/playback/stream_quality",
@@ -120,10 +130,11 @@ const SETTINGS: &[&str] = &[
     "/playback/stream_cache_skips_local",
     "/auto_dj_refill_threshold",
     "/auto_dj_refill_count",
-    "/override_server_recommendations",
+    "/server_recommendation_share",
     "/auto_dj_similar_artists",
     "/auto_dj_same_artist",
     "/auto_dj_skip_low_rated",
+    "/auto_dj_steady_tempo",
     "/clear_queue_includes_current",
     "/fullscreen_lyrics_visible",
     "/fullscreen_lyrics_under_cover",
@@ -135,12 +146,19 @@ const SETTINGS: &[&str] = &[
     "/fullscreen_pane_boxes",
     "/fullscreen_pane_box_opacity",
     "/fullscreen_auto_hide",
+    "/fullscreen_hide_lyrics_controls",
     "/fullscreen_auto_hide_seconds",
+    "/video_click_toggles_playback",
     "/show_downloaded_badges",
     "/download_artwork_automatically",
     "/download_lyrics_automatically",
+    "/copy_lyrics_to_downloads",
     "/private_mode",
     "/cast_proxy_enabled",
+    "/cast_network_interface",
+    "/type_to_search_enabled",
+    "/input/track_activation",
+    "/input/track_middle_click",
 ];
 
 /// The sections whose Reset the browser's Preferences show.
@@ -156,6 +174,12 @@ const SECTIONS: &[SettingsSection] = &[
     SettingsSection::AutoDj,
     SettingsSection::Behavior,
     SettingsSection::LibraryReading,
+    SettingsSection::ShortcutsPlayback,
+    SettingsSection::ShortcutsQueueAndSelection,
+    SettingsSection::ShortcutsNavigation,
+    SettingsSection::ShortcutsPlaylists,
+    SettingsSection::ShortcutsView,
+    SettingsSection::ShortcutsApp,
 ];
 
 async fn values(products: &ProductHandles) -> Result<Value, Error> {
@@ -173,6 +197,15 @@ async fn values(products: &ProductHandles) -> Result<Value, Error> {
             defaults.insert((*path).to_owned(), value.clone());
         }
     }
+    // The server share shows what it reads as, and resets to the sources' default.
+    values.insert(
+        "/server_recommendation_share".to_owned(),
+        json!(settings.server_recommendation_share()),
+    );
+    defaults.insert(
+        "/server_recommendation_share".to_owned(),
+        json!(settings.default_server_recommendation_share()),
+    );
     let sections = SECTIONS
         .iter()
         .map(|section| {
@@ -228,6 +261,7 @@ async fn values(products: &ProductHandles) -> Result<Value, Error> {
     });
     let sources = products.source.list_sources();
     let playback_rows = rufin_core::settings::playback_rows(settings.playback.clone());
+    let transition = rufin_core::settings::transition_texts(settings.playback.transition_mode);
     drop(settings);
     let blocks = products
         .settings
@@ -235,6 +269,14 @@ async fn values(products: &ProductHandles) -> Result<Value, Error> {
         .into_iter()
         .map(|row| json!({"block": row.block, "title": localization::tr(&row.title), "visible": row.visible, "can_toggle": row.can_toggle, "has_options": row.has_options, "items": row.items, "rows": row.rows}))
         .collect::<Vec<_>>();
+    // Where Search looks, and its sections as the section editor lists them.
+    let search = json!({
+        "scopes": rufin_core::settings::app::SearchScope::ALL.map(|scope| {
+            let (title, subtitle) = rufin_core::settings::presentation::search_scope_text(scope);
+            json!({"scope": scope, "title": localization::tr(title), "subtitle": localization::tr(subtitle)})
+        }),
+        "sections": products.settings.search_section_rows().into_iter().map(|row| json!({"section": row.section, "title": localization::tr(&row.title), "icon": rufin_core::settings::presentation::search_section_icon(row.section), "visible": row.visible, "can_toggle": row.can_toggle})).collect::<Vec<_>>(),
+    });
     let lyrics_providers = rufin_core::settings::ExternalLyricsProvider::all()
         .into_iter()
         .map(|provider| provider_json(json!(provider.key()), localization::tr(provider.title())))
@@ -249,6 +291,7 @@ async fn values(products: &ProductHandles) -> Result<Value, Error> {
         "/playback/crossfade_seconds": {"min": playback::MIN_CROSSFADE_SECONDS, "max": playback::MAX_CROSSFADE_SECONDS, "marks": playback::CROSSFADE_MARKS},
         "/playback/playback_rate": {"min": playback::MIN_PLAYBACK_RATE, "max": playback::MAX_PLAYBACK_RATE, "marks": playback::PLAYBACK_RATE_MARKS},
         "/playback/ebu_r128_target_lufs": {"min": playback::MIN_EBU_R128_TARGET_LUFS, "max": playback::MAX_EBU_R128_TARGET_LUFS, "marks": playback::EBU_R128_TARGET_MARKS},
+        "/server_recommendation_share": {"min": 0, "max": 100, "marks": rufin_core::settings::app::SERVER_RECOMMENDATION_SHARE_MARKS},
     });
     let server_recommendations_shown =
         rufin_core::runtime::source::shows_server_recommendations(sources.sources);
@@ -257,7 +300,7 @@ async fn values(products: &ProductHandles) -> Result<Value, Error> {
         "playlists": quick_mix.playlists.into_iter().map(quick_mix_choice).collect::<Vec<_>>(),
     });
     Ok(
-        json!({"values": values, "defaults": defaults, "sections": sections, "iroh_relay": products.settings.iroh_relay(), "stream_quality": stream_quality, "routes": routes, "home_blocks": blocks, "quick_mix": quick_mix, "providers": providers, "themes": themes, "theme_preview": rufin_core::themes::preview(), "pane_styles": rufin_core::settings::PaneStyle::ALL.map(|style| json!({"style": style, "title": localization::tr(style.title())})), "theme_errors": theme_errors, "server_recommendations_shown": server_recommendations_shown, "playback_rows": playback_rows, "ranges": ranges, "page_size": page_size, "queue_size": queue_size, "lyrics": lyrics}),
+        json!({"values": values, "defaults": defaults, "sections": sections, "iroh_relay": products.settings.iroh_relay(), "stream_quality": stream_quality, "routes": routes, "home_blocks": blocks, "search": search, "quick_mix": quick_mix, "providers": providers, "themes": themes, "theme_preview": rufin_core::themes::preview(), "pane_styles": rufin_core::settings::PaneStyle::ALL.map(|style| json!({"style": style, "title": localization::tr(style.title())})), "theme_errors": theme_errors, "server_recommendations_shown": server_recommendations_shown, "playback_rows": playback_rows, "transition": transition, "analysis": rufin_core::settings::analysis_texts(), "ranges": ranges, "page_size": page_size, "queue_size": queue_size, "lyrics": lyrics}),
     )
 }
 
@@ -415,6 +458,16 @@ enum Edit {
         /// The rows its columns stack; 0 leaves that to what it holds.
         rows: Option<u8>,
     },
+    /// A Search section shown or hidden, moved by `delta`, or dropped before or after `target`.
+    SearchSection {
+        section: library::SearchSection,
+        visible: Option<bool>,
+        #[serde(default)]
+        delta: i32,
+        target: Option<library::SearchSection>,
+        #[serde(default)]
+        after: bool,
+    },
     /// A Quick mix choice: the entry `entry` removed, or dropped before or after the entry
     /// `target`; the template `template` or the smart playlist `playlist` appended.
     QuickMix {
@@ -435,18 +488,20 @@ async fn write(
     let settings = products.settings.clone();
     let artwork = products.artwork.clone();
     let source = products.source.clone();
-    let playback = Arc::clone(&products.playback);
-    tokio::task::spawn_blocking(move || match edit {
+    // No source says where its server is on this network, as GTK tells.
+    if let Edit::Set { path, value } = &edit
+        && path == "/playback/stream_cache_skips_local"
+        && *value == json!(true)
+        && let Some(refusal) = Arc::clone(&products.playback)
+            .stream_cache_local_refusal()
+            .await
+    {
+        return Err(bad_request(refusal));
+    }
+    crate::language::blocking(move || match edit {
         Edit::Set { path, value } => {
             if !SETTINGS.contains(&path.as_str()) {
                 return Err(bad_request(format!("{path} is not a preference")));
-            }
-            // No source says where its server is on this network, as GTK tells.
-            if path == "/playback/stream_cache_skips_local"
-                && value == json!(true)
-                && let Some(refusal) = playback.stream_cache_local_refusal()
-            {
-                return Err(bad_request(refusal));
             }
             // Covers and artist images still missing are asked for again, as GTK does.
             let retry_artwork = match path.as_str() {
@@ -572,6 +627,30 @@ async fn write(
             }
             Ok(())
         }
+        Edit::SearchSection {
+            section,
+            visible,
+            delta,
+            target,
+            after,
+        } => {
+            if let Some(visible) = visible {
+                settings
+                    .set_search_section_visible(section, visible)
+                    .map_err(bad_request)?;
+            }
+            if delta != 0 {
+                settings
+                    .move_search_section(section, delta)
+                    .map_err(bad_request)?;
+            }
+            if let Some(target) = target {
+                settings
+                    .reorder_search_section(section, target, after)
+                    .map_err(bad_request)?;
+            }
+            Ok(())
+        }
         Edit::QuickMix {
             entry,
             target,
@@ -604,8 +683,7 @@ async fn write(
     Ok(json_response(StatusCode::OK, values(&products).await?))
 }
 
-const CACHES: [(&str, CacheKind); 9] = [
-    ("waveforms", CacheKind::Waveforms),
+const CACHES: [(&str, CacheKind); 8] = [
     ("loudness", CacheKind::Loudness),
     ("fingerprints", CacheKind::Fingerprints),
     ("metadata_lookups", CacheKind::MetadataLookups),

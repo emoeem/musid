@@ -1,4 +1,4 @@
-use crate::player::outputs::{default_audio_output_options, warm_audio_output_cache};
+use crate::player::outputs::warm_audio_output_cache;
 use crate::player::right_panel::build_right_panel;
 use crate::player::right_panel::{apply_sidebar_media_visibility, connect_sidebar_controls};
 use crate::player::{
@@ -58,7 +58,10 @@ pub async fn build(
     force_initial_presentation: bool,
     presented: Option<Box<dyn FnOnce()>>,
     window_bar_preview: Option<crate::shell::application::WindowBarPreview>,
-    open_requests: async_channel::Receiver<Vec<gtk::gio::File>>,
+    (open_commands, open_requests): (
+        async_channel::Sender<crate::shell::application::Opening>,
+        async_channel::Receiver<crate::shell::application::Opening>,
+    ),
 ) -> Result<(), String> {
     let appearance = Rc::new(crate::preferences::appearance::ApplicationAppearance::install());
 
@@ -85,6 +88,7 @@ pub async fn build(
         notice_title: gtk::Label,
         notice_subtitle: gtk::Label,
         notice_action: gtk::Button,
+        notice_close: gtk::Button,
         notice_progress: gtk::ProgressBar,
         secret_storage_fallback_dialog: adw::AlertDialog,
         startup_loading_host: gtk::Box,
@@ -141,11 +145,11 @@ pub async fn build(
     let RuntimeInputs {
         temporary_store,
         secret_storage_fallbacks,
-        diagnostics,
         products,
         receivers,
         release_history,
     } = inputs;
+    products.diagnostics.describe_platform(crate::platform());
     temporary_storage_banner.set_revealed(temporary_store);
     let settings_handle = std::sync::Arc::clone(&products.settings);
     let settings = settings_handle.load();
@@ -185,8 +189,10 @@ pub async fn build(
         updating_controls: Cell::new(false),
         seek_pointer_active: Cell::new(false),
         volume_persist_source: RefCell::new(None),
-        audio_output_options: RefCell::new(default_audio_output_options()),
+        audio_outputs: RefCell::new(Vec::new()),
         audio_output_refresh_running: Default::default(),
+        output_check: Default::default(),
+        output_setup: Default::default(),
         audio_output_refreshed_at: Cell::new(None),
         remote_output_options: RefCell::new(Vec::new()),
     };
@@ -238,10 +244,10 @@ pub async fn build(
         content_chrome.right_panel_slot,
         content_chrome.right_resize_handle,
     );
-    let fullscreen_player = build_fullscreen_player(&visualizer.fullscreen_area, &settings);
+    let fullscreen_player = build_fullscreen_player(&visualizer, &settings);
     topbar.host_player_buttons(&fullscreen_player.topbar);
     fullscreen_player.flight.attach(&app_root_overlay);
-    let player_controls = build_bottom_player();
+    let player_controls = build_bottom_player(&visualizer.bar_area);
     topbar.casting_host.append(&player_controls.output_button);
 
     content_row.append(&content_chrome.root);
@@ -312,7 +318,10 @@ pub async fn build(
         content_chrome.page_hold,
     );
     let player_view = PlayerDesktopWidgets {
-        video: crate::player::video_fullscreen::build_video_parts(&fullscreen_player.cover),
+        video: crate::player::video_fullscreen::build_video_parts(
+            &fullscreen_player.cover,
+            &player_controls.cover,
+        ),
         fullscreen_player,
         player_controls,
         visualizer,
@@ -325,6 +334,7 @@ pub async fn build(
             title: &notice_title,
             subtitle: &notice_subtitle,
             button: &notice_action,
+            close: &notice_close,
             progress: &notice_progress,
         },
         Rc::clone(&settings_state),
@@ -377,7 +387,6 @@ pub async fn build(
             web_controller,
             quitting,
             storage_reset,
-            diagnostics,
             appearance,
             settings: Rc::clone(&settings_state),
             navigation,
@@ -434,32 +443,68 @@ pub async fn build(
     install_sidebar_drop_feedback(&shell);
     connect_shell_actions(&shell);
     super::drop_import::install(&shell);
+    // A `rufin` command's files join the ones the desktop opens, and wait for the answer.
+    let commands = web::Local::start(
+        shell.products.clone(),
+        std::sync::Arc::new(move |request: web::OpenRequest| {
+            let open_commands = open_commands.clone();
+            Box::pin(async move {
+                let closing = || "Rufin is closing".to_owned();
+                let (answer, answered) = tokio::sync::oneshot::channel();
+                open_commands
+                    .send(crate::shell::application::Opening {
+                        files: request
+                            .files
+                            .iter()
+                            .map(|address| gtk::gio::File::for_uri(address))
+                            .collect(),
+                        command: Some((request.activation, answer)),
+                    })
+                    .await
+                    .map_err(|_| closing())?;
+                answered.await.map_err(|_| closing())?
+            })
+        }),
+    );
     let weak = Rc::downgrade(&shell);
     let open_task = gtk::glib::spawn_future_local(async move {
-        while let Ok(files) = open_requests.recv().await {
+        let _commands = commands;
+        while let Ok(opening) = open_requests.recv().await {
             let Some(shell) = weak.upgrade() else {
                 break;
             };
+            let answer = opening.command.map(|(activation, answer)| {
+                // The desktop's opens come with the window already raised; a command's do not.
+                if let Some(activation) = activation {
+                    shell.chrome.window.set_startup_id(&activation);
+                }
+                shell.chrome.application.activate();
+                answer
+            });
             // A room's invite link asks whether to join; everything else is music to play.
-            let (invites, files): (Vec<_>, Vec<_>) = files
+            let (invites, files): (Vec<_>, Vec<_>) = opening
+                .files
                 .into_iter()
                 .partition(|file| file.uri_scheme().as_deref() == Some("rufin"));
             if let Some(invite) = invites.last() {
                 shell.chrome.topbar.offer_room(&invite.uri());
             }
-            if files.is_empty() {
-                continue;
+            let mut opened = Ok(());
+            if !files.is_empty() {
+                let local = shell.products.settings.local_configuration();
+                opened = rufin_core::open::files(
+                    std::sync::Arc::clone(&shell.products.playback),
+                    &shell.products.library,
+                    local.as_ref(),
+                    files,
+                )
+                .await;
+                if let Err(error) = &opened {
+                    shell.control_feedback.show_feedback_toast(error.clone());
+                }
             }
-            let local = shell.products.settings.local_configuration();
-            if let Err(error) = rufin_core::open::files(
-                std::sync::Arc::clone(&shell.products.playback),
-                &shell.products.library,
-                local.as_ref(),
-                files,
-            )
-            .await
-            {
-                shell.control_feedback.show_feedback_toast(error);
+            if let Some(answer) = answer {
+                let _ = answer.send(opened);
             }
         }
     });
@@ -612,7 +657,10 @@ pub(crate) fn connect_transient_entry_focus_dismissal(shell: &Shell) {
     install_focus_dismissal(
         &shell.chrome.window,
         vec![
-            shell.player_ui.right_panel.queue_search.clone().upcast(),
+            shell.player_ui.right_panel.queue.search.clone().upcast(),
+            (shell.player_ui.views.fullscreen_player.queue.search)
+                .clone()
+                .upcast(),
             shell.player_ui.right_panel.lyrics_host.clone().upcast(),
             shell
                 .player_ui

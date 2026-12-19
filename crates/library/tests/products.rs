@@ -54,7 +54,11 @@ async fn radio_fills_short_album_and_track_seeds_from_the_selected_source() {
             assert_eq!(candidates, expected, "{seed:?}, variation {variation}");
         }
     }
-    sqlx::query("INSERT INTO queue_entries(track_key,rank,provenance) SELECT track_key,X'8000','\"Manual\"' FROM tracks WHERE media_uri=?1")
+    sqlx::query("INSERT OR IGNORE INTO queues(queue_key) VALUES(1)")
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO queue_entries(queue_key,entry_id,track_key,rank,provenance) SELECT 1,1,track_key,X'8000','\"Manual\"' FROM tracks WHERE media_uri=?1")
         .bind(&fixture.track_uris[1])
         .execute(&mut raw)
         .await
@@ -133,7 +137,11 @@ async fn radio_resolves_playlist_ownership_and_filters_native_recommendations() 
         .await
         .unwrap()
         .unwrap();
-    sqlx::query("INSERT INTO queue_entries(track_key,rank,provenance) SELECT track_key,X'8000','\"Manual\"' FROM tracks WHERE media_uri=?1")
+    sqlx::query("INSERT OR IGNORE INTO queues(queue_key) VALUES(1)")
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO queue_entries(queue_key,entry_id,track_key,rank,provenance) SELECT 1,1,track_key,X'8000','\"Manual\"' FROM tracks WHERE media_uri=?1")
         .bind(&fixture.track_uris[1])
         .execute(&mut raw)
         .await
@@ -172,6 +180,7 @@ async fn radio_resolves_playlist_ownership_and_filters_native_recommendations() 
         RadioSeed::Track(fixture.track_uris[0].clone()),
         RadioSeed::Album(fixture.albums[0]),
     ] {
+        let own = matches!(seed, RadioSeed::Playlist(_)).then_some(fixture.tracks[0]);
         assert!(
             fixture
                 .catalog
@@ -196,8 +205,152 @@ async fn radio_resolves_playlist_ownership_and_filters_native_recommendations() 
             .await
             .unwrap();
         result.sort();
-        assert_eq!(result, fixture.tracks[2..]);
+        // A playlist's own track comes back only to fill up.
+        assert_eq!(
+            result,
+            own.into_iter()
+                .chain(fixture.tracks[2..].iter().copied())
+                .collect::<Vec<_>>()
+        );
     }
+}
+
+/// A playlist opening on a soundtrack stored as a compilation: its "Various Artists" credit
+/// matches every other compilation, while the rest of the playlist is one band's.
+#[tokio::test]
+async fn playlist_radio_goes_by_the_whole_playlist_and_not_by_various_artists() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("library.sqlite3");
+    let catalog = library::Catalog::open(&path).await.unwrap();
+    let source = catalog
+        .reconcile_source(&library::SourceId::new("plex"), "plex", "Plex")
+        .await
+        .unwrap()
+        .source;
+    let mut observation = catalog.observe("plex").await.unwrap();
+    observation.start_observation().await.unwrap();
+    let mut batch = library::CatalogBatch::default();
+    let credit = |id: &str, name: &str| library::ArtistCredit {
+        object_id: id.into(),
+        name: name.into(),
+        ..Default::default()
+    };
+    let genre = |name: &str| library::TagReference {
+        object_id: name.to_lowercase(),
+        name: name.into(),
+        ..Default::default()
+    };
+    for (id, name) in [("various", "Various Artists"), ("band", "The Band")] {
+        batch.artists.push(library::ArtistObservation {
+            object_id: id.into(),
+            metadata: library::ArtistMetadata {
+                name: name.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    }
+    let albums = [
+        ("soundtrack", "Game Soundtrack", "various", "Soundtrack", 1),
+        ("ska-1", "Ska Compilation I", "various", "Ska", 4),
+        ("ska-2", "Ska Compilation II", "various", "Ska", 4),
+        ("band", "Band Album", "band", "Rock", 6),
+    ];
+    for (id, title, artist, tag, _) in albums {
+        let name = if artist == "band" {
+            "The Band"
+        } else {
+            "Various Artists"
+        };
+        batch.albums.push(library::AlbumObservation {
+            object_id: id.into(),
+            metadata: library::AlbumMetadata {
+                title: title.into(),
+                artist: name.into(),
+                album_artists: vec![credit(artist, name)],
+                genres: vec![genre(tag)],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    }
+    for (album, title, artist, tag, count) in albums {
+        let name = if artist == "band" {
+            "The Band"
+        } else {
+            "Various Artists"
+        };
+        for index in 0..count {
+            batch.tracks.push(library::TrackObservation {
+                object_id: format!("{album}-{index}"),
+                album_object_id: Some(album.into()),
+                metadata: library::TrackMetadata {
+                    title: format!("{title} {index}"),
+                    album: title.into(),
+                    // Plex credits a compilation's tracks to its album artist.
+                    artist: name.into(),
+                    sort_text: format!("{album} {index}"),
+                    duration_millis: 180_000,
+                    track_number: index + 1,
+                    artists: vec![credit(artist, name)],
+                    genres: vec![genre(tag)],
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        }
+    }
+    observation.apply_catalog(&batch, true).await.unwrap();
+    observation
+        .complete_source_observation(&["track", "album", "artist", "genre"], None, None)
+        .await
+        .unwrap();
+    drop(observation);
+    let mut raw = connection(&path).await;
+    let uri = |id: &'static str| {
+        sqlx::query_scalar::<_, String>("SELECT media_uri FROM tracks WHERE object_id=?1").bind(id)
+    };
+    let mut members = Vec::new();
+    for id in ["soundtrack-0", "band-0", "band-1", "band-2"] {
+        members.push(uri(id).fetch_one(&mut raw).await.unwrap());
+    }
+    let (playlist, _) = catalog
+        .create_playlist("Work", &library::MemberSelection::Uris(members.into()))
+        .await
+        .unwrap()
+        .unwrap();
+    let band_rest = sqlx::query_scalar::<_, library::TrackKey>(
+        "SELECT track_key FROM tracks WHERE object_id IN ('band-3','band-4','band-5') ORDER BY track_key",
+    )
+    .fetch_all(&mut raw)
+    .await
+    .unwrap();
+    let cancel = ReadCancellation::new();
+    for variation in [0, 1, 7, 42] {
+        let mut picks = catalog
+            .radio_candidates(
+                source,
+                RadioSeed::Playlist(playlist),
+                &[],
+                library::RadioTaste::default(),
+                &[],
+                3,
+                0,
+                variation,
+                &cancel,
+            )
+            .await
+            .unwrap();
+        picks.sort();
+        assert_eq!(picks, band_rest, "variation {variation}");
+    }
+    assert_eq!(
+        catalog
+            .radio_seed_artists(source, &RadioSeed::Playlist(playlist), &cancel)
+            .await
+            .unwrap(),
+        [("The Band".to_string(), None)]
+    );
 }
 
 #[tokio::test]
@@ -262,6 +415,228 @@ async fn radio_prefers_related_album_and_track_metadata_before_source_fill() {
     );
 }
 
+/// Adds a track by the fixture's first artist for each tempo, as its source tags it and as
+/// analysis measured it. Once the Catalog reads them, a radio of the fixture's first track,
+/// which plays at 100, holds them all equally close.
+async fn tracks_at(
+    fixture: &super::support::Fixture,
+    tempos: &[(Option<i64>, Option<f64>)],
+) -> Vec<library::TrackKey> {
+    let mut raw = connection(&fixture.path).await;
+    let mut keys = Vec::new();
+    for (tagged, measured) in tempos {
+        let name = format!("tempo-{}", keys.len());
+        let key = sqlx::query_scalar::<_, library::TrackKey>("INSERT INTO tracks(source_key,object_id,media_uri,title,sort_text,duration_millis,indexed,bpm) VALUES (?1,?2,'test:'||?2,?2,?2,200000,1,?3) RETURNING track_key")
+            .bind(fixture.source)
+            .bind(&name)
+            .bind(*tagged)
+            .fetch_one(&mut raw)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO track_links(track_key,role,position,target) VALUES (?1,0,0,?2)")
+            .bind(key)
+            .bind(fixture.artists[0])
+            .execute(&mut raw)
+            .await
+            .unwrap();
+        if let Some(measured) = measured {
+            sqlx::query("INSERT INTO track_details(track_key,audio_hash) VALUES (?1,?2)")
+                .bind(key)
+                .bind(name.as_bytes())
+                .execute(&mut raw)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO analysis(audio_hash,pass,outcome,bpm) VALUES (?1,1,0,?2)")
+                .bind(name.as_bytes())
+                .bind(*measured)
+                .execute(&mut raw)
+                .await
+                .unwrap();
+        }
+        keys.push(key);
+    }
+    keys
+}
+
+/// The first pick of each of `draws` radios of the fixture's first track, out of the added
+/// tracks.
+async fn first_picks(
+    fixture: &super::support::Fixture,
+    steady_tempo: Option<library::SteadyTempo>,
+    draws: i64,
+) -> Vec<library::TrackKey> {
+    let cancel = ReadCancellation::new();
+    let mut picks = Vec::new();
+    for variation in 0..draws {
+        picks.extend(
+            fixture
+                .catalog
+                .radio_candidates(
+                    fixture.source,
+                    RadioSeed::Track(fixture.track_uris[0].clone()),
+                    &[],
+                    library::RadioTaste {
+                        steady_tempo,
+                        ..Default::default()
+                    },
+                    &fixture.tracks[1..],
+                    1,
+                    0,
+                    variation,
+                    &cancel,
+                )
+                .await
+                .unwrap(),
+        );
+    }
+    picks
+}
+
+/// The share of `picks` that are among `tracks`.
+fn share(picks: &[library::TrackKey], tracks: &[library::TrackKey]) -> f64 {
+    picks.iter().filter(|pick| tracks.contains(pick)).count() as f64 / picks.len() as f64
+}
+
+#[tokio::test]
+async fn radio_keeps_a_steady_tempo_without_dropping_any_track() {
+    let mut fixture = fixture().await;
+    let added = tracks_at(
+        &fixture,
+        &[
+            // At the seed's tempo, twice and half it among them.
+            (Some(100), None),
+            (Some(104), None),
+            (Some(200), None),
+            (Some(50), None),
+            (None, Some(96.3)),
+            (Some(0), Some(199.0)),
+            // Far from it.
+            (Some(130), None),
+            (Some(75), None),
+            (Some(140), None),
+            (Some(150), None),
+            (Some(125), None),
+            (None, Some(67.0)),
+            // No tempo.
+            (None, None),
+            (None, None),
+            (None, None),
+            (None, None),
+            (None, None),
+            (Some(0), None),
+        ],
+    )
+    .await;
+    fixture.catalog = super::support::reopen(fixture.catalog, &fixture.path).await;
+    let (near, far, untimed) = (&added[..6], &added[6..12], &added[12..]);
+
+    let steady = first_picks(&fixture, Some(library::SteadyTempo::Seed), 3000).await;
+    let far_share = share(&steady, far);
+    assert!(
+        share(&steady, near) > far_share * 1.6,
+        "near {}, far {far_share}",
+        share(&steady, near)
+    );
+    // A far track still plays: tempo is a preference.
+    assert!(far_share > 0.15, "far {far_share}");
+    // Two of the six near tracks play at twice and half the tempo, and analysis measured
+    // two more.
+    for same in [&near[2..4], &near[4..]] {
+        assert!(
+            share(&steady, same) * 3.0 > far_share * 1.6,
+            "{}, far {far_share}",
+            share(&steady, same)
+        );
+    }
+
+    // Without it tempo makes no difference, and a track without a tempo plays as often
+    // either way.
+    let plain = first_picks(&fixture, None, 3000).await;
+    assert!(
+        (share(&plain, near) - share(&plain, far)).abs() < 0.05,
+        "near {}, far {}",
+        share(&plain, near),
+        share(&plain, far)
+    );
+    assert!(
+        (share(&steady, untimed) - share(&plain, untimed)).abs() < 0.04,
+        "steady {}, plain {}",
+        share(&steady, untimed),
+        share(&plain, untimed)
+    );
+}
+
+#[tokio::test]
+async fn radio_refill_keeps_the_tempo_the_queue_ends_at() {
+    let mut fixture = fixture().await;
+    let added = tracks_at(
+        &fixture,
+        &[
+            (Some(100), None),
+            (Some(104), None),
+            (Some(200), None),
+            (Some(96), None),
+            (Some(140), None),
+            (Some(70), None),
+            (Some(136), None),
+            (Some(280), None),
+            // What the queue ends at.
+            (Some(140), None),
+            (None, None),
+        ],
+    )
+    .await;
+    fixture.catalog = super::support::reopen(fixture.catalog, &fixture.path).await;
+    let (slow, fast, quick, untimed) = (&added[..4], &added[4..8], added[8], added[9]);
+    let mut raw = connection(&fixture.path).await;
+    sqlx::query("INSERT OR IGNORE INTO queues(queue_key) VALUES(1)")
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    // In its own order the queue ends at the quick track, and shuffled at the one without a
+    // tempo.
+    for (entry, track, rank, shuffle_rank) in [
+        (1, fixture.tracks[0], [0x40_u8], [0x80_u8]),
+        (2, untimed, [0x60], [0xa0]),
+        (3, quick, [0x80], [0x60]),
+    ] {
+        sqlx::query("INSERT INTO queue_entries(queue_key,entry_id,track_key,rank,shuffle_rank,provenance) VALUES (1,?1,?2,?3,?4,'\"Manual\"')")
+            .bind(entry)
+            .bind(track)
+            .bind(&rank[..])
+            .bind(&shuffle_rank[..])
+            .execute(&mut raw)
+            .await
+            .unwrap();
+    }
+    let after_queue = Some(library::SteadyTempo::QueueEnd);
+    // A refill plays after the queue's last track, and a radio goes by its seed.
+    for (steady_tempo, kept, other) in [
+        (after_queue, fast, slow),
+        (Some(library::SteadyTempo::Seed), slow, fast),
+    ] {
+        let picks = first_picks(&fixture, steady_tempo, 1500).await;
+        assert!(
+            share(&picks, kept) > share(&picks, other) * 1.6,
+            "{steady_tempo:?}: {}, {}",
+            share(&picks, kept),
+            share(&picks, other)
+        );
+    }
+    // Where the queue's last track has no tempo, the seed's is kept.
+    sqlx::query("UPDATE queues SET shuffled=1")
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    let picks = first_picks(&fixture, after_queue, 1500).await;
+    assert!(
+        share(&picks, slow) > share(&picks, fast) * 1.6,
+        "{}, {}",
+        share(&picks, slow),
+        share(&picks, fast)
+    );
+}
+
 #[tokio::test]
 async fn smart_playlists_exclude_known_media_until_it_is_indexed() {
     let mut fixture = fixture().await;
@@ -269,7 +644,11 @@ async fn smart_playlists_exclude_known_media_until_it_is_indexed() {
     let mut raw = connection(&fixture.path).await;
     sqlx::query("INSERT INTO tracks(media_uri,indexed,title,display_artist,display_album,duration_millis) VALUES (?1,0,COALESCE('Direct Signal',''),COALESCE('Outside Artist',''),COALESCE('Outside Album',''),COALESCE(42000,0))")
         .bind(&direct).execute(&mut raw).await.unwrap();
-    sqlx::query("INSERT INTO queue_entries(track_key,rank,provenance) SELECT track_key,X'8000','\"Manual\"' FROM tracks WHERE media_uri=?1")
+    sqlx::query("INSERT OR IGNORE INTO queues(queue_key) VALUES(1)")
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO queue_entries(queue_key,entry_id,track_key,rank,provenance) SELECT 1,1,track_key,X'8000','\"Manual\"' FROM tracks WHERE media_uri=?1")
         .bind(&direct).execute(&mut raw).await.unwrap();
     drop(raw);
     fixture.catalog = super::support::reopen(fixture.catalog, &fixture.path).await;
@@ -716,7 +1095,11 @@ async fn smart_membership_excludes_retained_queue_and_activity() {
     .execute(&mut raw)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO queue_entries(track_key,rank,provenance) SELECT track_key,X'8000','\"Manual\"' FROM tracks WHERE media_uri=?1")
+    sqlx::query("INSERT OR IGNORE INTO queues(queue_key) VALUES(1)")
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO queue_entries(queue_key,entry_id,track_key,rank,provenance) SELECT 1,1,track_key,X'8000','\"Manual\"' FROM tracks WHERE media_uri=?1")
         .bind(&queue_uri).execute(&mut raw).await.unwrap();
     sqlx::query("INSERT INTO listens(external_id,source_id,media_uri,track_title,artist_name,album_title,started_at,local_period,duration_millis,listened_millis) VALUES('retained','absent',?1,'Listened','Artist','Album',1,'1970-01',1000,1000)")
         .bind(&listen_uri).execute(&mut raw).await.unwrap();
@@ -2077,7 +2460,11 @@ async fn uri_artwork_is_identical_across_owner_projections_and_current_scopes() 
     ).bind(other).fetch_one(&mut raw).await.unwrap();
     sqlx::query("INSERT INTO listens(source_id,media_uri,track_title,artist_name,album_title,started_at,local_period,duration_millis,listened_millis,skipped) VALUES('source',?1,'Historical title','Artist','Album',100,'1970-01',42000,42000,0)")
         .bind(uri).execute(&mut raw).await.unwrap();
-    sqlx::query("INSERT INTO queue_entries(track_key,rank,provenance) SELECT track_key,X'8000','\"Manual\"' FROM tracks WHERE media_uri=?1")
+    sqlx::query("INSERT OR IGNORE INTO queues(queue_key) VALUES(1)")
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO queue_entries(queue_key,entry_id,track_key,rank,provenance) SELECT 1,1,track_key,X'8000','\"Manual\"' FROM tracks WHERE media_uri=?1")
         .bind(uri)
         .execute(&mut raw)
         .await
@@ -3458,7 +3845,12 @@ async fn home_search_and_radio_results_stay_bounded() {
     let cancel = ReadCancellation::new();
     let search = fixture
         .catalog
-        .search(fixture.source, None, &SearchRequest::new("note"), &cancel)
+        .search(
+            None,
+            &SearchRequest::new("note").in_source(Some(fixture.source)),
+            &library::SearchSection::ALL,
+            &cancel,
+        )
         .await
         .expect("cached Search");
     assert!(search.keys[0].len() >= 2);
@@ -3468,7 +3860,7 @@ async fn home_search_and_radio_results_stay_bounded() {
         let cancel = &cancel;
         async move {
             catalog
-                .search_rows(0, &keys, None, false, cancel)
+                .search_rows(library::SearchSection::Tracks, &keys, None, false, cancel)
                 .await
                 .expect("Search rows")
                 .into_iter()
@@ -3722,7 +4114,11 @@ async fn home_search_and_radio_results_stay_bounded() {
         .await
         .expect("bounded Radio candidates");
     assert_eq!(radio.len(), 3);
-    sqlx::query("INSERT INTO queue_entries(track_key,rank,provenance) SELECT track_key,X'8000','\"Manual\"' FROM tracks WHERE media_uri=?1")
+    sqlx::query("INSERT OR IGNORE INTO queues(queue_key) VALUES(1)")
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO queue_entries(queue_key,entry_id,track_key,rank,provenance) SELECT 1,1,track_key,X'8000','\"Manual\"' FROM tracks WHERE media_uri=?1")
         .bind(&fixture.track_uris[0])
         .execute(&mut raw)
         .await

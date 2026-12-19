@@ -54,10 +54,10 @@ internal fun SavedCover(library: AndroidLibrary?, saved: SavedView, size: Dp) {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun SavedFilterSheet(browse: BrowseConnection, saved: SavedView?, pin: SidebarPin?, list: SavedList, chips: List<FilterChip>,
-    onDismiss: () -> Unit) {
+    initialName: String, onDismiss: () -> Unit) {
     val library = browse.library ?: return
     val picture = remember { PictureEdit() }
-    var name by remember { mutableStateOf(saved?.name.orEmpty()) }
+    var name by remember { mutableStateOf(initialName) }
     var busy by remember { mutableStateOf(false) }
     val act: (suspend () -> Unit) -> Unit = { block -> browse.act { busy = true; try { block() } finally { busy = false } } }
     val choose = rememberPictureChooser(library, picture, act)
@@ -90,6 +90,13 @@ internal fun SavedFilterSheet(browse: BrowseConnection, saved: SavedView?, pin: 
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 chips.forEach { chip -> ChoiceChip(false, {}, label = { Text(chip.label, maxLines = 1) }) }
             }
+            // A saved list can sit on the launcher's home screen and play from there.
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val colors = app.rufin.rufin.home.WidgetColors.of(MaterialTheme.colorScheme)
+            if (saved != null && pin != null && remember(context) { app.rufin.rufin.home.HomeShortcuts.pins(context) })
+                TextButton({ act { app.rufin.rufin.home.HomeShortcuts.pinSaved(context, library, saved, colors); onDismiss() } }) {
+                    Text(translate("Add to Home screen"))
+                }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (pin != null) TextButton({ browse.pin(pin, false); onDismiss() }) { Text(translate("Remove from Saved")) }
                 Spacer(Modifier.weight(1f))

@@ -44,17 +44,23 @@ fn build_lx_status_button(shell: &Rc<Shell>) -> (gtk::Button, Rc<dyn Fn()>) {
         let source = shell.products.source.clone();
         let btn_weak = button.downgrade();
         Rc::new(move || {
-            let Some(btn) = btn_weak.upgrade() else {
-                return;
-            };
-            let state = source.musid_lx_state();
-            let active_count = state.scripts.iter().filter(|s| s.enabled).count();
-            let text = if active_count > 0 {
-                format!("{}: {active_count}", tr("LX Music Sources"))
-            } else {
-                format!("{} · {}", tr("LX Music Sources"), tr("Configure"))
-            };
-            btn.set_label(&text);
+            let source = source.clone();
+            let btn_weak = btn_weak.clone();
+            // The state is read off the main thread: the first read probes `node` and each
+            // rereads the VoiceFox folder.
+            glib::spawn_future_local(async move {
+                let state = source.musid_lx_state_async().await;
+                let Some(btn) = btn_weak.upgrade() else {
+                    return;
+                };
+                let active_count = state.scripts.iter().filter(|s| s.enabled).count();
+                let text = if active_count > 0 {
+                    format!("{}: {active_count}", tr("LX Music Sources"))
+                } else {
+                    format!("{} · {}", tr("LX Music Sources"), tr("Configure"))
+                };
+                btn.set_label(&text);
+            });
         })
     };
     refresh();
@@ -559,8 +565,14 @@ impl CatalogUi {
             let track_list_weak = track_list.downgrade();
             let title_weak = board_title_lbl.downgrade();
             let sub_weak = board_sub_lbl.downgrade();
+            let play_weak = play_all_btn.downgrade();
+            let queue_weak = queue_all_btn.downgrade();
+            let save_weak = save_board_btn.downgrade();
             let boards_state = Rc::clone(&boards_state);
+            let active_chart = Rc::clone(&active_chart);
+            let tracks_state = Rc::clone(&tracks_state);
             let board_gen = Rc::clone(&board_gen);
+            let track_gen = Rc::clone(&track_gen);
 
             Rc::new(move |provider_id: String| {
                 let Some(shell) = weak_shell.upgrade() else {
@@ -569,6 +581,22 @@ impl CatalogUi {
                 let next_gen = board_gen.get().wrapping_add(1);
                 board_gen.set(next_gen);
                 boards_state.borrow_mut().clear();
+
+                // The platform's charts no longer stand: their tracks go, a load of them still
+                // on its way lands on nothing, and the buttons wait for a chart's tracks.
+                track_gen.set(track_gen.get().wrapping_add(1));
+                active_chart.borrow_mut().take();
+                tracks_state.borrow_mut().clear();
+                for btn in [
+                    play_weak.upgrade(),
+                    queue_weak.upgrade(),
+                    save_weak.upgrade(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    btn.set_sensitive(false);
+                }
 
                 if let Some(list) = board_list_weak.upgrade() {
                     while let Some(child) = list.first_child() {
