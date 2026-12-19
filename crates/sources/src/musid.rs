@@ -60,6 +60,47 @@ const LYRICS_BUDGET: Duration = Duration::from_secs(45);
 /// How often a sync of the charts looks whether it was cancelled while a service answers.
 const CANCEL_POLL: Duration = Duration::from_millis(250);
 
+const YOUTUBE_MUSIC: &str = "youtube-music";
+/// How long what a probe of YouTube found stands: ten minutes when it answered, so one search
+/// in that time pays for it; two minutes when it did not, so a proxy switched on is noticed.
+const YOUTUBE_REACH_ANSWERED: Duration = Duration::from_secs(600);
+const YOUTUBE_REACH_SILENT: Duration = Duration::from_secs(120);
+const YOUTUBE_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+const YOUTUBE_PROBE_URL: &str = "https://www.youtube.com/";
+
+/// Whether YouTube answers from this machine.
+///
+/// The YouTube Music client of `musid-dli` fetches a visitor ID before its first request and
+/// panics when that fails, and a release build aborts on a panic: on a network where YouTube is
+/// blocked, one search would take the app down. So the client is asked nothing while YouTube
+/// stays silent; what the last probe found stands for a while.
+async fn youtube_reachable() -> bool {
+    static REACH: Mutex<Option<(bool, std::time::Instant)>> = Mutex::new(None);
+    let now = std::time::Instant::now();
+    if let Some((reachable, at)) = *REACH.lock() {
+        let stands = if reachable {
+            YOUTUBE_REACH_ANSWERED
+        } else {
+            YOUTUBE_REACH_SILENT
+        };
+        if at.elapsed() < stands {
+            return reachable;
+        }
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .connect_timeout(YOUTUBE_PROBE_TIMEOUT)
+        .timeout(YOUTUBE_PROBE_TIMEOUT)
+        .build()
+    else {
+        // Nothing here can tell: the client is left to speak for itself.
+        return true;
+    };
+    // Any answer counts, a refusal too: only a host that cannot be reached is silent.
+    let reachable = client.get(YOUTUBE_PROBE_URL).send().await.is_ok();
+    *REACH.lock() = Some((reachable, now));
+    reachable
+}
+
 /// How many of a service's charts the catalog takes on each daily refresh.
 const CHARTS_PER_PROVIDER: usize = 4;
 
@@ -1306,6 +1347,9 @@ fn build_registry(
 /// A musid source: the provider registry, bounded track sidecar store, LX custom sources, and caches.
 pub(crate) struct MusidSource {
     registry: Arc<ProviderRegistry>,
+    /// The same registry without YouTube Music, when this one has it: what a search asks while
+    /// YouTube cannot be reached (see [`Self::search_registry`]).
+    registry_without_youtube: Option<Arc<ProviderRegistry>>,
     tracks: Arc<TrackStore>,
     lx_sources: Option<Arc<crate::musid_lx::LxSourceManager>>,
     stream_cache: Arc<StreamCache>,
@@ -1318,6 +1362,7 @@ impl MusidSource {
     pub(crate) fn new(registry: Arc<ProviderRegistry>) -> Self {
         Self {
             registry,
+            registry_without_youtube: None,
             tracks: Arc::new(TrackStore::in_memory()),
             lx_sources: None,
             stream_cache: Arc::new(StreamCache::new(Duration::from_secs(900), 256)),
@@ -1328,6 +1373,7 @@ impl MusidSource {
 
     fn with_shared(
         registry: Arc<ProviderRegistry>,
+        registry_without_youtube: Option<Arc<ProviderRegistry>>,
         tracks: Arc<TrackStore>,
         stream_cache: Arc<StreamCache>,
         negative_cache: Arc<NegativeCache>,
@@ -1335,6 +1381,7 @@ impl MusidSource {
     ) -> Self {
         Self {
             registry,
+            registry_without_youtube,
             tracks,
             lx_sources: None,
             stream_cache,
@@ -1392,12 +1439,10 @@ impl MusidSource {
             max_pages: 1,
             ..Default::default()
         };
-        let found = musid_dli::search::aggregate_search_typed(
-            self.registry.as_ref(),
-            &search_query,
-            &options,
-        )
-        .await;
+        let registry = self.search_registry().await;
+        let found =
+            musid_dli::search::aggregate_search_typed(registry.as_ref(), &search_query, &options)
+                .await;
         for failure in &found.failures {
             tracing::debug!(
                 provider = %failure.provider,
@@ -1421,11 +1466,29 @@ impl MusidSource {
         })
     }
 
+    /// The registry a search asks: this source's own, or the one without YouTube Music while
+    /// YouTube cannot be reached from this machine (see [`youtube_reachable`]).
+    async fn search_registry(&self) -> Arc<ProviderRegistry> {
+        self.registry_for_reach(youtube_reachable().await)
+    }
+
+    /// `search_registry` once it is known whether YouTube answers.
+    fn registry_for_reach(&self, youtube_reachable: bool) -> Arc<ProviderRegistry> {
+        match &self.registry_without_youtube {
+            Some(without) if !youtube_reachable => Arc::clone(without),
+            _ => Arc::clone(&self.registry),
+        }
+    }
+
     async fn resolve_shared_link(&self, source_id: &str, url: &str) -> Option<LiveSearchResult> {
+        // A YouTube link is left alone while YouTube cannot be reached: resolving it would ask
+        // the client that panics there.
+        let without_youtube = !youtube_reachable().await;
         let resolvers: Vec<Arc<dyn LinkResolver>> = self
             .registry
             .provider_ids()
             .into_iter()
+            .filter(|id| !(without_youtube && id == YOUTUBE_MUSIC))
             .filter_map(|id| self.registry.link_provider(&id).cloned())
             .collect();
         if resolvers.is_empty() {
@@ -1649,12 +1712,10 @@ impl MusidSource {
                     page: 1,
                     page_size: SEARCH_PROVIDER_PAGE_SIZE,
                 };
-                let found = musid_dli::search::aggregate_search_typed(
-                    self.registry.as_ref(),
-                    &query,
-                    &options,
-                )
-                .await;
+                let registry = self.search_registry().await;
+                let found =
+                    musid_dli::search::aggregate_search_typed(registry.as_ref(), &query, &options)
+                        .await;
                 if cancelled() {
                     return Err(SourceError::Cancelled);
                 }
@@ -2116,9 +2177,9 @@ impl MusidSource {
             max_pages: 1,
             ..Default::default()
         };
+        let registry = self.search_registry().await;
         let found =
-            musid_dli::search::aggregate_search_typed(self.registry.as_ref(), &query, &options)
-                .await;
+            musid_dli::search::aggregate_search_typed(registry.as_ref(), &query, &options).await;
         if found.tracks.is_empty() {
             return Vec::new();
         }
@@ -2159,6 +2220,13 @@ impl MusidSource {
         quality: crate::AudioQuality,
     ) -> SourceResult<audio_processing::ResolvedStream> {
         let track = self.tracks.lookup(track_object_id, playable)?;
+        // A YouTube track has no stream where YouTube cannot be reached, and asking for one
+        // would take the app down (see `youtube_reachable`).
+        if track.id.provider == YOUTUBE_MUSIC && !youtube_reachable().await {
+            return Err(SourceError::Network(
+                "YouTube Music cannot be reached from this network".into(),
+            ));
+        }
         let options = ResolveOptions {
             quality: musid_quality(quality),
         };
@@ -2302,6 +2370,12 @@ impl MusidSource {
             return Ok(cached.and_then(lyrics_bundle_of));
         }
 
+        // As for a stream: lyrics of a YouTube track are not asked for where YouTube is silent.
+        if track.id.provider == YOUTUBE_MUSIC && !youtube_reachable().await {
+            return Err(SourceError::Network(
+                "YouTube Music cannot be reached from this network".into(),
+            ));
+        }
         let mut saw_transient_error = false;
         let mut depends_on_account = false;
         if let Some(provider) = self.registry.lyrics_provider(&track.id.provider) {
@@ -3616,8 +3690,16 @@ fn build_runtime_source(disabled_providers: &[String]) -> MusidSource {
         runtime.youtube_dir.as_deref(),
         disabled_providers,
     );
+    // Only a registry that has YouTube Music needs one without it.
+    let keeps_youtube = !disabled_providers.iter().any(|id| id == YOUTUBE_MUSIC);
+    let registry_without_youtube = runtime
+        .youtube_dir
+        .as_ref()
+        .filter(|_| keeps_youtube)
+        .map(|_| build_registry(&runtime.sessions, None, disabled_providers));
     MusidSource::with_shared(
         registry,
+        registry_without_youtube,
         Arc::clone(&runtime.tracks),
         Arc::clone(&runtime.stream_cache),
         Arc::clone(&runtime.negative_cache),
@@ -4739,6 +4821,7 @@ mod integration_tests {
         let track_store = Arc::new(TrackStore::open(Some(tracks_file.clone())));
         let musid = MusidSource::with_shared(
             Arc::new(reg),
+            None,
             Arc::clone(&track_store),
             Arc::new(StreamCache::new(Duration::from_secs(900), 128)),
             Arc::new(NegativeCache::new(NegativeTtlPolicy::standard(), 128)),
@@ -4810,6 +4893,33 @@ mod integration_tests {
         assert_eq!(
             restored.extra.get("SQFileHash").map(String::as_str),
             Some("FALLBACK_FLAC_HASH")
+        );
+    }
+}
+
+#[cfg(test)]
+mod youtube_reach {
+    use super::*;
+
+    #[test]
+    fn a_search_leaves_youtube_music_out_while_youtube_is_silent() {
+        let own = registry();
+        let without = registry();
+        // A source without YouTube Music asks its own registry whatever YouTube does.
+        let source = MusidSource::new(Arc::clone(&own));
+        assert!(Arc::ptr_eq(&source.registry_for_reach(false), &own));
+
+        let source = MusidSource {
+            registry_without_youtube: Some(Arc::clone(&without)),
+            ..MusidSource::new(Arc::clone(&own))
+        };
+        assert!(
+            Arc::ptr_eq(&source.registry_for_reach(true), &own),
+            "a YouTube that answers is asked"
+        );
+        assert!(
+            Arc::ptr_eq(&source.registry_for_reach(false), &without),
+            "a YouTube that is silent is left out"
         );
     }
 }
