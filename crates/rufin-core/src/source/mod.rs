@@ -5307,38 +5307,6 @@ impl SourceOwner {
             .map_err(|error| SourceError::Other(error.to_string()))?
     }
 
-    async fn active_or_provisioned_musid_client(
-        &self,
-    ) -> sources::SourceResult<Arc<sources::Source>> {
-        let find_musid_id = || {
-            let configured = self.list_sources();
-            configured
-                .selected_source_id
-                .as_ref()
-                .and_then(|sel| {
-                    configured
-                        .sources
-                        .iter()
-                        .find(|s| &s.id == sel && s.kind == "musid")
-                })
-                .or_else(|| configured.sources.iter().find(|s| s.kind == "musid"))
-                .map(|s| s.id.clone())
-        };
-        let source_id = match find_musid_id() {
-            Some(id) => id,
-            None => {
-                self.save_musid(None, String::new(), sources::MusidSettingsInput::default())
-                    .await?;
-                find_musid_id().ok_or_else(|| {
-                    SourceError::InvalidConfig("Could not initialize musid source".into())
-                })?
-            }
-        };
-        self.cached_client(&source_id).ok_or_else(|| {
-            SourceError::InvalidConfig("musid source client is not ready yet".into())
-        })
-    }
-
     pub async fn musid_chart_tracks(
         &self,
         provider_id: String,
@@ -5393,6 +5361,42 @@ impl SourceOwner {
             .await
             .map_err(|error| SourceError::Other(error.to_string()))?
             .map_err(SourceError::Other)
+    }
+}
+
+impl SourceOwner {
+    // Outside the block exported to Android: UniFFI exports every function of such a block,
+    // and the client it returns is not a type that crosses the FFI.
+    async fn active_or_provisioned_musid_client(
+        &self,
+    ) -> sources::SourceResult<Arc<sources::Source>> {
+        let find_musid_id = || {
+            let configured = self.list_sources();
+            configured
+                .selected_source_id
+                .as_ref()
+                .and_then(|sel| {
+                    configured
+                        .sources
+                        .iter()
+                        .find(|s| &s.id == sel && s.kind == "musid")
+                })
+                .or_else(|| configured.sources.iter().find(|s| s.kind == "musid"))
+                .map(|s| s.id.clone())
+        };
+        let source_id = match find_musid_id() {
+            Some(id) => id,
+            None => {
+                self.save_musid(None, String::new(), sources::MusidSettingsInput::default())
+                    .await?;
+                find_musid_id().ok_or_else(|| {
+                    SourceError::InvalidConfig("Could not initialize musid source".into())
+                })?
+            }
+        };
+        self.cached_client(&source_id).ok_or_else(|| {
+            SourceError::InvalidConfig("musid source client is not ready yet".into())
+        })
     }
 }
 
