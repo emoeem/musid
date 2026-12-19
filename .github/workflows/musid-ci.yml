@@ -79,7 +79,10 @@ jobs:
           bash -n packaging/aur/musid/PKGBUILD.template
           command -v shellcheck >/dev/null && shellcheck packaging/linux/*.sh packaging/linux/*/*.sh || true
 
-      - name: Check the pruned Linux workspace still resolves frozen
+      # A fresh container has no registry index, and --frozen may not download one, so the
+      # check reads --locked: the index is fetched, and a lockfile that would have to change
+      # still fails.
+      - name: Check the pruned Linux workspace still resolves without changing its lockfile
         run: |
           set -euo pipefail
           docker run --rm -v "$PWD:/src" registry.fedoraproject.org/fedora-minimal:45 bash -c '
@@ -88,5 +91,7 @@ jobs:
             cd /src
             cp packaging/linux/Cargo.toml Cargo.toml
             cp packaging/linux/Cargo.lock Cargo.lock
-            cargo metadata --format-version 1 --frozen >/dev/null'
+            before=$(sha256sum Cargo.lock)
+            cargo metadata --format-version 1 --locked >/dev/null
+            [ "$before" = "$(sha256sum Cargo.lock)" ]'
           git checkout -- Cargo.toml Cargo.lock
