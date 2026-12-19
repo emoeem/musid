@@ -15,6 +15,7 @@ publish.workspace = true
 bindings = ["dep:uniffi", "library/bindings"]
 
 [dependencies]
+app-identity.workspace = true
 musid-dli.workspace = true
 audio-processing.workspace = true
 uniffi = { workspace = true, optional = true }
@@ -41,6 +42,7 @@ md5_digest.workspace = true
 notify.workspace = true
 playback.workspace = true
 percent-encoding.workspace = true
+qrcode.workspace = true
 quick-xml.workspace = true
 reqwest = { workspace = true, features = ["json", "stream", "form", "query", "multipart"] }
 sha2.workspace = true

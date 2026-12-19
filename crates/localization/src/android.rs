@@ -26,10 +26,12 @@ pub fn install_catalogs(catalogs: &[&str]) -> Result<HashMap<String, String>, St
         .iter()
         .rev()
         .flat_map(|catalog| {
-            catalog
-                .index()
-                .keys()
-                .map(|message| (message.clone(), catalog.gettext(message).to_owned()))
+            catalog.index().keys().map(|message| {
+                (
+                    message.clone(),
+                    super::with_product_name(catalog.gettext(message).to_owned()),
+                )
+            })
         })
         .collect();
     *CATALOGS
@@ -40,22 +42,24 @@ pub fn install_catalogs(catalogs: &[&str]) -> Result<HashMap<String, String>, St
 
 pub fn tr(message: &str) -> String {
     let catalogs = CATALOGS.read().expect("translation catalogs lock poisoned");
-    catalogs
+    let text = catalogs
         .iter()
         .find(|catalog| catalog.index().contains_key(message))
         .map_or(message, |catalog| catalog.gettext(message))
-        .to_owned()
+        .to_owned();
+    super::with_product_name(text)
 }
 
 pub fn trn(singular: &str, plural: &str, count: u64) -> String {
     let count = count.min(u64::from(u32::MAX)) as usize;
     let catalogs = CATALOGS.read().expect("translation catalogs lock poisoned");
-    catalogs
+    let text = catalogs
         .iter()
         .find(|catalog| catalog.index().contains_key(singular))
         .map_or_else(
             || if count == 1 { singular } else { plural },
             |catalog| catalog.ngettext(singular, plural, count),
         )
-        .to_owned()
+        .to_owned();
+    super::with_product_name(text)
 }

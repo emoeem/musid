@@ -73,6 +73,11 @@
     "GET /api/appearance": "The app's theme and colors, and grids: whether covers mark favorites (favorite_badges), show ratings (star_ratings) and show whole inside their frames (fit_covers); and whether Reduce motion is on (reduce_motion).",
     "POST /api/sources": "Connect, save and select a source, then scan its music in the background. Returns the source ID after selection. Follow /api/sources/events for scan progress. See source_setup for examples.",
     "PATCH /api/sources": "Change source settings. See source_update for examples.",
+    "GET /api/sources/musid/providers": "List compiled-in musid streaming services and their current login states as {providers:[{info:{id,name,supports_qr_login,supports_cookie_login,supports_charts},login}]}",
+    "POST /api/sources/musid/qr/start": "Start a musid QR login session for {provider_id}. Returns {provider_id,key,url,expires_in,png_data_url}.",
+    "POST /api/sources/musid/qr/poll": "Poll a musid QR login session with {provider_id,key}. Returns {state,message,user_name}.",
+    "POST /api/sources/musid/cookies": "Import browser Cookie header pairs for a musid service with {provider_id,cookies}.",
+    "POST /api/sources/musid/logout": "Sign out of a musid service with {provider_id}.",
     "POST /api/sources/local": {
       "paths": [
         "/path/to/music"
@@ -446,9 +451,11 @@
     },
     "plex": "{type: plex, data: {name,login,profile_id,server,address_override:null,trust_invalid_cert:false}}",
     "emby_connect": "{type: emby_connect, data: {server: a server from the login result,source_name:null}}",
-    "jellyfin_quick_connect": "{type: jellyfin_quick_connect, data: {login: the completed login result,source_name:null}}"
+    "jellyfin_quick_connect": "{type: jellyfin_quick_connect, data: {login: the completed login result,source_name:null}}",
+    "musid": "{type: musid, data: {name: \"musid\", settings: {disabled_providers: []}}}"
   },
   "source_update": {
+    "musid": "{type: musid, data: {source_id, name: \"musid\", settings: {disabled_providers: []}}}",
     "local": {
       "type": "local",
       "data": {

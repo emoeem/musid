@@ -816,13 +816,13 @@ impl ConnectedSource {
     }
 
     /// A musid source, which has no credential to carry.
-    pub(crate) fn musid(configuration: SourceConfiguration) -> Self {
+    pub(crate) fn musid_with(
+        configuration: SourceConfiguration,
+        source: crate::musid::MusidSource,
+    ) -> Self {
         let source_id = configuration.source_id.clone();
         Self {
-            source: Source::new(
-                source_id,
-                Implementation::Musid(crate::musid::MusidSource::new(crate::musid::registry())),
-            ),
+            source: Source::new(source_id, Implementation::Musid(source)),
             configuration,
             credential: None,
         }
@@ -1165,7 +1165,9 @@ impl Source {
                 authentication,
                 credentials,
             } => crate::subsonic::connect(source_id, kind, authentication, credentials).await,
-            SourceSetup::Musid { name } => crate::musid::connect(source_id, name),
+            SourceSetup::Musid { name, settings } => {
+                crate::musid::connect(source_id, name, settings)
+            }
         }
     }
 
@@ -1255,19 +1257,8 @@ impl Source {
                 crate::subsonic::edit(current, current_credential, authentication, credentials)
                     .await
             }
-            SourceSettingsChange::Musid { name, .. } => {
-                let name = name.trim();
-                if name.is_empty() {
-                    return Err(SourceError::InvalidConfig("A source needs a name".into()));
-                }
-                Ok(if name == current.name {
-                    SourceEditResult::Unchanged
-                } else {
-                    SourceEditResult::ConfigurationOnly(SourceConfiguration {
-                        name: name.into(),
-                        ..current
-                    })
-                })
+            SourceSettingsChange::Musid { name, settings, .. } => {
+                crate::musid::edit(current, name, settings)
             }
             SourceSettingsChange::Peer { name, .. } => {
                 let name = name.trim();
@@ -1555,23 +1546,28 @@ impl Source {
                 // Home. The charts are the whole of what musid publishes, so collecting
                 // them is a completed listing and earns the sync time that follows.
                 Implementation::Musid(source) => {
-                    let charts = source.charts(source_id, &report, &cancelled_fn).await?;
+                    let mut charts = source.charts(source_id, &report, &cancelled_fn).await?;
+                    let existing_playlists = catalog
+                        .source_playlist_object_ids(
+                            changes.source,
+                            &library::ReadCancellation::new(),
+                        )
+                        .await
+                        .unwrap_or_default();
+                    source
+                        .refresh_imported_playlists(source_id, &existing_playlists, &mut charts)
+                        .await;
+                    let partial = self.unheld_collections(catalog, &charts.batch);
                     changes.apply_catalog(&charts.batch, true).await?;
-                    // A chart is the service's own ranked shelf, so each one is
-                    // held as a playlist the source owns: its tracks arrive in
-                    // the batch above, and its order arrives here. A chart the
-                    // service stops publishing falls out of the listing and is
-                    // hidden by the completion below.
+                    self.partial
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .extend(partial);
                     for shelf in &charts.shelves {
                         changes
                             .write_source_playlist_page(&shelf.object_id, 0, &shelf.entries, true)
                             .await?;
                     }
-                    // A chart the services no longer publish is a shelf that
-                    // should go, and only a completion over the playlist kind
-                    // hides it. It is skipped when this sync heard from no
-                    // service at all: an outage is not a reason to empty the
-                    // playlists the listener can still play from cache.
                     if charts.listed {
                         changes
                             .complete_source_observation(&["playlist"], None, None)
@@ -1679,7 +1675,11 @@ impl Source {
                         .encoding()
                         .map_or(AudioQuality::Original, AudioQuality::Transcoded);
                     source
-                        .resolve_stream(&self.track_object_id(&playable.media_uri)?, quality)
+                        .resolve_stream(
+                            &self.track_object_id(&playable.media_uri)?,
+                            Some(playable),
+                            quality,
+                        )
                         .await
                 }
             }
@@ -1813,27 +1813,28 @@ impl Source {
                 changes.start_observation().await?;
                 let source_id = self.source_id.as_str();
                 let folder_id = music_folder.map(|(_, id)| id);
-                let (batch, more) = match &self.implementation {
+                let (batch, shelves, more) = match &self.implementation {
                     Implementation::Plex(source) => {
-                        source
+                        let (batch, more) = source
                             .live_search(source_id, query, offsets, folder_id)
-                            .await?
+                            .await?;
+                        (batch, Vec::new(), more)
                     }
                     Implementation::JellyfinEmby(source) => {
-                        source
+                        let (batch, more) = source
                             .live_search(source_id, query, offsets, folder_id)
-                            .await?
+                            .await?;
+                        (batch, Vec::new(), more)
                     }
                     Implementation::OpenSubsonic(source) => {
-                        source
+                        let (batch, more) = source
                             .live_search(source_id, query, offsets, folder_id)
-                            .await?
+                            .await?;
+                        (batch, Vec::new(), more)
                     }
-                    // musid searches every service it holds at once and names no music
-                    // folder: `offsets` and `folder_id` are the parts of this contract it
-                    // cannot honour, and `musid::MusidSource::live_search` answers them.
                     Implementation::Musid(source) => {
-                        source.live_search(source_id, query, offsets).await?
+                        let found = source.live_search(source_id, query, offsets).await?;
+                        (found.batch, found.shelves, found.more)
                     }
                     _ => return Err(SourceError::InvalidRequest("File Search is Catalog-owned")),
                 };
@@ -1857,6 +1858,11 @@ impl Source {
                 }
                 let partial = self.unheld_collections(catalog, &batch);
                 changes.apply_catalog(&(batch), true).await?;
+                for shelf in &shelves {
+                    changes
+                        .write_source_playlist_page(&shelf.object_id, 0, &shelf.entries, true)
+                        .await?;
+                }
                 self.partial
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1872,6 +1878,94 @@ impl Source {
                     )
                     .await?;
                 Ok(SearchPage { keys, more })
+            })
+            .await
+        })
+        .await
+    }
+
+    /// Loads all tracks of one musid leaderboard / chart and admits them into `catalog`
+    /// (optionally persisting the chart as a library playlist shelf).
+    pub async fn musid_chart_tracks(
+        &self,
+        catalog: &Catalog,
+        provider_id: &str,
+        chart_id: &str,
+        save_title: Option<&str>,
+    ) -> SourceResult<Vec<crate::MusidBrowseTrack>> {
+        let Implementation::Musid(source) = &self.implementation else {
+            return Err(SourceError::InvalidRequest("Source is not musid"));
+        };
+        self.reach(async {
+            self.catalog_operation(catalog, async |changes| {
+                changes.start_observation().await?;
+                let (batch, shelf, rows) = source
+                    .fetch_chart_tracks_batch(
+                        self.source_id.as_str(),
+                        provider_id,
+                        chart_id,
+                        save_title,
+                    )
+                    .await?;
+                if self.is_retired() {
+                    return Err(SourceError::Cancelled);
+                }
+                let partial = self.unheld_collections(catalog, &batch);
+                changes.apply_catalog(&batch, true).await?;
+                if let Some(ref shelf) = shelf {
+                    changes
+                        .write_source_playlist_page(&shelf.object_id, 0, &shelf.entries, true)
+                        .await?;
+                }
+                self.partial
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .extend(partial);
+                Ok(rows)
+            })
+            .await
+        })
+        .await
+    }
+
+    /// Loads all tracks of one musid public playlist and admits them into `catalog`
+    /// (optionally persisting the playlist into the user's Library Playlists).
+    pub async fn musid_playlist_tracks(
+        &self,
+        catalog: &Catalog,
+        provider_id: &str,
+        playlist_id: &str,
+        save_meta: Option<(&str, Option<&str>)>,
+    ) -> SourceResult<Vec<crate::MusidBrowseTrack>> {
+        let Implementation::Musid(source) = &self.implementation else {
+            return Err(SourceError::InvalidRequest("Source is not musid"));
+        };
+        self.reach(async {
+            self.catalog_operation(catalog, async |changes| {
+                changes.start_observation().await?;
+                let (batch, shelf, rows) = source
+                    .fetch_playlist_tracks_batch(
+                        self.source_id.as_str(),
+                        provider_id,
+                        playlist_id,
+                        save_meta,
+                    )
+                    .await?;
+                if self.is_retired() {
+                    return Err(SourceError::Cancelled);
+                }
+                let partial = self.unheld_collections(catalog, &batch);
+                changes.apply_catalog(&batch, true).await?;
+                if let Some(ref shelf) = shelf {
+                    changes
+                        .write_source_playlist_page(&shelf.object_id, 0, &shelf.entries, true)
+                        .await?;
+                }
+                self.partial
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .extend(partial);
+                Ok(rows)
             })
             .await
         })
@@ -2116,13 +2210,11 @@ impl Source {
             Implementation::OpenSubsonic(source) => {
                 source.lyrics(&self.track_object_id(media_uri)?).await
             }
-            // musid answers lyrics for the tracks it found, when the service behind the hit
-            // has them. `track_of` rebuilds the id; the text is LRC, which is what the source
-            // returns it as.
-            Implementation::Musid(source) => source
-                .lyrics(&self.track_object_id(media_uri)?)
-                .await
-                .map(|text| text.and_then(native_text)),
+            Implementation::Musid(source) => {
+                source
+                    .lyrics(catalog, media_uri, &self.track_object_id(media_uri)?)
+                    .await
+            }
             // The owner's source lyrics arrive with its observations.
             Implementation::Peer(_) => Err(SourceError::NotFound),
         }
@@ -3005,12 +3097,14 @@ impl Source {
                             .acquire_collection(changes, &collection, false, &|| self.is_retired())
                             .await?
                     }
+                    Implementation::Musid(source) => {
+                        source
+                            .acquire_collection(changes, &collection, &|| self.is_retired())
+                            .await?
+                    }
                     Implementation::Local(_)
                     | Implementation::Files(_)
-                    | Implementation::Peer(_)
-                    // A musid hit names an album the services behind it hold, but there is
-                    // no collection to fetch: the album's tracks come back from a search.
-                    | Implementation::Musid(_) => {}
+                    | Implementation::Peer(_) => {}
                 }
                 Ok::<_, SourceError>(())
             })

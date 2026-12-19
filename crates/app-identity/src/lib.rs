@@ -6,10 +6,10 @@ use std::sync::OnceLock;
 use directories::ProjectDirs;
 
 pub const STABLE_APP_ID: &str = "app.rufin.rufin";
-pub const STABLE_DISPLAY_NAME: &str = "Rufin";
+pub const STABLE_DISPLAY_NAME: &str = "Musid";
 pub const STABLE_PROJECT_NAME: &str = "Rufin";
 pub const DEVELOPMENT_APP_ID: &str = "app.rufin.rufin.Devel";
-pub const DEVELOPMENT_DISPLAY_NAME: &str = "Rufin (Development)";
+pub const DEVELOPMENT_DISPLAY_NAME: &str = "Musid (Development)";
 
 #[cfg(feature = "development")]
 pub const APP_ID: &str = DEVELOPMENT_APP_ID;

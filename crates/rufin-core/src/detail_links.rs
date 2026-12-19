@@ -51,9 +51,7 @@ pub fn source_link(source: &sources::SourceConfiguration, media_uri: &str) -> Op
         SourceKind::Navidrome => msgid("Open on Navidrome"),
         SourceKind::Subsonic => msgid("Open on server"),
         SourceKind::Peer => return None,
-        // A musid track is a search hit with no page to open: the services behind it
-        // each have their own address, and the hit carries none of them.
-        SourceKind::Musid => return None,
+        SourceKind::Musid => msgid("Open on service"),
     };
     Some(DetailLink {
         title,

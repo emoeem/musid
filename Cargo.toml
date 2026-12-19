@@ -3,19 +3,19 @@ members = ["crates/*", "xtask"]
 resolver = "3"
 
 [workspace.package]
-version = "0.21.0"
+version = "0.1.0"
 authors = ["screwy <me@screwy.dev>"]
 edition = "2024"
 license = "GPL-3.0-or-later"
 rust-version = "1.96"
-description = "Native music player for Jellyfin, Navidrome/OpenSubsonic, Plex, and Emby servers;  local folders,  WebDAV including a direct Nextcloud browser login path, Samba and NAS shares."
-repository = "https://github.com/rufin-app/rufin"
+description = "Musid: multi-source streaming and local music player built on Rufin, with aggregated search, charts and playlists"
+repository = "https://github.com/emoeem/rufin"
 readme = "README.md"
 publish = false
 
 # `release prepare` writes it; Gradle and F-Droid read it.
 [workspace.metadata.android]
-version-code = 21000
+version-code = 1000
 
 [workspace.dependencies]
 uniffi = "0.32"
@@ -33,7 +33,7 @@ localization = { path = "crates/localization" }
 # to review, not a silent upgrade.
 musid-dli = { version = "=0.2.2", default-features = false, features = [
     "local", "local-cover", "local-watch", "lyrics", "lyrics-cache",
-    "download", "stream-semantics", "artwork",
+    "download", "stream-semantics", "artwork", "session-file",
     "source-netease", "source-qqmusic", "source-kugou", "source-kuwo",
     "source-migu", "source-bilibili", "source-youtube-music",
     "source-jamendo", "source-apple", "source-fivesing", "source-qianqian", "source-joox",
@@ -137,6 +137,7 @@ objc2-media-player = { version = "0.3.2", default-features = false, features = [
 ] }
 oo7 = "0.6.0"
 percent-encoding = "2.3.2"
+qrcode = { version = "0.15", default-features = false }
 quick-xml = { version = "0.42", features = ["async-tokio"] }
 pulldown-cmark = { version = "0.13.0", default-features = false }
 smb = { version = "=0.12.1", default-features = false, features = ["multi_threaded", "sign", "encrypt"] }

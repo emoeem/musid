@@ -86,6 +86,8 @@ pub(super) fn token(
         "page" => None,
         "home" => Some(Route::Home),
         "stations" => Some(Route::Radio),
+        "charts" => Some(Route::Charts),
+        "discover_playlists" => Some(Route::DiscoverPlaylists),
         "tracks" if favorites => Some(Route::Favorites),
         "tracks" => Some(Route::Tracks),
         "albums" => Some(Route::Albums),
@@ -675,6 +677,8 @@ pub(super) fn section(route: &Route) -> &'static str {
         | Route::SmartPlaylistDetail(_)
         | Route::PlaylistFolder { smart: true, .. } => "SmartPlaylists",
         Route::Radio => "Radio",
+        Route::Charts => "Charts",
+        Route::DiscoverPlaylists => "DiscoverPlaylists",
         _ => "Tracks",
     }
 }

@@ -961,18 +961,19 @@ pub(super) fn configure_queue_columns(
                 LibraryField::Year => queue_year_column(shell),
                 _ => queue_text_column(shell, *field),
             };
-            let width = if key == LibraryListKey::FullscreenTracks {
-                crate::widgets::library_fields::column_fit_width(
-                    *field,
-                    crate::widgets::library_fields::column_width(*field),
-                )
-            } else if *field == LibraryField::Tools {
-                crate::widgets::recycled_cells::ROW_ACTIONS_WIDTH
-            } else if *field == LibraryField::Year {
-                62
-            } else {
-                crate::widgets::library_fields::column_width(*field)
-            };
+            let width =
+                if key == LibraryListKey::FullscreenTracks || *field == LibraryField::TitleMerged {
+                    crate::widgets::library_fields::column_fit_width(
+                        *field,
+                        crate::widgets::library_fields::column_width(*field),
+                    )
+                } else if *field == LibraryField::Tools {
+                    crate::widgets::recycled_cells::ROW_ACTIONS_WIDTH
+                } else if *field == LibraryField::Year {
+                    62
+                } else {
+                    crate::widgets::library_fields::column_width(*field)
+                };
             table.append_column(&column);
             (column, width)
         })

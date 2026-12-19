@@ -95,7 +95,7 @@ msgstr ""
 
 msgid ""
 "If Discord is not installed as a flatpak, you need to give socket access to "
-"Rufin. If it is installed as a flatpak, this is not needed."
+"Musid. If it is installed as a flatpak, this is not needed."
 msgstr ""
 
 msgid ""
@@ -104,7 +104,7 @@ msgid ""
 msgstr ""
 
 msgid ""
-"Listens from Rufin, ListenBrainz or Last.fm, or play counts from other "
+"Listens from Musid, ListenBrainz or Last.fm, or play counts from other "
 "players"
 msgstr ""
 
@@ -122,7 +122,7 @@ msgid "No results ¯\\_(°╭╮°)_/¯"
 msgstr "沒有結果 302257\\_(302260342225255342225256302260)_/302257"
 
 msgid ""
-"No secret service found. Rufin will use a file to store its credentials. "
+"No secret service found. Musid will use a file to store its credentials. "
 "Cancelling will not save credentials at all."
 msgstr ""
 
@@ -130,7 +130,7 @@ msgstr ""
 msgid ""
 "No secret service found. You might have a secret service but the portal can "
 "be broken, you can check {link_start}this issue{link_end} to fix it, "
-"otherwise Rufin will use a file to store its credentials. Cancelling will "
+"otherwise Musid will use a file to store its credentials. Cancelling will "
 "not save credentials at all."
 msgstr ""
 
@@ -144,7 +144,7 @@ msgid ""
 msgstr ""
 
 msgid ""
-"Open Rufin Connect on another device, connect via Join button or by copying "
+"Open Musid Connect on another device, connect via Join button or by copying "
 "invitation code"
 msgstr ""
 
@@ -163,17 +163,17 @@ msgid ""
 msgstr ""
 
 msgid ""
-"Remove all Rufin data and settings except saved connections and credentials? "
-"Rufin will restart after clearing the data."
+"Remove all Musid data and settings except saved connections and credentials? "
+"Musid will restart after clearing the data."
 msgstr ""
 
 msgid ""
-"Remove all Rufin data, settings and saved logins? Rufin will restart after "
+"Remove all Musid data, settings and saved logins? Musid will restart after "
 "clearing the data."
 msgstr ""
 
 msgid ""
-"Remove everything Rufin keeps about Local, including its favorites, ratings "
+"Remove everything Musid keeps about Local, including its favorites, ratings "
 "and lyrics? Your music files will not be deleted."
 msgstr ""
 
@@ -204,7 +204,7 @@ msgid ""
 msgstr "透過此裝置路由伺服器媒體，而非將來源網址提供給渲染器"
 
 msgid ""
-"Rufin asks these services about the music you play. All of this can be "
+"Musid asks these services about the music you play. All of this can be "
 "changed later in Preferences."
 msgstr ""
 
@@ -228,7 +228,7 @@ msgid ""
 msgstr ""
 
 msgid ""
-"Temporary library storage is in use. Changes may be lost when Rufin closes."
+"Temporary library storage is in use. Changes may be lost when Musid closes."
 msgstr ""
 
 msgid ""
@@ -237,7 +237,7 @@ msgid ""
 msgstr "感謝您使用 Rufin！如果遇到問題或有任何建議，請在 GitHub 上建立 issue。"
 
 msgid ""
-"This is a fallback artwork Rufin uses, do you want to set this as the item "
+"This is a fallback artwork Musid uses, do you want to set this as the item "
 "artwork?"
 msgstr ""
 
@@ -1100,7 +1100,7 @@ msgstr[0] "套用變更到 {count} 個曲目"
 msgid "Changes apply to {count} tracks"
 msgstr "套用變更到 {count} 個曲目"
 
-msgid "Changes take effect after restarting Rufin"
+msgid "Changes take effect after restarting Musid"
 msgstr ""
 
 #, fuzzy
@@ -2197,7 +2197,7 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Connect"
-msgid "Enable Rufin Connect"
+msgid "Enable Musid Connect"
 msgstr "連接"
 
 msgid "Enable automatic backups"
@@ -2361,7 +2361,7 @@ msgstr "智慧播放清單"
 msgid "Export preset"
 msgstr "智慧播放清單"
 
-msgid "Export your listening history in Rufin"
+msgid "Export your listening history in Musid"
 msgstr ""
 
 msgid "Export"
@@ -2909,7 +2909,7 @@ msgstr "新增播放清單"
 msgid "Inactive at this sample rate"
 msgstr ""
 
-msgid "Include detailed Rufin diagnostics in this session"
+msgid "Include detailed Musid diagnostics in this session"
 msgstr ""
 
 msgid "Increase"
@@ -2918,8 +2918,8 @@ msgstr "增加"
 msgid "Initials"
 msgstr ""
 
-msgid "Install available updates when Rufin starts"
-msgstr "在 Rufin 啟動時安裝可用的更新"
+msgid "Install available updates when Musid starts"
+msgstr "在 Musid 啟動時安裝可用的更新"
 
 msgid "Installed"
 msgstr "已安裝"
@@ -3003,8 +3003,8 @@ msgstr ""
 msgid "Keep Editing"
 msgstr ""
 
-msgid "Keep Rufin running after closing the window"
-msgstr "讓 Rufin 在視窗關閉後仍然保持運行"
+msgid "Keep Musid running after closing the window"
+msgstr "讓 Musid 在視窗關閉後仍然保持運行"
 
 msgid "Keep music available offline. Folder changes only affect new downloads"
 msgstr "使音樂在離線時仍然可用。資料夾的變更只會影響新的下載"
@@ -3729,7 +3729,7 @@ msgstr "從未播放"
 msgid "New Playlist"
 msgstr "新增播放清單"
 
-msgid "New Rufin releases from GitHub"
+msgid "New Musid releases from GitHub"
 msgstr ""
 
 msgid "New Smart Playlist"
@@ -4110,7 +4110,7 @@ msgstr "資料夾"
 
 #, fuzzy
 #| msgid "Connect"
-msgid "Open Rufin Connect"
+msgid "Open Musid Connect"
 msgstr "連接"
 
 msgid "Open approval page"
@@ -4163,7 +4163,7 @@ msgstr "在 Navidrome 上打開"
 msgid "Open release notes"
 msgstr "開啟更新記錄"
 
-msgid "Open room when Rufin starts"
+msgid "Open room when Musid starts"
 msgstr ""
 
 #, fuzzy
@@ -4349,7 +4349,7 @@ msgstr "接續播放"
 msgid "Play Next"
 msgstr "接續播放"
 
-msgid "Play Rufin's picks instead of the server's own"
+msgid "Play Musid's picks instead of the server's own"
 msgstr ""
 
 msgid "Play album"
@@ -4606,7 +4606,7 @@ msgstr ""
 msgid "Providers"
 msgstr "資料夾"
 
-msgid "Proxy casting through Rufin"
+msgid "Proxy casting through Musid"
 msgstr ""
 
 msgid "Public relays"
@@ -4648,8 +4648,8 @@ msgstr "連接"
 msgid "Quick Mix"
 msgstr ""
 
-msgid "Quit Rufin"
-msgstr "離開 Rufin"
+msgid "Quit Musid"
+msgstr "離開 Musid"
 
 msgid "Quit"
 msgstr "離開"
@@ -5118,14 +5118,14 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Connect"
-msgid "Rufin Connect"
+msgid "Musid Connect"
 msgstr "連接"
 
-msgid "Rufin JSON"
+msgid "Musid JSON"
 msgstr ""
 
-msgid "Rufin data folder"
-msgstr "Rufin 資料資料夾"
+msgid "Musid data folder"
+msgstr "Musid 資料資料夾"
 
 msgid "Rufin host"
 msgstr ""
@@ -5565,8 +5565,8 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Show Rufin"
-msgid "Show Rufin in headline"
-msgstr "顯示 Rufin"
+msgid "Show Musid in headline"
+msgstr "顯示 Musid"
 
 msgid "Show Rufin"
 msgstr "顯示 Rufin"
@@ -6521,8 +6521,8 @@ msgstr ""
 msgid "Use API key"
 msgstr "使用 API 金鑰"
 
-msgid "Use Rufin data folder"
-msgstr "使用 Rufin 資料資料夾"
+msgid "Use Musid data folder"
+msgstr "使用 Musid 資料資料夾"
 
 #, fuzzy
 #| msgid "Saved to"

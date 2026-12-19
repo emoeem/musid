@@ -20,8 +20,13 @@ use tracing::debug;
 use self::install::{InstallOutcome, ReleaseInstaller};
 use crate::settings::SettingsFile;
 
+/// Musid's own releases. Upstream Rufin's would replace this build with one without Musid.
 const GITHUB_RELEASES_URL: &str =
-    "https://api.github.com/repos/rufin-app/rufin/releases?per_page=5";
+    "https://api.github.com/repos/emoeem/rufin/releases?per_page=5";
+/// What a Musid release tag starts with, so it never passes for an upstream `v` tag.
+const RELEASE_TAG_PREFIX: &str = "musid-v";
+/// Musid brings nothing that verifies an update, so a new version is announced, not installed.
+const INSTALLS_IN_PLACE: bool = false;
 const RELEASE_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -73,7 +78,7 @@ impl ReleaseUpdateOwner {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_default();
-        let installer = ReleaseInstaller::detect(cache_dir);
+        let installer = ReleaseInstaller::detect(cache_dir).filter(|_| INSTALLS_IN_PLACE);
         let installed_version = env!("CARGO_PKG_VERSION").to_string();
         let previous_update_result = take_previous_update_result
             .then(install::take_previous_update_result)
@@ -551,7 +556,11 @@ fn release_update_from_github_json(value: &serde_json::Value) -> Option<FetchedR
 
 fn release_note_from_github_json(value: &serde_json::Value) -> Option<ReleaseNote> {
     let tag = value.get("tag_name")?.as_str()?.trim();
-    let version = tag.strip_prefix('v').unwrap_or(tag).trim();
+    let version = tag
+        .strip_prefix(RELEASE_TAG_PREFIX)
+        .or_else(|| tag.strip_prefix('v'))
+        .unwrap_or(tag)
+        .trim();
     if version.is_empty() {
         return None;
     }
@@ -928,6 +937,20 @@ mod tests {
                 .as_deref(),
             Some("2.0.0")
         );
+    }
+
+    #[test]
+    fn release_notes_read_musid_tags() {
+        let release = serde_json::json!({
+            "tag_name": "musid-v0.1.0",
+            "published_at": "2026-12-19T12:00:00Z",
+            "html_url": "https://github.com/emoeem/rufin/releases/tag/musid-v0.1.0",
+            "body": "First Musid release"
+        });
+        let note = release_note_from_github_json(&release).expect("a release note");
+        assert_eq!(note.version, "0.1.0");
+        assert!(release_version_is_newer("0.2.0", &note.version));
+        assert!(!release_version_is_newer(&note.version, "0.2.0"));
     }
 
     #[test]

@@ -589,7 +589,7 @@ async fn an_older_rufin_is_reported_as_incompatible() {
             _ => None,
         })
         .await;
-        assert_eq!(error, INCOMPATIBLE);
+        assert_eq!(error, localization::tr(INCOMPATIBLE).as_str());
         b.shutdown().await.unwrap();
         old.close().await;
     })
@@ -630,7 +630,7 @@ async fn a_paired_device_on_another_media_version_is_told_to_update() {
         );
         let mut told = async || loop {
             if let NetworkEvent::Error(error) = events.recv().await.unwrap() {
-                break assert_eq!(error, INCOMPATIBLE);
+                break assert_eq!(error, localization::tr(INCOMPATIBLE).as_str());
             }
         };
 
@@ -639,7 +639,7 @@ async fn a_paired_device_on_another_media_version_is_told_to_update() {
         let refused = new
             .stream_request(&asked.id().to_string(), b"{}".to_vec())
             .await;
-        assert_eq!(refused.err().unwrap().to_string(), INCOMPATIBLE);
+        assert_eq!(refused.err().unwrap().to_string(), localization::tr(INCOMPATIBLE).as_str());
         told().await;
 
         // An older one asks the updated device, and reads the notice as its error.
@@ -659,7 +659,7 @@ async fn a_paired_device_on_another_media_version_is_told_to_update() {
         let mut answer = vec![0; recv.read_u32().await.unwrap() as usize];
         recv.read_exact(&mut answer).await.unwrap();
         let answer: Result<serde_json::Value, String> = serde_json::from_slice(&answer).unwrap();
-        assert_eq!(answer.unwrap_err(), INCOMPATIBLE);
+        assert_eq!(answer.unwrap_err(), localization::tr(INCOMPATIBLE).as_str());
         told().await;
 
         new.shutdown().await.unwrap();

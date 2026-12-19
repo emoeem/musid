@@ -180,6 +180,7 @@ pub(super) fn page(
         (&scrobbling_list, "add_server", tr("Add server")),
         (&lookups_list, "metadata", tr("Metadata")),
         (&lookups_list, "lyrics", tr("Lyrics")),
+        (&lookups_list, "lx_sources", tr("LX Music Sources")),
         (&presence_list, "discord", "Discord".into()),
         (&presence_list, "links", tr("Page links")),
         (&folders_list, "webdav", tr("WebDAV / Nextcloud")),
@@ -236,6 +237,7 @@ pub(super) fn page(
     bind_add_server(&state, &builder);
     bind_metadata(shell, &builder);
     bind_lyrics(&state, &builder);
+    bind_lx_sources(&state, shell);
     bind_presence(shell, &builder);
     bind_folders(&state);
 
@@ -507,6 +509,10 @@ impl Integrations {
             } else {
                 tr("Off")
             });
+        self.item("lx_sources")
+            .show(&super::source::login::lx_status_summary(
+                &self.shell.products.source.musid_lx_state(),
+            ));
         let presence = settings.rich_presence.enabled;
         self.item("discord").show(&if presence {
             tr("Rich Presence on")
@@ -1632,6 +1638,25 @@ fn bind_lyrics(state: &Rc<Integrations>, builder: &gtk::Builder) {
             providers.populate();
         }
     });
+}
+
+fn bind_lx_sources(state: &Rc<Integrations>, shell: &Rc<Shell>) {
+    let page = adw::PreferencesPage::new();
+    let weak_state = Rc::downgrade(state);
+    let on_changed: Rc<dyn Fn()> = Rc::new(move || {
+        if let Some(state) = weak_state.upgrade() {
+            state
+                .item("lx_sources")
+                .show(&super::source::login::lx_status_summary(
+                    &state.shell.products.source.musid_lx_state(),
+                ));
+        }
+    });
+    let group = super::source::login::build_lx_sources_group(shell, Some(on_changed));
+    page.add(&group);
+    state
+        .details
+        .add_titled(&page, Some("lx_sources"), &tr("LX Music Sources"));
 }
 
 fn bind_presence(shell: &Rc<Shell>, builder: &gtk::Builder) {

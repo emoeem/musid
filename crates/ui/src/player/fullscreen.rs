@@ -1125,7 +1125,7 @@ pub fn connect_fullscreen_player_controls(shell: &Rc<crate::player::PlayerUi>) {
             gtk::style_context_add_provider_for_display(
                 &gtk::prelude::WidgetExt::display(&window),
                 provider,
-                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+                crate::preferences::appearance::PRIORITY_APP_BASE,
             );
         }
         let weak = Rc::downgrade(shell);

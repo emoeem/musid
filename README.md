@@ -1,25 +1,24 @@
 <h1>
-  <img alt="" src="resources/icons/hicolor/512x512/apps/app.rufin.rufin.png" width="40" height="40" align="absmiddle">&nbsp;Rufin
+  <img alt="" src="resources/icons/hicolor/512x512/apps/app.rufin.rufin.png" width="40" height="40" align="absmiddle">&nbsp;Musid
 </h1>
 <p>
-  <a href="https://matrix.to/#/#rufin:rufin.app"><img alt="Matrix" src="https://img.shields.io/badge/matrix-%23rufin-red?logo=matrix"></a>
-  <a href="https://hosted.weblate.org/projects/rufin/"><img alt="Translate Rufin on Weblate" src="https://img.shields.io/badge/translate-Weblate-2ECCAA?logo=weblate&amp;logoColor=white"></a>
+  <a href="https://github.com/emoeem/rufin/releases"><img alt="Release" src="https://img.shields.io/github/v/release/emoeem/rufin?label=release"></a>
   <a href="LICENSE"><img alt="License: GPL-3.0+" src="https://img.shields.io/badge/license-GPL--3.0%2B-blue.svg"></a>
 </p>
 
-Rufin is a fast, native music player for local folders, network shares and music servers, on <a href="#installation">Linux</a>, <a href="#windows">Windows</a>, <a href="#macos">macOS</a> and <a href="#android">Android</a>. It offers deep customization for its appearance and behavior, rich library browsing and management experience with in-app lyrics/metadata/artwork searching & editing, and a careful playback engine powered by GStreamer.
+**Musid** is [Rufin](https://github.com/rufin-app/rufin) with streaming built in. One aggregated source plays
+NetEase Cloud Music (网易云音乐), QQ Music (QQ音乐), KuGou (酷狗音乐), KuWo (酷我音乐), Migu (咪咕音乐), Bilibili,
+Jamendo and YouTube Music next to your local folders, network shares and Jellyfin, Navidrome/OpenSubsonic,
+Plex or Emby servers. It adds daily **Charts** (排行榜), a **Playlist Square** (歌单广场), QR and cookie sign-in,
+and **LX Music custom sources** (洛雪音乐音源).
 
-Rufin Connect securely syncs your devices and moves playback between them, and Rooms let you listen together with friends; Rufin can also run headless, be scripted, or be controlled from its Web UI.
+Musid is a fork of Rufin by screwy, maintained by emoeem. Everything the base player does is described below.
 
 <p align="center">
-  <a href="https://flathub.org/apps/app.rufin.rufin"><img height="40" align="middle" alt="Get it on Flathub" src="https://flathub.org/api/badge?svg&locale=en"></a>&nbsp;&nbsp;
-  <a href="https://f-droid.org/packages/app.rufin.rufin/"><img height="60" align="middle" alt="Get it on F-Droid" src="https://f-droid.org/badge/get-it-on.png"></a>
-  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22app.rufin.rufin%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Frufin-app%2Frufin%22%2C%22author%22%3A%22screwys%22%2C%22name%22%3A%22Rufin%22%7D"><img height="60" align="middle" alt="Get it on Obtainium" src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png"></a>
-  <br>
-  <a href="https://rufin.app/docs">Documentation</a> · <a href="#aur">AUR</a> · <a href="#windows">Windows</a> · <a href="#macos">macOS</a> · <a href="https://rufin.app/download">all downloads</a>
+  <a href="https://github.com/emoeem/rufin/releases">Releases</a> · <a href="#installation">Installation</a> · <a href="https://rufin.app/docs">Rufin documentation</a> · <a href="UPSTREAM.md">Upstream relationship</a>
 </p>
 
-![Rufin](resources/screenshots/Rufin_full.png)
+![Musid](resources/screenshots/Rufin_full.png)
 
 ## 📂 Sources
 
@@ -115,128 +114,51 @@ rufin --headless --listen
 
 # Installation
 
-## Flatpak
-<p>
-  <a href="https://flathub.org/apps/app.rufin.rufin">
-    <img width="240" alt="Get it on Flathub" src="https://flathub.org/api/badge?svg&locale=en">
-  </a>
-</p>
+The packages are on [Musid's releases](https://github.com/emoeem/rufin/releases), each with its
+`SHA256SUMS`. A new Musid release is announced in the app; it is installed by downloading its package.
 
-## Fedora
+## Linux
 
-Rufin is available for Fedora 44 and 45.
+Musid needs GTK 4.20, libadwaita 1.9 and GStreamer 1.26 or newer. The packages are built on Ubuntu
+26.04, Fedora 44 and Arch, and install wherever these are at least as new.
 
-```bash
-sudo dnf copr enable screwyy/rufin
-sudo dnf install rufin
-```
+| Distribution | Package | Install |
+|---|---|---|
+| Debian 13, Ubuntu 26.04 and newer | `musid_<version>-1_amd64.deb` | `sudo apt install ./musid_<version>-1_amd64.deb` |
+| Fedora 44 and newer | `musid-<version>-1.fc44.x86_64.rpm` | `sudo dnf install ./musid-<version>-1.fc44.x86_64.rpm` |
+| Arch Linux | `musid-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./musid-<version>-1-x86_64.pkg.tar.zst` |
+| Any distribution with glibc 2.43 or newer | `Musid-<version>-x86_64.AppImage` | `chmod +x Musid-<version>-x86_64.AppImage && ./Musid-<version>-x86_64.AppImage` |
 
-## AUR
-
-Latest binary releases:
-
-```bash
-yay -S rufin-bin
-```
-
-Building from the source:
-```bash
-yay -S rufin-git
-```
-
-
-## Nix
-
-Rufin is available in nixpkgs repository. To run Rufin without installing:
-
-```bash
-nix run nixpkgs#rufin
-```
-
-To add it to your profile:
-```bash
-nix profile install nixpkgs#rufin
-```
-
-You can also run `master` or an older release directly.
-
-```bash
-nix run github:rufin-app/rufin/master
-nix run github:rufin-app/rufin/vX.Y.Z
-```
-
-## Gentoo
-Rufin is available in [karioverlay](https://git.fumo.pet/kariga/karioverlay) repository for gentoo.
-
-⚠️ If you find any issues with the gentoo ebuild, please contant the repository mainteiner.
-
-First make sure you have `app-eselect/eselect-repository` installed.
-```bash
-emerge --ask app-eselect/eselect-repository
-```
-After that enable and sync it by commands below.
-```bash
-sudo eselect repository add karioverlay git https://git.fumo.pet/kariga/karioverlay
-sudo emaint sync -r karioverlay
-```
-
-To emerge rufin, you will need to edit your `/etc/portage/package.accept_keywords`. Choose one of the options.
-```
-media-sound/rufin ~amd64 (Emerge from source code of latest stable version)
-```
-```
-media-sound/rufin ** (Emerge from last git commit)
-```
-
-Finally, emerge the `media-sound/rufin` package.
-```bash
-emerge -av media-sound/rufin
-```
+Every package installs the executable as both `rufin` and `musid`. The AppImage carries its own libraries
+and GStreamer plugins, and uses the system's graphics drivers and sound server.
 
 ## Windows
 
-Download the .exe from [GitHub Releases](https://github.com/rufin-app/rufin/releases/latest).
-
-The installer has opt-in **Automatic updates** in General preferences to have Rufin install an
-available Windows update when the app starts. Alternatively, you can click `Update` button in
-Version History on the latest release.
+`Musid-<version>-setup.exe` installs Musid for the current user into `%LOCALAPPDATA%\Programs\Rufin`,
+with a Start Menu entry named Musid.
 
 ## macOS
 
-Homebrew Cask is the primary macOS installation:
+`Musid-macos-arm64.dmg` is for Apple silicon and `Musid-macos-x86_64.dmg` for Intel Macs, on macOS 15
+or newer. Open the image and drag **Musid** to Applications.
+
+Musid is not notarized, so macOS refuses to start it the first time. Clear the quarantine attribute once:
 
 ```bash
-brew install --cask screwys/tap/rufin
+xattr -rd com.apple.quarantine /Applications/Musid.app
 ```
 
-You need to clear the quarantine flag once after installing:
+## LX Music custom sources
 
-```bash
-xattr -dr com.apple.quarantine /Applications/Rufin.app
-```
-
-You can turn on **Automatic updates** in General preferences to have
-Rufin install an available update when the app starts or manually click `Update` button in Version History on the latest release.
-
-You can also download `.dmg` files directly from
-[GitHub Releases](https://github.com/rufin-app/rufin/releases/latest), but then you have to update manually.
+In **Preferences → Integrations → LX Music Sources**, paste a script URL, pick a local `.js` file, or
+import the scripts VoiceFox keeps. Each script can be switched, reloaded, reordered or removed. Musid
+runs the scripts with [Node.js](https://nodejs.org) 20 or newer, which has to be installed separately
+and be on `PATH`.
 
 ## Android
 
-<p>
-  <a href="https://f-droid.org/packages/app.rufin.rufin/">
-    <img width="240" alt="Get it on F-Droid" src="https://f-droid.org/badge/get-it-on.png">
-  </a>
-  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22app.rufin.rufin%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Frufin-app%2Frufin%22%2C%22author%22%3A%22screwys%22%2C%22name%22%3A%22Rufin%22%7D">
-    <img width="240" alt="Get it on Obtainium" src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png">
-  </a>
-</p>
-
-Rufin for Android is on [F-Droid](https://f-droid.org/packages/app.rufin.rufin/), or installed and kept up to date with [Obtainium](https://obtainium.imranr.dev/): open the badge on your
-phone, or add `https://github.com/rufin-app/rufin` in Obtainium yourself. Android 7.0 or newer is required.
-
-Android Auto lists apps from outside the Play Store once it allows them: in the Android Auto settings, tap **Version**
-ten times to turn on developer mode, then open **Developer settings** from the menu and check **Unknown sources**.
+The Android app is not part of Musid's releases. It is built from this repository as described under
+[Building locally](#building-locally).
 
 ## Building locally
 
@@ -248,8 +170,8 @@ ten times to turn on developer mode, then open **Developer settings** from the m
 Start by cloning the repository. You can build Rufin natively or use our Linux development container if you want to keep dependencies outside of your system and have Docker or Podman available.
 
 ```bash
-git clone https://github.com/rufin-app/rufin.git
-cd Rufin
+git clone --branch musid-dli https://github.com/emoeem/rufin.git
+cd rufin
 ```
 
 ### Development container
@@ -378,7 +300,7 @@ To contribute code, please see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Translations
 
-You can also contribute by translating the app on [Weblate](https://hosted.weblate.org/projects/rufin/app/)
+You can also contribute by translating the app on [Weblate](https://hosted.weblate.org/projects/rufin/app/). Musid's own strings are translated in `locales/` of this repository, and its Chinese catalog is complete.
 
 [![Translation status](https://hosted.weblate.org/widgets/rufin/-/multi-auto.svg)](https://hosted.weblate.org/engage/rufin/?utm_source=widget)
 

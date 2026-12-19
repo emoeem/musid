@@ -12,6 +12,8 @@ fn default_true() -> bool {
 pub enum SidebarRouteItem {
     Home,
     Search,
+    Charts,
+    DiscoverPlaylists,
     Favorites,
     Albums,
     Tracks,
@@ -30,10 +32,12 @@ impl SidebarRouteItem {
         serde_json::from_value(serde_json::Value::String(stable_id.to_owned())).ok()
     }
 
-    pub fn all() -> [Self; 14] {
+    pub fn all() -> [Self; 16] {
         [
             Self::Home,
             Self::Search,
+            Self::Charts,
+            Self::DiscoverPlaylists,
             Self::Favorites,
             Self::Albums,
             Self::Tracks,

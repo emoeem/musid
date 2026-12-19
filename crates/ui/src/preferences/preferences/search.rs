@@ -119,6 +119,27 @@ pub(super) fn items(shell: &Shell) -> Vec<PreferencesSearchItem> {
     ] {
         add(&mut items, Page::Playback, tr(title), "", "", None);
     }
+    add(
+        &mut items,
+        Page::Integrations,
+        tr("Prefer LX custom sources"),
+        &format!(
+            "lx music 洛雪音乐音源 {}",
+            tr(
+                "Import LX Music (.js) custom audio source scripts to unlock high-bitrate and VIP streams across NetEase, QQ Music, KuGou, KuWo, and Migu"
+            )
+        ),
+        &tr("LX Music Sources"),
+        None,
+    );
+    add(
+        &mut items,
+        Page::Integrations,
+        tr("Script URL or local file path"),
+        "lx music 洛雪音源 js script",
+        &tr("LX Music Sources"),
+        None,
+    );
     for item in rufin_core::settings::SidebarRouteItem::all() {
         add(
             &mut items,

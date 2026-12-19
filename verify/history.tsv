@@ -15,3 +15,8 @@ ts	id	event	commit	hash	note	result
 2026-12-08T12:08:49Z	musid-charts	run	8fb658c5	73c102ff82d2388d	exit 0, 0.4 s	holds
 2026-12-08T12:13:21Z	musid-charts	run	85988569	dfcb91f5f8237e67	exit 0, 0.6 s	holds
 2026-12-08T12:13:22Z	musid-charts	sync	85988569	dfcb91f5f8237e67	Test module only: added albums_listed (Albums list read through crate::listed, titles compared) and one assertion using it. No production path changed.	holds
+2026-12-18T13:54:00Z	musid-charts	run	67edd630	c2a1eb955649e8ce	exit 0, 0.8 s	holds
+2026-12-18T13:57:47Z	musid-charts	run	67edd630	035be4919bb68cb3	exit 0, 82.8 s	holds
+2026-12-18T14:00:17Z	musid-charts	sync	67edd630	035be4919bb68cb3	ChartProvider shelf ranking, album/artist observations, and whole-sync completion preserved alongside signed-in user_playlists and non-blocking TrackStore	holds
+2026-12-18T15:00:05Z	musid-charts	run	67edd630	8a084e3cc0875f56	exit 0, 1 s	holds
+2026-12-18T15:00:06Z	musid-charts	sync	67edd630	8a084e3cc0875f56	ChartProvider shelf ranking and retirement preserved alongside WeChat QR login channel, 180s StreamCache TTL, and multi-artist credit splitting	holds

@@ -17,7 +17,7 @@ body:
       label: Rufin version
       description: Shown in About Rufin, in the main menu
       options:
-        - 0.21.0 (latest release)
+        - 0.1.0 (latest Musid release)
         - master (development)
         - 0.20.0
         - 0.19.0

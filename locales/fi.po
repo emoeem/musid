@@ -94,7 +94,7 @@ msgstr ""
 
 msgid ""
 "If Discord is not installed as a flatpak, you need to give socket access to "
-"Rufin. If it is installed as a flatpak, this is not needed."
+"Musid. If it is installed as a flatpak, this is not needed."
 msgstr ""
 
 msgid ""
@@ -103,7 +103,7 @@ msgid ""
 msgstr ""
 
 msgid ""
-"Listens from Rufin, ListenBrainz or Last.fm, or play counts from other "
+"Listens from Musid, ListenBrainz or Last.fm, or play counts from other "
 "players"
 msgstr ""
 
@@ -120,7 +120,7 @@ msgid "No results ¯\\_(°╭╮°)_/¯"
 msgstr "Ei tuloksia ¯\\_(°╭╮°)_/¯"
 
 msgid ""
-"No secret service found. Rufin will use a file to store its credentials. "
+"No secret service found. Musid will use a file to store its credentials. "
 "Cancelling will not save credentials at all."
 msgstr ""
 
@@ -128,7 +128,7 @@ msgstr ""
 msgid ""
 "No secret service found. You might have a secret service but the portal can "
 "be broken, you can check {link_start}this issue{link_end} to fix it, "
-"otherwise Rufin will use a file to store its credentials. Cancelling will "
+"otherwise Musid will use a file to store its credentials. Cancelling will "
 "not save credentials at all."
 msgstr ""
 
@@ -144,7 +144,7 @@ msgid ""
 msgstr ""
 
 msgid ""
-"Open Rufin Connect on another device, connect via Join button or by copying "
+"Open Musid Connect on another device, connect via Join button or by copying "
 "invitation code"
 msgstr ""
 
@@ -163,12 +163,12 @@ msgid ""
 msgstr ""
 
 msgid ""
-"Remove all Rufin data and settings except saved connections and credentials? "
-"Rufin will restart after clearing the data."
+"Remove all Musid data and settings except saved connections and credentials? "
+"Musid will restart after clearing the data."
 msgstr ""
 
 msgid ""
-"Remove all Rufin data, settings and saved logins? Rufin will restart after "
+"Remove all Musid data, settings and saved logins? Musid will restart after "
 "clearing the data."
 msgstr ""
 
@@ -177,10 +177,10 @@ msgstr ""
 #| "Remove Local and its cached library from Rufin? Your music files will not "
 #| "be deleted."
 msgid ""
-"Remove everything Rufin keeps about Local, including its favorites, ratings "
+"Remove everything Musid keeps about Local, including its favorites, ratings "
 "and lyrics? Your music files will not be deleted."
 msgstr ""
-"Poistetaanko paikallinen kirjasto ja sen välimuisti Rufinista? "
+"Poistetaanko paikallinen kirjasto ja sen välimuisti Musidista? "
 "Musiikkitiedostoja ei poisteta."
 
 msgid ""
@@ -210,7 +210,7 @@ msgid ""
 msgstr ""
 
 msgid ""
-"Rufin asks these services about the music you play. All of this can be "
+"Musid asks these services about the music you play. All of this can be "
 "changed later in Preferences."
 msgstr ""
 
@@ -234,7 +234,7 @@ msgid ""
 msgstr ""
 
 msgid ""
-"Temporary library storage is in use. Changes may be lost when Rufin closes."
+"Temporary library storage is in use. Changes may be lost when Musid closes."
 msgstr ""
 
 msgid ""
@@ -245,7 +245,7 @@ msgstr ""
 "ehdotuksia, avaa ongelma Githubiin."
 
 msgid ""
-"This is a fallback artwork Rufin uses, do you want to set this as the item "
+"This is a fallback artwork Musid uses, do you want to set this as the item "
 "artwork?"
 msgstr ""
 
@@ -1026,8 +1026,8 @@ msgstr[1] ""
 msgid "Changes apply to {count} tracks"
 msgstr ""
 
-msgid "Changes take effect after restarting Rufin"
-msgstr "Muutokset tulevat voimaan, kun Rufin on käynnistetty uudelleen"
+msgid "Changes take effect after restarting Musid"
+msgstr "Muutokset tulevat voimaan, kun Musid on käynnistetty uudelleen"
 
 msgid "Channels"
 msgstr "Kanavat"
@@ -1978,7 +1978,7 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Connect"
-msgid "Enable Rufin Connect"
+msgid "Enable Musid Connect"
 msgstr "Yhdistä"
 
 msgid "Enable automatic backups"
@@ -2134,8 +2134,8 @@ msgstr "Vie soittolista"
 msgid "Export preset"
 msgstr "Vie esiasetus"
 
-msgid "Export your listening history in Rufin"
-msgstr "Vie Rufin-kuunteluhistoriasi"
+msgid "Export your listening history in Musid"
+msgstr "Vie Musid-kuunteluhistoriasi"
 
 msgid "Export"
 msgstr "Vie"
@@ -2637,7 +2637,7 @@ msgstr "Uusi soittolista"
 msgid "Inactive at this sample rate"
 msgstr ""
 
-msgid "Include detailed Rufin diagnostics in this session"
+msgid "Include detailed Musid diagnostics in this session"
 msgstr ""
 
 msgid "Increase"
@@ -2646,8 +2646,8 @@ msgstr ""
 msgid "Initials"
 msgstr ""
 
-msgid "Install available updates when Rufin starts"
-msgstr "Asenna saatavilla olevat päivitykset kun Rufin käynnistyy"
+msgid "Install available updates when Musid starts"
+msgstr "Asenna saatavilla olevat päivitykset kun Musid käynnistyy"
 
 msgid "Installed"
 msgstr "Asennettu"
@@ -2735,8 +2735,8 @@ msgstr "Karaoketila"
 msgid "Keep Editing"
 msgstr ""
 
-msgid "Keep Rufin running after closing the window"
-msgstr "Pidä Rufin käynnissä ikkunan sulkemisen jälkeen"
+msgid "Keep Musid running after closing the window"
+msgstr "Pidä Musid käynnissä ikkunan sulkemisen jälkeen"
 
 msgid "Keep music available offline. Folder changes only affect new downloads"
 msgstr ""
@@ -3429,8 +3429,8 @@ msgstr "Ei koskaan toistettu"
 msgid "New Playlist"
 msgstr "Uusi soittolista"
 
-msgid "New Rufin releases from GitHub"
-msgstr "Uudet Rufin-julkaisut GitHubista"
+msgid "New Musid releases from GitHub"
+msgstr "Uudet Musid-julkaisut GitHubista"
 
 msgid "New Smart Playlist"
 msgstr "Uusi älykäs soittolista"
@@ -3771,7 +3771,7 @@ msgstr "Avaa kansio"
 
 #, fuzzy
 #| msgid "Connect"
-msgid "Open Rufin Connect"
+msgid "Open Musid Connect"
 msgstr "Yhdistä"
 
 msgid "Open approval page"
@@ -3818,7 +3818,7 @@ msgstr "Avaa palvelimella"
 msgid "Open release notes"
 msgstr "Avaa julkaisutiedot"
 
-msgid "Open room when Rufin starts"
+msgid "Open room when Musid starts"
 msgstr ""
 
 msgid "Open settings"
@@ -3998,7 +3998,7 @@ msgstr "Toista seuraava"
 msgid "Play Next"
 msgstr "Toista seuraava"
 
-msgid "Play Rufin's picks instead of the server's own"
+msgid "Play Musid's picks instead of the server's own"
 msgstr ""
 
 msgid "Play album"
@@ -4233,7 +4233,7 @@ msgstr ""
 msgid "Providers"
 msgstr "Kansiot"
 
-msgid "Proxy casting through Rufin"
+msgid "Proxy casting through Musid"
 msgstr ""
 
 #, fuzzy
@@ -4277,8 +4277,8 @@ msgstr "Yhdistä"
 msgid "Quick Mix"
 msgstr ""
 
-msgid "Quit Rufin"
-msgstr "Lopeta Rufin"
+msgid "Quit Musid"
+msgstr "Lopeta Musid"
 
 msgid "Quit"
 msgstr "Lopeta"
@@ -4735,14 +4735,14 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Connect"
-msgid "Rufin Connect"
+msgid "Musid Connect"
 msgstr "Yhdistä"
 
-msgid "Rufin JSON"
+msgid "Musid JSON"
 msgstr ""
 
-msgid "Rufin data folder"
-msgstr "Rufin-datakansio"
+msgid "Musid data folder"
+msgstr "Musid-datakansio"
 
 msgid "Rufin host"
 msgstr ""
@@ -5170,8 +5170,8 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Show Rufin"
-msgid "Show Rufin in headline"
-msgstr "Näytä Rufin"
+msgid "Show Musid in headline"
+msgstr "Näytä Musid"
 
 msgid "Show Rufin"
 msgstr "Näytä Rufin"
@@ -6104,7 +6104,7 @@ msgstr "Näytä kuvitus"
 msgid "Use API key"
 msgstr "Käytä API-avainta"
 
-msgid "Use Rufin data folder"
+msgid "Use Musid data folder"
 msgstr ""
 
 msgid "Use Saved Login"

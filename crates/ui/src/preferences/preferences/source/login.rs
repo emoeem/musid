@@ -1,6 +1,8 @@
 mod files;
 pub use files::{choose_integration, present_integration};
 mod jellyfin_emby;
+mod musid;
+pub(in crate::preferences::preferences) use musid::{build_lx_sources_group, lx_status_summary};
 mod plex;
 
 use rufin_core::source::authorization::{
@@ -97,8 +99,8 @@ static PEER_PRESENTATION: SourcePresentation = SourcePresentation {
 };
 static MUSID: SourcePresentation = SourcePresentation {
     kind: "musid",
-    setup_flow: musid_setup_flow,
-    settings_group: Some(musid_settings_group),
+    setup_flow: musid::setup_flow,
+    settings_group: Some(musid::settings_group),
 };
 static SOURCE_PRESENTATIONS: [&SourcePresentation; 9] = [
     &LOCAL, &JELLYFIN, &EMBY, &PLEX, &NAVIDROME, &SUBSONIC, &WEBDAV, &SMB, &MUSID,
@@ -618,54 +620,6 @@ impl Shell {
     }
 }
 
-/// musid asks for nothing: its registry is what this build compiled in, so
-/// the "form" is a single button that connects the source.
-struct MusidSetupFlow {
-    presentation: &'static SourcePresentation,
-}
-
-impl SourceSetupFlow for MusidSetupFlow {
-    fn view(&self, shell: &Rc<Shell>, _context: &SetupViewContext) -> gtk::Widget {
-        let resource = "preferences/source/credential_host.ui";
-        let builder = crate::ui_resource::builder(resource);
-        crate::objects!(builder, resource, {
-            section: gtk::Box,
-            fields_group: adw::PreferencesGroup,
-            rows: adw::PreferencesGroup,
-            name: adw::EntryRow,
-            save: gtk::Button,
-        });
-        rows.set_visible(false);
-        fields_group.set_title(&tr(self.presentation.kind));
-        name.set_text(&tr("musid"));
-        fields_group.add(&name);
-        save.set_label(&tr("Connect"));
-        save.set_visible(true);
-        let source = shell.products.source.clone();
-        let save_button = save.clone();
-        save.connect_clicked(move |button| {
-            button.set_sensitive(false);
-            let source = source.clone();
-            let button = save_button.clone();
-            let name = name.text().trim().to_string();
-            gtk::glib::spawn_future_local(async move {
-                let _ = source
-                    .add_musid(Some(name).filter(|name| !name.is_empty()))
-                    .await;
-                button.set_sensitive(true);
-            });
-        });
-        section.upcast()
-    }
-}
-
-fn musid_setup_flow(
-    _shell: &Rc<Shell>,
-    presentation: &'static SourcePresentation,
-) -> Rc<dyn SourceSetupFlow> {
-    Rc::new(MusidSetupFlow { presentation })
-}
-
 fn local_setup_flow(
     _shell: &Rc<Shell>,
     presentation: &'static SourcePresentation,
@@ -803,27 +757,6 @@ fn subsonic_settings_group(
 }
 
 /// Another device's Local source has only its name, kept on this device.
-/// A musid source's settings: its name. Everything else about it — which
-/// services it searches — is what this build compiled in, so there is nothing
-/// else to show.
-fn musid_settings_group(
-    shell: &Rc<Shell>,
-    saved: &EditableSource,
-    presentation: &'static SourcePresentation,
-) -> Result<gtk::Widget, String> {
-    Ok(named_source_settings_group(
-        shell,
-        saved,
-        presentation,
-        |source, id, name| async move {
-            source
-                .save_musid(id, name)
-                .await
-                .map_err(|error| error.to_string())
-        },
-    ))
-}
-
 fn peer_settings_group(shell: &Rc<Shell>, saved: &EditableSource) -> gtk::Widget {
     named_source_settings_group(
         shell,

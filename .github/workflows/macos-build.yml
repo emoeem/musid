@@ -142,7 +142,7 @@ jobs:
           keychain_path="$RUNNER_TEMP/rufin-signing.keychain-db"
           keychain_password="$(uuidgen)$(uuidgen)"
           openssl_command="$(brew --prefix openssl@3)/bin/openssl"
-          if [[ -n "$RELEASE_TAG" ]]; then
+          if [[ -n "$RELEASE_TAG" && -n "$SIGNING_CERTIFICATE_PEM_BASE64" ]]; then
             test -n "$SIGNING_CERTIFICATE_PEM_BASE64"
             test -n "$SIGNING_PRIVATE_KEY_PEM_BASE64"
             printf '%s' "$SIGNING_CERTIFICATE_PEM_BASE64" \
@@ -220,7 +220,7 @@ jobs:
           gettext_prefix="$(brew --prefix gettext)"
           export PATH="${gettext_prefix}/bin:$PATH"
           RUFIN_ARTIFACT_ROOT="$PWD/dist" \
-            RUFIN_DMG_ARTIFACT="$PWD/dist/Rufin-macos-${{ matrix.architecture }}.dmg" \
+            RUFIN_DMG_ARTIFACT="$PWD/dist/Musid-macos-${{ matrix.architecture }}.dmg" \
             just _build-native-package stable
 
       - name: Verify packaged executable startup
@@ -229,7 +229,7 @@ jobs:
         run: |
           env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH \
             PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-            "$PWD/.local/build/cmake/release-package/stage/Rufin.app/Contents/MacOS/rufin" \
+            "$PWD/.local/build/cmake/release-package/stage/Musid.app/Contents/MacOS/rufin" \
             --help
 
       - name: Verify packaged headless playback
@@ -237,7 +237,7 @@ jobs:
         timeout-minutes: 5
         run: |
           cargo run --locked -p xtask -- verify packaged-playback \
-            "$PWD/.local/build/cmake/release-package/stage/Rufin.app/Contents/MacOS/rufin"
+            "$PWD/.local/build/cmake/release-package/stage/Musid.app/Contents/MacOS/rufin"
 
       - name: Remove code-signing keychain
         if: always()
@@ -250,7 +250,7 @@ jobs:
       - name: Retain executable symbols
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: Rufin-macos-${{ matrix.architecture }}-unstripped
+          name: Musid-macos-${{ matrix.architecture }}-unstripped
           path: .local/target/release/rufin
           include-hidden-files: true
           if-no-files-found: error
@@ -260,7 +260,7 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: Rufin-macos-${{ matrix.architecture }}.dmg
-          path: dist/Rufin-macos-${{ matrix.architecture }}.dmg
+          name: Musid-macos-${{ matrix.architecture }}.dmg
+          path: dist/Musid-macos-${{ matrix.architecture }}.dmg
           if-no-files-found: error
           retention-days: 7

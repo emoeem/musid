@@ -28,6 +28,7 @@ mod file;
 mod jellyfin_emby;
 mod listen_moe;
 mod musid;
+mod musid_lx;
 pub use jellyfin_emby::ServerKind;
 pub use listen_moe::{ListenMoeSong, listen_moe_feed, listen_moe_songs};
 mod remote_http;
@@ -302,8 +303,8 @@ mod local_change_integration_tests {
 }
 
 pub use config::{
-    CredentialInput, CredentialPreset, EditableSource, PlexSettingsInput, PlexSetupInput,
-    SourceConfiguration, SourceSettingsChange, SourceSetup,
+    CredentialInput, CredentialPreset, EditableSource, MusidSettingsInput, PlexSettingsInput,
+    PlexSetupInput, SourceConfiguration, SourceSettingsChange, SourceSetup,
 };
 pub use file::discovery::DiscoveryWorker;
 pub use file::discovery::run_worker as run_discovery_worker;
@@ -338,6 +339,16 @@ pub use jellyfin_emby::{
     JellyfinQuickConnectLogin,
 };
 pub use library::SourceId;
+pub use musid::{
+    MusidBrowseTrack, MusidChartSummary, MusidLoginState, MusidPlaylistCategoryInfo,
+    MusidPlaylistSummary, MusidProviderInfo, MusidProviderStatus, MusidQrPoll, MusidQrPollState,
+    MusidQrSession, musid_browse_playlists, musid_enabled_summary, musid_list_charts, musid_logout,
+    musid_lx_import_file, musid_lx_import_script, musid_lx_import_url, musid_lx_import_voicefox,
+    musid_lx_move, musid_lx_reload, musid_lx_remove, musid_lx_set_enabled, musid_lx_set_prefer,
+    musid_lx_state, musid_playlist_categories, musid_poll_qr_login, musid_provider_statuses,
+    musid_providers, musid_set_cookies, musid_start_qr_login, musid_start_wechat_qr_login,
+};
+pub use musid_lx::{MusidLxScriptInfo, MusidLxState};
 pub use operations::{
     ArtworkChange, ArtworkEdit, ArtworkEditing, ArtworkStorage, ImageBytes, LyricsStorage,
     MetadataChanges, MetadataDraft, MetadataEdit, MetadataField, MetadataFieldKind, RATING_FIELD,

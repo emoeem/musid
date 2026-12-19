@@ -101,7 +101,7 @@ msgstr ""
 
 msgid ""
 "If Discord is not installed as a flatpak, you need to give socket access to "
-"Rufin. If it is installed as a flatpak, this is not needed."
+"Musid. If it is installed as a flatpak, this is not needed."
 msgstr ""
 
 msgid ""
@@ -112,7 +112,7 @@ msgstr ""
 "datus vai viesrežīmu"
 
 msgid ""
-"Listens from Rufin, ListenBrainz or Last.fm, or play counts from other "
+"Listens from Musid, ListenBrainz or Last.fm, or play counts from other "
 "players"
 msgstr ""
 
@@ -131,10 +131,10 @@ msgid "No results ¯\\_(°╭╮°)_/¯"
 msgstr "Rezultāti netika atrasti ¯\\_(°╭╮°)_/¯"
 
 msgid ""
-"No secret service found. Rufin will use a file to store its credentials. "
+"No secret service found. Musid will use a file to store its credentials. "
 "Cancelling will not save credentials at all."
 msgstr ""
-"Nav atrasts slepens serviss. Rufin izmantos failu, lai saglabātu savus "
+"Nav atrasts slepens serviss. Musid izmantos failu, lai saglabātu savus "
 "autentifikācijas datus. Atcelšana neatgriezīs autentifikācijas datus."
 
 #, fuzzy, python-brace-format
@@ -144,10 +144,10 @@ msgstr ""
 msgid ""
 "No secret service found. You might have a secret service but the portal can "
 "be broken, you can check {link_start}this issue{link_end} to fix it, "
-"otherwise Rufin will use a file to store its credentials. Cancelling will "
+"otherwise Musid will use a file to store its credentials. Cancelling will "
 "not save credentials at all."
 msgstr ""
-"Nav atrasts slepens serviss. Rufin izmantos failu, lai saglabātu savus "
+"Nav atrasts slepens serviss. Musid izmantos failu, lai saglabātu savus "
 "autentifikācijas datus. Atcelšana neatgriezīs autentifikācijas datus."
 
 msgid ""
@@ -162,7 +162,7 @@ msgid ""
 msgstr ""
 
 msgid ""
-"Open Rufin Connect on another device, connect via Join button or by copying "
+"Open Musid Connect on another device, connect via Join button or by copying "
 "invitation code"
 msgstr ""
 
@@ -181,12 +181,12 @@ msgid ""
 msgstr ""
 
 msgid ""
-"Remove all Rufin data and settings except saved connections and credentials? "
-"Rufin will restart after clearing the data."
+"Remove all Musid data and settings except saved connections and credentials? "
+"Musid will restart after clearing the data."
 msgstr ""
 
 msgid ""
-"Remove all Rufin data, settings and saved logins? Rufin will restart after "
+"Remove all Musid data, settings and saved logins? Musid will restart after "
 "clearing the data."
 msgstr ""
 
@@ -195,10 +195,10 @@ msgstr ""
 #| "Remove Local and its cached library from Rufin? Your music files will not "
 #| "be deleted."
 msgid ""
-"Remove everything Rufin keeps about Local, including its favorites, ratings "
+"Remove everything Musid keeps about Local, including its favorites, ratings "
 "and lyrics? Your music files will not be deleted."
 msgstr ""
-"Dzēst lokālās mūzikas failus un to kešēto bibliotēku no Rufin? Jūsu mūzikas "
+"Dzēst lokālās mūzikas failus un to kešēto bibliotēku no Musid? Jūsu mūzikas "
 "faili netiks dzēsti."
 
 msgid ""
@@ -236,7 +236,7 @@ msgstr ""
 "atskaņotāja URL adresēm"
 
 msgid ""
-"Rufin asks these services about the music you play. All of this can be "
+"Musid asks these services about the music you play. All of this can be "
 "changed later in Preferences."
 msgstr ""
 
@@ -263,9 +263,9 @@ msgid ""
 msgstr ""
 
 msgid ""
-"Temporary library storage is in use. Changes may be lost when Rufin closes."
+"Temporary library storage is in use. Changes may be lost when Musid closes."
 msgstr ""
-"Pašlaik tiek izmantota pagaidu bibliotēkas krātuve. Aizverot Rufin, izmaiņas "
+"Pašlaik tiek izmantota pagaidu bibliotēkas krātuve. Aizverot Musid, izmaiņas "
 "var tikt zaudētas."
 
 msgid ""
@@ -276,7 +276,7 @@ msgstr ""
 "atveriet problēmu vietnē Github."
 
 msgid ""
-"This is a fallback artwork Rufin uses, do you want to set this as the item "
+"This is a fallback artwork Musid uses, do you want to set this as the item "
 "artwork?"
 msgstr ""
 
@@ -1130,8 +1130,8 @@ msgstr[2] "Izmaiņas attiecas uz {count} celiņiem"
 msgid "Changes apply to {count} tracks"
 msgstr "Izmaiņas attiecas uz {count} celiņu"
 
-msgid "Changes take effect after restarting Rufin"
-msgstr "Izmaiņas stāsies spēkā pēc Rufin restartēšanas"
+msgid "Changes take effect after restarting Musid"
+msgstr "Izmaiņas stāsies spēkā pēc Musid restartēšanas"
 
 #, fuzzy
 #| msgid "Change"
@@ -2203,7 +2203,7 @@ msgstr "Ieslēgt EBU R128 analīzi?"
 
 #, fuzzy
 #| msgid "Emby Connect"
-msgid "Enable Rufin Connect"
+msgid "Enable Musid Connect"
 msgstr "Emby Connect"
 
 msgid "Enable automatic backups"
@@ -2369,8 +2369,8 @@ msgstr "Eksportēt atskaņošanas sarakstu"
 msgid "Export preset"
 msgstr "Eksportēt atskaņošanas sarakstu"
 
-msgid "Export your listening history in Rufin"
-msgstr "Eksportējiet savu atskaņošanas vēsturi no Rufin"
+msgid "Export your listening history in Musid"
+msgstr "Eksportējiet savu atskaņošanas vēsturi no Musid"
 
 msgid "Export"
 msgstr "Eksportēt"
@@ -2918,8 +2918,8 @@ msgstr "Jauns atskaņošanas saraksts"
 msgid "Inactive at this sample rate"
 msgstr ""
 
-msgid "Include detailed Rufin diagnostics in this session"
-msgstr "Iekļaut detalizētu Rufin diagnostikas informāciju šajā sesijā"
+msgid "Include detailed Musid diagnostics in this session"
+msgstr "Iekļaut detalizētu Musid diagnostikas informāciju šajā sesijā"
 
 msgid "Increase"
 msgstr "Palielināt"
@@ -2927,8 +2927,8 @@ msgstr "Palielināt"
 msgid "Initials"
 msgstr ""
 
-msgid "Install available updates when Rufin starts"
-msgstr "Instalēt pieejamos atjauninājumus, kad tiek palaists Rufin"
+msgid "Install available updates when Musid starts"
+msgstr "Instalēt pieejamos atjauninājumus, kad tiek palaists Musid"
 
 msgid "Installed"
 msgstr "Uzstādīts"
@@ -3016,8 +3016,8 @@ msgstr "Karaoke režīms"
 msgid "Keep Editing"
 msgstr ""
 
-msgid "Keep Rufin running after closing the window"
-msgstr "Turpināt Rufin darbību pēc loga aizvēršanas"
+msgid "Keep Musid running after closing the window"
+msgstr "Turpināt Musid darbību pēc loga aizvēršanas"
 
 msgid "Keep music available offline. Folder changes only affect new downloads"
 msgstr ""
@@ -3756,7 +3756,7 @@ msgstr "Nekad neatskaņotie"
 msgid "New Playlist"
 msgstr "Jauns atskaņošanas saraksts"
 
-msgid "New Rufin releases from GitHub"
+msgid "New Musid releases from GitHub"
 msgstr ""
 
 msgid "New Smart Playlist"
@@ -4114,7 +4114,7 @@ msgstr "Atvērt mapi"
 
 #, fuzzy
 #| msgid "Quick Connect"
-msgid "Open Rufin Connect"
+msgid "Open Musid Connect"
 msgstr "Ātrā savienošana"
 
 msgid "Open approval page"
@@ -4165,7 +4165,7 @@ msgstr "Atvērt serverī"
 msgid "Open release notes"
 msgstr "Atvērt izdevuma piezīmes"
 
-msgid "Open room when Rufin starts"
+msgid "Open room when Musid starts"
 msgstr ""
 
 msgid "Open settings"
@@ -4349,7 +4349,7 @@ msgstr "Atskaņot nākamo (jauktā secībā)"
 msgid "Play Next"
 msgstr "Atskaņot nākamo"
 
-msgid "Play Rufin's picks instead of the server's own"
+msgid "Play Musid's picks instead of the server's own"
 msgstr ""
 
 msgid "Play album"
@@ -4592,8 +4592,8 @@ msgstr ""
 msgid "Providers"
 msgstr "Pakalpojuma sniedzējs"
 
-msgid "Proxy casting through Rufin"
-msgstr "Pārsūtīšana caur Rufin izmantojot starpniekserveri"
+msgid "Proxy casting through Musid"
+msgstr "Pārsūtīšana caur Musid izmantojot starpniekserveri"
 
 msgid "Public relays"
 msgstr ""
@@ -4630,8 +4630,8 @@ msgstr "Ātrā savienošana"
 msgid "Quick Mix"
 msgstr ""
 
-msgid "Quit Rufin"
-msgstr "Iziet no Rufin"
+msgid "Quit Musid"
+msgstr "Iziet no Musid"
 
 msgid "Quit"
 msgstr "Iziet"
@@ -5100,16 +5100,16 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Quick Connect"
-msgid "Rufin Connect"
+msgid "Musid Connect"
 msgstr "Ātrā savienošana"
 
 #, fuzzy
 #| msgid "Rufin host"
-msgid "Rufin JSON"
-msgstr "Rufin serveris"
+msgid "Musid JSON"
+msgstr "Musid serveris"
 
-msgid "Rufin data folder"
-msgstr "Rufin datu mape"
+msgid "Musid data folder"
+msgstr "Musid datu mape"
 
 msgid "Rufin host"
 msgstr "Rufin serveris"
@@ -5537,8 +5537,8 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Show Rufin"
-msgid "Show Rufin in headline"
-msgstr "Rādīt Rufin"
+msgid "Show Musid in headline"
+msgstr "Rādīt Musid"
 
 msgid "Show Rufin"
 msgstr "Rādīt Rufin"
@@ -6514,8 +6514,8 @@ msgstr "Rādīt albuma vāciņu"
 msgid "Use API key"
 msgstr "Izmantot API atslēgu"
 
-msgid "Use Rufin data folder"
-msgstr "Izmantot Rufin datu mapi"
+msgid "Use Musid data folder"
+msgstr "Izmantot Musid datu mapi"
 
 msgid "Use Saved Login"
 msgstr "Izmantot saglabāto pieteikšanās informāciju"
