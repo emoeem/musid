@@ -1,9 +1,9 @@
 //! What every client's About page says about Musid.
 
-pub const WEBSITE: &str = "https://github.com/emoeem/rufin";
-pub const ISSUES: &str = "https://github.com/emoeem/rufin/issues";
-pub const DONATE: &str = "https://github.com/emoeem/rufin";
-pub const TRANSLATE: &str = "https://github.com/emoeem/rufin/tree/musid-dli/locales";
+pub const WEBSITE: &str = "https://github.com/emoeem/musid";
+pub const ISSUES: &str = "https://github.com/emoeem/musid/issues";
+pub const DONATE: &str = "https://github.com/emoeem/musid";
+pub const TRANSLATE: &str = "https://github.com/emoeem/musid/tree/musid-dli/locales";
 pub const CHAT: &str = "https://matrix.to/#/#rufin:rufin.app";
 pub const DEVELOPERS: &[&str] = &["emoeem", "screwy <me@screwy.dev>"];
 /// Who designed Musid's icon and under which licence, then how to reach them.

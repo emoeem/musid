@@ -6,7 +6,7 @@ Release:        1%{?dist}
 Summary:        Multi-source streaming and local music player built on Rufin
 
 License:        GPL-3.0-or-later AND Apache-2.0 AND BSD-3-Clause AND CC0-1.0 AND CDLA-Permissive-2.0 AND ISC AND MIT AND MPL-2.0 AND NAIST-2003 AND Unicode-3.0 AND Unlicense AND Zlib
-URL:            https://github.com/emoeem/rufin
+URL:            https://github.com/emoeem/musid
 Source0:        Rufin-%{version}.tar.xz
 Source1:        Rufin-%{version}-vendor.tar.xz
 

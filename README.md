@@ -2,339 +2,212 @@
   <img alt="" src="resources/icons/hicolor/512x512/apps/app.rufin.rufin.png" width="40" height="40" align="absmiddle">&nbsp;Musid
 </h1>
 <p>
-  <a href="https://github.com/emoeem/rufin/releases"><img alt="Release" src="https://img.shields.io/github/v/release/emoeem/rufin?label=release"></a>
-  <a href="LICENSE"><img alt="License: GPL-3.0+" src="https://img.shields.io/badge/license-GPL--3.0%2B-blue.svg"></a>
+  <a href="https://github.com/emoeem/musid/releases"><img alt="Release" src="https://img.shields.io/github/v/release/emoeem/musid?label=release"></a>
+  <a href="https://github.com/emoeem/musid/actions/workflows/musid-ci.yml"><img alt="Musid checks" src="https://github.com/emoeem/musid/actions/workflows/musid-ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg"></a>
 </p>
 
-**Musid** is [Rufin](https://github.com/rufin-app/rufin) with streaming built in. One aggregated source plays
-NetEase Cloud Music (网易云音乐), QQ Music (QQ音乐), KuGou (酷狗音乐), KuWo (酷我音乐), Migu (咪咕音乐), Bilibili,
-Jamendo and YouTube Music next to your local folders, network shares and Jellyfin, Navidrome/OpenSubsonic,
-Plex or Emby servers. It adds daily **Charts** (排行榜), a **Playlist Square** (歌单广场), QR and cookie sign-in,
-and **LX Music custom sources** (洛雪音乐音源).
+**Musid** 是基于 [Rufin](https://github.com/rufin-app/rufin) 的跨平台原生音乐播放器，用 Rust、GTK 4、libadwaita 和 GStreamer
+编写。它保留 Rufin 的全部功能（本地库、Jellyfin、Navidrome、Plex、Emby、WebDAV、SMB、无缝播放、歌词、设备同步、
+Web 控制器、Android），并在其上加入聚合在线音源、排行榜、歌单广场和 LX Music 自定义音源。
 
-Musid is a fork of Rufin by screwy, maintained by emoeem. Everything the base player does is described below.
+Musid 由 [emoeem](https://github.com/emoeem) 开发和维护，与上游 Rufin 以及各音乐平台均无关联。
 
 <p align="center">
-  <a href="https://github.com/emoeem/rufin/releases">Releases</a> · <a href="#installation">Installation</a> · <a href="https://rufin.app/docs">Rufin documentation</a> · <a href="UPSTREAM.md">Upstream relationship</a>
+  <a href="#在线音源">在线音源</a> · <a href="#lx-music-自定义音源">LX 音源</a> · <a href="#安装">安装</a> · <a href="#从源码构建">构建</a> · <a href="https://rufin.app/docs">Rufin 文档</a>
 </p>
 
-![Musid](resources/screenshots/Rufin_full.png)
+## 在线音源
 
-## 📂 Sources
+添加一个 **Musid** 音源（设置 → 音源 → 添加 → Musid），以下平台就在同一个库里搜索和播放。每个平台可以单独开关。
 
-| Source | Favorites, ratings and playlists | Metadata editing | Also |
-|---|---|---|---|
-| <img src="resources/icons/hicolor/symbolic/apps/app.rufin.rufin-symbolic.svg" width="20" height="20" align="absmiddle" alt="">&nbsp;&nbsp;**Local folders** | Kept by Musid; ratings can also be written to the files | Written to the files | Folders are watched for changes |
-| <img src="resources/icons/hicolor/64x64/apps/app.rufin.rufin.source.webdav.png" width="18" height="18" align="absmiddle" alt="">&nbsp;&nbsp;**WebDAV / Nextcloud** | Kept by Musid; ratings can also be written to the files | Written to the files | No mount needed |
-| <img src="resources/icons/hicolor/64x64/apps/app.rufin.rufin.source.smb.png" width="18" height="18" align="absmiddle" alt="">&nbsp;&nbsp;**SMB / Samba** | Kept by Musid; ratings can also be written to the files | Written to the files | No mount needed, share discovery |
-| <img src="resources/icons/hicolor/64x64/apps/app.rufin.rufin.source.jellyfin.png" width="18" height="18" align="absmiddle" alt="">&nbsp;&nbsp;**Jellyfin** | On the server | Over the server API | Instant Mix, live library updates |
-| <img src="resources/icons/hicolor/64x64/apps/app.rufin.rufin.source.emby.png" width="18" height="18" align="absmiddle" alt="">&nbsp;&nbsp;**Emby** | On the server; ratings kept by Musid | Over the server API | Instant Mix, live library updates |
-| <img src="resources/icons/hicolor/64x64/apps/app.rufin.rufin.source.navidrome.png" width="18" height="18" align="absmiddle" alt="">&nbsp;&nbsp;**Navidrome** / <img src="resources/icons/hicolor/64x64/apps/app.rufin.rufin.source.opensubsonic.png" width="18" height="18" align="absmiddle" alt="">&nbsp;&nbsp;**OpenSubsonic** | On the server | Through matched local files | Radio, public share links |
-| <img src="resources/icons/hicolor/64x64/apps/app.rufin.rufin.source.plex.png" width="18" height="18" align="absmiddle" alt="">&nbsp;&nbsp;**Plex** | On the server; favorites kept by Musid | Over the server API | Recommendations, Plex Companion, Home profiles |
-
-Downloaded tracks, and tracks of a server matched to local folders, play from disk while activity still goes to the server. You can also configure a local and public adress for a server.
-
-## 🎵 Playback
-
-- **Bit-perfect**: hands each song to your DAC exactly as the file decodes and does its best to verify it. While it is on, Musid takes the output for itself: a sound card on Linux, exclusive mode on Windows, a Core Audio device on macOS, and USB DACs on Android. Next to the switch, it says what reaches the output for the song that's playing
-- **Videos**: an in-app video player. A track can be paired with a video and you can switch between the two, with lyrics shown as a subtitle, karaoke included; on Android, a video keeps playing in picture-in-picture when you leave the app
-- **Recommendations**: Configurable recommendation engine powered by ListenBrainz for queue and track radios
-- **Queue**: Auto DJ keeps it filled with recommendations, and the Server recommendations setting chooses the share of the picks that comes from your server while Musid picks the rest; it can also keep a steady tempo. Past queues of this device, of your other devices and of your server are kept and can be brought back. Skips unavailable tracks automatically, sleep timer
-- **Transitions**: true gapless playback, equal-power crossfade or an adaptive crossfade that follows how each track ends and the next one starts, with an optional fade on play/pause
-- **Loudness**: ReplayGain and EBU R128 normalization with true-peak analysis; results can be written to tags
-- **Sound**: graphic (10, 18 or 31 bands) and parametric equalizer with saved presets per device and AutoEQ/APO import, crossfeed, playback speed and pitch
-- **Radio**: Select a configured radio station or add one yourself, artwork and lyrics are resolved best-effort, with synced lyrics for [LISTEN.moe](https://listen.moe/)
-- **Output**: audio device selection, multichannel output and Dolby/DTS bitstream passthrough, casting to UPnP, Chromecast, Plex apps, your Rufin Connect devices and browsers with the Web UI open
-- **Formats**: broad codec support [^codecs], and CUE sheets as separate playable tracks
-
-## 🎧 Rooms
-
-- Listen together and chat: create a room and invite people with a link
-- The host controls playback; everyone adds songs to the queue and votes to skip, unless the host lets members control playback too
-- Each listener plays their own copy of a song, from whichever source they have it in; a song someone doesn't have sits out for them
-- No account: every room has a new identity, its invite stops working when the room ends
-- Connections between devices are end-to-end encrypted ([Iroh](https://www.iroh.computer/)) and go directly where possible; a relay the host chooses helps devices find each other, and a room carries only its queue and timing, never music
-
-## ✨ Rufin Connect
-
-- Syncs sources, credentials, playlists, favorites, pins, preferences and listening history between your devices; queues, downloads and local paths stay per device
-- Continue playback where another device left off, or control what another device is playing
-- Stream your local music library to another device
-- Devices pair with emoji verification (like Matrix); connections between them are end-to-end encrypted and post-quantum ([Iroh](https://www.iroh.computer/)) and go directly where possible, and a relay you choose helps devices find each other; an encrypted sync folder (local, WebDAV or SMB) covers devices that are never online together
-
-## 📚 Library
-
-- **Browsing**: a customizable Home, Folders, Genres, Moods, History and pins; details pages for tracks, albums and artists; lists can be filtered, and a filter can be saved to use again
-- **Search**: Search within a route or globally, by title or by lyrics. A Search preference chooses where Search looks: live, on the current source's server first and then in the library, or full, in the library of every source. The sections of the Search page can be chosen and reordered
-- **Playlists**: mix tracks from different sources, organize playlists in folders, edit a playlist on its own page, import and export M3U, PLS and XSPF
-- **Smart playlists**: rules on metadata, mood/BPM and play/skip history, with custom sorting and limits; the smart playlists of Navidrome and Plex servers can be edited in Musid too
-- **Recommendations**: track, album, artist, playlist and genre radios from the server or a local fallback
-- **Downloads**: manual or through automatic rules, with optional transcoding; downloaded music stays playable offline
-- **Metadata**: tag and artwork editor with batch editing, MusicBrainz and AcoustID lookup with on-device fingerprint calculations; missing artwork and lyrics are fetched automatically
-- **Lyrics**: synced and word-by-word lyrics with karaoke mode, Furigana/Romaji, translations, online search, editable text and offset, and a timing editor to sync a line or a word as the song plays; saved to your source as embedded tags or `.lrc` files
-- **Activity**: favorites, ratings and listening history; a listening overview you can export as an image, and history as Last.fm/ListenBrainz compatible `.csv`
-- **Sharing**: Share server links of your tracks, or share the song or selected lyrics as an elagant card for social media on Android
-- **Backups**: granular import/export including credentials; scheduled and password-protected backups
-- **Files**: open audio files and playlists as the default player, from the CLI with `rufin track.mp4`, or by dragging them into the window
-
-## 🧩 Integrations
-
-- **Scrobbling**: Last.fm, Libre.fm, ListenBrainz, and self-hosted servers with offline storage and automatic retries; Discord Rich Presence. Last.fm needs an API key of your own, whose owner has a Last.fm Pro subscription
-- **System**: media controls (MPRIS with lyrics on Linux), tray icon, running in the background, and the computer kept from sleeping while it plays; credentials are kept in the system keyring
-- **Private mode**: temporarily pauses external activity
-- **Controller**: control playback, browse the library, manage sources and playlists from a browser or the HTTP API, with token authentication or a Quick Connect code approved from a signed-in device; signed-in browsers can be removed one by one; sound and video can play in the browser itself, and otherwise playback stays on the device running Musid. `rufin` commands go to the Musid that is already running, as in `rufin toggle`, `rufin volume +5` or `rufin play --album kind of blue`. It also runs without the desktop interface:
-```bash
-export RUFIN_API_TOKEN="your_token"
-rufin --headless --listen
-```
-
-## 🖥️ Interface
-
-- **Desktop**: adaptive layout with extra mini player, fullscreen player with visualizer and lyrics, themes including custom ones, a command center that drives the app from the keyboard, and a keyboard shortcuts catalog that you can edit, with global shortcuts.
-- **Android**: built with Jetpack Compose, is also reliable in multiple layouts beyond the regular vertical screen: landscape mode, foldables, tablets, and TVs. Android Auto browses, searches and plays your library, with the queue. Home screen widgets, app icon shortcuts, Quick Settings tiles, automation entries for apps such as Tasker, and keyboard shortcuts on a tablet keyboard.
-
-# Screenshots
-
-| | |
-|:---:|:---:|
-| ![Home](resources/screenshots/Rufin.png) | ![Artist details](resources/screenshots/artist_detail.png) |
-| **Home** | **Artist details** |
-| ![Artists](resources/screenshots/artists.png) | ![Compact sidebar](resources/screenshots/compact_sidebar.png) |
-| **Artists** | **Compact sidebar** |
-| ![Radio](resources/screenshots/radio.png) | ![Fullscreen player](resources/screenshots/fullscreen_player.png) |
-| **Radio** | **Fullscreen player** |
-| ![Custom theme](resources/screenshots/custom_theme.png) | ![Smart playlists](resources/screenshots/smart_playlists.png) |
-| **Custom theme** | **Smart playlists** |
-| ![Playlist settings](resources/screenshots/playlist_settings.png) | ![Metadata editor](resources/screenshots/edit_metadata.png) |
-| **Playlist settings** | **Metadata editor** |
-| ![Metadata lookup](resources/screenshots/edit_metadata_lookup.png) | ![Artwork editor](resources/screenshots/edit_metadata_artwork.png) |
-| **Metadata lookup** | **Artwork editor** |
-| ![Lyrics editor](resources/screenshots/edit_metadata_lyrics.png) | ![Preferences](resources/screenshots/settings.png) |
-| **Lyrics editor** | **Preferences** |
-| ![Auto DJ](resources/screenshots/auto_dj.png) | ![Equalizer](resources/screenshots/equalizer_settings.png) |
-| **Auto DJ** | **Equalizer** |
-
-# Installation
-
-The packages are on [Musid's releases](https://github.com/emoeem/rufin/releases), each with its
-`SHA256SUMS`. A new Musid release is announced in the app; it is installed by downloading its package.
-
-## Linux
-
-Musid needs GTK 4.20, libadwaita 1.9 and GStreamer 1.26 or newer. The packages are built on Ubuntu
-26.04, Fedora 44 and Arch, and install wherever these are at least as new.
-
-| Distribution | Package | Install |
+| 平台 | 搜索与播放 | 每日排行榜 |
 |---|---|---|
-| Debian 13, Ubuntu 26.04 and newer | `musid_<version>-1_amd64.deb` | `sudo apt install ./musid_<version>-1_amd64.deb` |
-| Fedora 44 and newer | `musid-<version>-1.fc44.x86_64.rpm` | `sudo dnf install ./musid-<version>-1.fc44.x86_64.rpm` |
+| 网易云音乐 | 支持 | 支持 |
+| QQ 音乐 | 支持 | 支持 |
+| 酷狗音乐 | 支持 | 支持 |
+| 酷我音乐 | 支持 | 支持 |
+| 咪咕音乐 | 支持 | 支持 |
+| 哔哩哔哩 | 支持 | 支持 |
+| YouTube Music | 支持 | |
+| Apple Music、Jamendo、5sing、千千音乐、JOOX | 支持 | |
+
+- **聚合搜索**：输入一次，所有已启用的平台同时搜索，结果去重后合并成一个列表；翻页继续往后取。
+- **排行榜（Charts）**：各平台的每日榜单，可以整榜播放、全部加入队列，或保存成歌单。
+- **歌单广场（Playlist Square）**：按分类浏览各平台的歌单，也可以按关键词搜索，看到喜欢的直接播放或收藏。
+- **登录**：在“服务账号”里用手机 App 扫码（二维码过期会自动刷新）、微信扫码或粘贴浏览器 Cookie 登录，登录状态随时可见，也能一键退出。Cookie 保存在本机的 Musid 数据目录里。
+- **分享链接**：在搜索框里粘贴歌曲、专辑或歌单的分享链接，直接解析出来。
+- **跨平台补全**：某个平台的曲目解析不了时，Musid 会到其他已启用的平台找同一首歌。
+- **音质**：标准、高品、无损和 Hi-Res，按你选的音质向平台请求。
+
+各平台的接口由 [musid-dli](https://github.com/emoeem/musid-dli) 提供，平台改动接口后需要跟着更新它。能播什么取决于你的账号在
+各平台的权限。YouTube Music 需要能访问 YouTube；连不上时 Musid 会自动跳过它，只用其余平台。
+
+## LX Music 自定义音源
+
+在 **设置 → 集成 → LX Music 音源**（LX Music Custom Sources）里导入 [LX Music](https://github.com/lyswhut/lx-music-desktop)
+格式的自定义音源脚本（`.js`）：粘贴脚本 URL、选择本地文件，或者一键导入
+[VoiceFox](https://github.com/emoeem/voicefox) 已配置的脚本。
+
+- 每个脚本可以开关、调整顺序、重新加载或移除；“优先使用 LX 音源”决定是否在内置平台之前询问脚本。
+- 解析播放地址和歌词时，按顺序询问已启用的脚本，哪个先给出可播放的结果就用哪个。
+- 脚本运行在独立的 [Node.js](https://nodejs.org)（20 或更新版本，需自行安装并在 `PATH` 中）进程里，由 Node 的权限模型约束：
+  只开放网络访问和脚本所在目录的读权限，环境变量只带 `PATH`、`HOME` 等必要的几项，也不能启动子进程。
+- 单个脚本的输出有上限，刷屏或者起不来的脚本会被停用，直到你重新加载或开关它；更新脚本时如果新版本起不来，原来能用的版本会保留。
+
+## 播放器本体
+
+以下功能来自 Rufin，Musid 原样保留：
+
+| 音源 | 收藏、评分与歌单 | 元数据编辑 | 其它 |
+|---|---|---|---|
+| 本地文件夹 | 由 Musid 保存，评分也可写入文件 | 写入文件 | 监视文件夹变化 |
+| WebDAV / Nextcloud | 由 Musid 保存，评分也可写入文件 | 写入文件 | 无需挂载 |
+| SMB / Samba | 由 Musid 保存，评分也可写入文件 | 写入文件 | 无需挂载，共享发现 |
+| Jellyfin | 在服务器上 | 通过服务器 API | Instant Mix、库实时更新 |
+| Emby | 在服务器上，评分由 Musid 保存 | 通过服务器 API | Instant Mix、库实时更新 |
+| Navidrome / OpenSubsonic | 在服务器上 | 通过匹配的本地文件 | 电台、公开分享链接 |
+| Plex | 在服务器上，收藏由 Musid 保存 | 通过服务器 API | 推荐、Plex Companion、Home 用户 |
+
+- **播放**：比特完美（bit-perfect）输出、真正的无缝播放、等功率或自适应交叉淡入淡出、ReplayGain 与 EBU R128 响度
+  归一化、图示与参量均衡器（支持 AutoEQ / APO 导入）、变速变调、视频播放。
+- **歌词**：逐行和逐字歌词、卡拉 OK 模式、注音与罗马音、翻译、在线搜索、歌词编辑与校时，可保存为标签或 `.lrc`。
+- **资料库**：首页、文件夹、流派、心情、历史、可保存的筛选、跨音源的歌单与歌单文件夹、智能歌单、下载与自动下载
+  规则、标签与封面编辑、MusicBrainz 查询。
+- **Rufin Connect**：在设备之间同步音源、账号、歌单、收藏、偏好和播放记录，接续播放，或把本地音乐串流到另一台设备。
+- **一起听（Rooms）**：创建房间，用链接邀请朋友一起听和聊天，连接端到端加密。
+- **控制器**：浏览器里的 Web 界面和 HTTP API，带令牌认证；命令行直接控制正在运行的 Musid。
+- **Android**：Jetpack Compose 界面，支持平板、折叠屏、横屏和 Android Auto。
+- **集成**：Last.fm、Libre.fm、ListenBrainz 听歌记录，Discord Rich Presence，系统媒体控制（MPRIS），托盘图标。
+
+Rufin 自身的功能说明见 [Rufin 文档](https://rufin.app/docs)。
+
+## 安装
+
+发布包放在 [Releases](https://github.com/emoeem/musid/releases)，每个版本附带 `SHA256SUMS`，版本标签形如
+`musid-vX.Y.Z`。仓库目前还没有发布版本，需要先按下面的[从源码构建](#从源码构建)自行编译。
+
+运行 Musid 需要 GTK 4.20、libadwaita 1.9 和 GStreamer 1.26 或更新版本。
+
+### Linux
+
+| 发行版 | 安装包 | 安装命令 |
+|---|---|---|
+| Debian 13、Ubuntu 26.04 及更新 | `musid_<version>-1_amd64.deb` | `sudo apt install ./musid_<version>-1_amd64.deb` |
+| Fedora 44 及更新 | `musid-<version>-1.fc44.x86_64.rpm` | `sudo dnf install ./musid-<version>-1.fc44.x86_64.rpm` |
 | Arch Linux | `musid-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./musid-<version>-1-x86_64.pkg.tar.zst` |
-| Any distribution with glibc 2.43 or newer | `Musid-<version>-x86_64.AppImage` | `chmod +x Musid-<version>-x86_64.AppImage && ./Musid-<version>-x86_64.AppImage` |
+| glibc 2.43 及更新的任意发行版 | `Musid-<version>-x86_64.AppImage` | `chmod +x Musid-<version>-x86_64.AppImage && ./Musid-<version>-x86_64.AppImage` |
 
-Every package installs the executable as both `rufin` and `musid`. The AppImage carries its own libraries
-and GStreamer plugins, and uses the system's graphics drivers and sound server.
+每个包都同时安装 `rufin` 和 `musid` 两个命令。AppImage 自带所需的库和 GStreamer 插件。
 
-## Windows
+### Windows
 
-`Musid-<version>-setup.exe` installs Musid for the current user into `%LOCALAPPDATA%\Programs\Rufin`,
-with a Start Menu entry named Musid, and puts the `rufin` command on the user's `Path`.
+`Musid-<version>-setup.exe`（x64）或 `Musid-<version>-arm64-setup.exe`（Windows on Arm）把 Musid 安装到
+`%LOCALAPPDATA%\Programs\Rufin`，并把 `rufin` 命令加入用户的 `Path`。
 
-## macOS
+### macOS
 
-`Musid-macos-arm64.dmg` is for Apple silicon and `Musid-macos-x86_64.dmg` for Intel Macs, on macOS 15
-or newer. Open the image and drag **Musid** to Applications.
-
-Musid is not notarized, so macOS refuses to start it the first time. Clear the quarantine attribute once:
+`Musid-macos-arm64.dmg` 用于 Apple 芯片，`Musid-macos-x86_64.dmg` 用于 Intel，需要 macOS 15 或更新版本。打开镜像，
+把 **Musid** 拖进“应用程序”。Musid 没有经过公证，第一次启动前清除隔离属性一次：
 
 ```bash
 xattr -rd com.apple.quarantine /Applications/Musid.app
 ```
 
-## LX Music custom sources
+### Android
 
-In **Preferences → Integrations → LX Music Sources**, paste a script URL, pick a local `.js` file, or
-import the scripts VoiceFox keeps. Each script can be switched, reloaded, reordered or removed. Musid
-runs the scripts with [Node.js](https://nodejs.org) 20 or newer, which has to be installed separately
-and be on `PATH`.
+Android 版不在发布包里，按[从源码构建](#从源码构建)自行编译（`just build apk`），需要 Android 7.0 或更新版本。
 
-## Android
-
-The Android app is not part of Musid's releases. It is built from this repository as described under
-[Building locally](#building-locally), and needs Android 7.0 or newer.
-
-## Building locally
-
-<p>
-  <a href="Cargo.toml"><img alt="Rust 1.96+" src="https://img.shields.io/badge/rust-1.96%2B-f74c00?logo=rust"></a>
-  <a href="https://gstreamer.freedesktop.org/"><img alt="GStreamer 1.26+" src="https://img.shields.io/badge/GStreamer-1.26%2B-3584E4?logo=gstreamer&amp;logoColor=white&amp;labelColor=2E3436"></a>
-</p>
-
-Start by cloning the repository. You can build Musid natively or use our Linux development container if you want to keep dependencies outside of your system and have Docker or Podman available.
+## 从源码构建
 
 ```bash
-git clone --branch musid-dli https://github.com/emoeem/rufin.git
-cd rufin
+git clone --branch musid-dli https://github.com/emoeem/musid.git
+cd musid
 ```
 
-### Development container
+构建需要 Rust 1.96 或更新版本、CMake 3.25 或更新版本、Ninja、pkg-config、GTK 4.20、libadwaita 1.9 和 GStreamer 1.26；
+打包和翻译检查还需要 gettext 的 `msgfmt`。
 
-```bash
-just container setup
-just build
-```
-
-This makes just commands go through the container development. If you want to build natively instead after running this one, use `just container disable`.
-
-### Native build
-
-Building Musid requires Rust 1.96 or newer, CMake 3.25 or newer, Ninja,
-pkg-config, GTK 4.20 or newer, libadwaita 1.9 or newer, and GStreamer 1.26 or
-newer. Packaging and translation checks additionally require `msgfmt` from gettext.
-
-**Arch Linux:**
+**Arch Linux：**
 
 ```bash
 sudo pacman -S --needed \
   base-devel rust cargo cmake ninja just pkgconf gettext gtk4 libadwaita \
   gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
-  gst-plugins-ugly gst-libav
+  gst-plugins-ugly gst-libav nodejs
 ```
 
-**Debian Linux:**
-Forky (Testing) is currently required to get GTK 4.20 or newer. Trixie (Stable) only has 4.18.
+**Debian：**（需要 Forky 或更新版本，Trixie 的 GTK 只有 4.18）
 
 ```bash
 sudo apt install --no-install-recommends \
-    rustc cargo cmake ninja-build pkgconf just gettext \
+    rustc cargo cmake ninja-build pkgconf just gettext nodejs \
     libglib2.0-dev libgtk-4-dev libadwaita-1-dev gstreamer1.0-tools \
     gstreamer1.0-plugins-bad libgstreamer1.0-dev \
     libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
 ```
 
-**Fedora:**
+**Fedora：**
 
 ```bash
 sudo dnf install \
-  rust cargo cmake ninja-build just pkgconf-pkg-config gettext gtk4-devel \
+  rust cargo cmake ninja-build just pkgconf-pkg-config gettext nodejs gtk4-devel \
   libadwaita-devel gstreamer1-devel gstreamer1-plugins-base-devel \
   gstreamer1-plugins-base gstreamer1-plugins-good \
   gstreamer1-plugins-bad-free gstreamer1-plugins-bad-free-extras \
   gstreamer1-plugins-ugly-free gstreamer1-plugin-libav
 ```
 
-For additional codecs, install the matching GStreamer plugins.
-
-**Windows:** Windows builds run natively in MSYS2: the UCRT64 environment on x64 and the
-CLANGARM64 environment on Windows on Arm. From that environment's terminal, use MSYS2's
-`pacman.exe` to install the build and packaging dependencies. MSYS2 builds NSIS for x64 only,
-so both use the UCRT64 one:
-
-```bash
-p="$MINGW_PACKAGE_PREFIX"
-pacman -S --needed base-devel git mingw-w64-ucrt-x86_64-nsis \
-  "$p"-{adwaita-icon-theme,cmake,gdk-pixbuf2,gettext-runtime,gettext-tools} \
-  "$p"-{gst-libav,gst-plugins-bad,gst-plugins-base,gst-plugins-good} \
-  "$p"-{gst-plugins-ugly,gstreamer,gtk4,hicolor-icon-theme,libadwaita} \
-  "$p"-{just,ninja,perl,pkgconf,rust,shared-mime-info,toolchain,wavpack}
-```
-
-**macOS:**
-
-```bash
-brew install \
-  rust cmake just pkgconf gettext gtk4 libadwaita gstreamer \
-  librsvg game-music-emu libnice-gstreamer libopenmpt libsoup meson ninja openssl@3 wavpack
-```
-
-**Building:** After you installed dependencies for your operating system, you can build and run:
+装好依赖后构建并运行：
 
 ```bash
 just run
 ```
 
-Local builds are shown as `Musid (Development)` and use the isolated `Rufin.Devel` application
-identity. The first macOS `just run` or
-`just build` automatically creates the persistent local `Rufin Development` signing identity on macOS. The first signing operation may ask for access to the certificate's private
-key; **Always Allow** should keep this one-time.
+本地构建显示为 `Musid (Development)`，使用独立的 `Rufin.Devel` 应用身份，和正式版互不影响。如果想把依赖隔离在系统之外，
+有 Docker 或 Podman 时可以用开发容器：`just container setup` 之后 `just build`，原生构建用 `just container disable` 切回。
 
-On macOS, `just build` creates `.local/artifacts/Rufin.Devel.dmg` for installation and
-platform behavior testing.
-On Windows, `just build` creates the isolated versioned
-`.local/artifacts/Rufin.Devel-*-setup.exe` installer (`-arm64-setup.exe` on Windows on Arm).
+测试、Nix 和容器的更多说明见 [CONTRIBUTING.md](CONTRIBUTING.md#development-environment) 和
+[BUILDING.md](BUILDING.md)；与上游的同步方式见 [UPSTREAM.md](UPSTREAM.md)。
 
-Testing, Nix, and container controls are documented in
-[CONTRIBUTING.md](CONTRIBUTING.md#development-environment).
+## 命令行
 
-# Troubleshooting
-
-Open **Troubleshooting** from the main menu, enable **Debug logging**, reproduce the problem, then click `Save`. Crash logs also appear here on
-the next launch. Logs have secrets and absolute folder paths redacted, but you may still want to review the logs before sharing them.
-There, **Include system information** starts copied and saved logs with Musid's version, the system, the playback settings and the library size.
-
-Or you can just run Musid from the terminal:
+`rufin` 命令会交给正在运行的 Musid 执行：
 
 ```bash
-flatpak run --env=RUST_LOG=debug app.rufin.rufin 2>&1 # for flatpak
+rufin toggle
+rufin volume +5
+rufin play --album kind of blue
+rufin queue --json
 ```
+
+也可以不带界面运行，只提供 Web 界面和 HTTP API：
 
 ```bash
-RUST_LOG=debug rufin # for native packages
+export RUFIN_API_TOKEN="your_token"
+rufin --headless --listen
 ```
+
+`rufin --help` 列出全部命令。
+
+## 日志与排错
+
+从主菜单打开“疑难解答”，开启调试日志，复现问题后保存。也可以在终端里启动：
 
 ```bash
-just run  # for local build
+RUST_LOG=debug rufin
 ```
 
-## Uninstallation
+## 相关项目
 
-You can remove Musid with your package manager, use the uninstaller included with the Windows
-`.exe` (which can also delete the cache), or delete `Musid.app` from Applications if you installed the macOS `.dmg`.
+- [Rufin](https://github.com/rufin-app/rufin)：Musid 所基于的播放器
+- [musid-dli](https://github.com/emoeem/musid-dli)：各音乐平台接口的实现
+- [VoiceFox](https://github.com/emoeem/voicefox)：LX 音源运行方式的参考实现
+- [LX Music](https://github.com/lyswhut/lx-music-desktop)：自定义音源脚本格式的来源
 
-To delete all of Musid’s local data, remove its directories for your operating system:
+## 许可证
 
-- Linux and FreeBSD [(planned):](https://github.com/rufin-app/rufin/issues/811#issuecomment-5471657038) `~/.cache/rufin` and `~/.local/share/rufin`
-- Flatpak: `~/.var/app/app.rufin.rufin/`
-- macOS: `~/Library/Caches/app.rufin.rufin` and `~/Library/Application Support/app.rufin.rufin`
-- Windows: `%APPDATA%\Rufin` and `%LOCALAPPDATA%\Rufin`
+Musid 以 [GPL-3.0-or-later](LICENSE) 发布。它是 [Rufin](https://github.com/rufin-app/rufin)（GPL-3.0-or-later，
+© Jakub Cabal 及其贡献者）的分支，保留了上游的全部代码和许可声明。
 
-# Contributing
-
-To contribute code, please see [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Translations
-
-You can also contribute by translating the app on [Weblate](https://hosted.weblate.org/projects/rufin/app/). Musid's own strings are translated in `locales/` of this repository, and its Chinese catalog is complete.
-
-[![Translation status](https://hosted.weblate.org/widgets/rufin/-/multi-auto.svg)](https://hosted.weblate.org/engage/rufin/?utm_source=widget)
-
-# Credits
-
-Built with [GTK 4](https://www.gtk.org/), [libadwaita](https://gitlab.gnome.org/GNOME/libadwaita/), [gtk-rs](https://gtk-rs.org/) and [GStreamer](https://gstreamer.freedesktop.org/)
-
-Rufin is greatly influenced by [Feishin](https://github.com/jeffvli/feishin), and a lot of design decisions are directly borrowed; as much we can achieve natively.
-
-Player backend design and Smart Playlists are inspired from [Strawberry](https://github.com/strawberrymusicplayer/strawberry) (fork of [Clementine](https://github.com/clementine-player/Clementine)).
-
-Autocue values for adaptive crossfade mode are taken from [Liquidsoap](https://github.com/savonet/liquidsoap) and its contributors.
-
-Icon is designed by [Commenter25](https://commenter.cc) and it is licensed under CC-BY-SA-3.0.
-
-## Translation credits
-
-<img alt="Translators of Rufin by language" src="https://raw.githubusercontent.com/rufin-app/rufin/credits/translators.svg">
-
-## Donations
-
-If you would like to contribute financially, you can do so on [Github](https://github.com/sponsors/screwys) or [buymeacoffee](https://buymeacoffee.com/screwy).
-
-I would like to thank everyone who has made a donation:
-
-<img alt="GitHub sponsors of Rufin" src="https://raw.githubusercontent.com/rufin-app/rufin/credits/sponsors.svg">
-
-# License
-
-[LICENSE](LICENSE)
-
-Plex and the Plex Play logo are trademarks of Plex and used under a license. Other service names and logos are trademarks of their respective owners. Musid is not affiliated with or endorsed by any of them.
-
-[^codecs]:AAC and ALAC (including M4A/MP4), AIFF and WAV, APE, FLAC, TTA and WavPack, MP1/MP2/MP3 and Musepack, Ogg Vorbis/Opus/Speex, MKA and audio-only WebM, WMA/ASF, DSD, tracker modules such as MOD/XM/IT/S3M/MPTM, and emulated game music such as NSF/VGM. All supported packages have the required plugins. You may need additional GStreamer plugins if you are building Musid natively; after installing them, restart Musid and Resync the local library to retry rejected files.
+Musid 不托管任何音频。在线播放依赖各音乐平台的接口和你的账号，请遵守各平台的服务条款。各平台的名称和商标归其所有者。

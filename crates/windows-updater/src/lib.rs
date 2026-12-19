@@ -758,7 +758,7 @@ mod tests {
             "assets": [
                 {
                     "name": installer_asset_name("1.2.3"),
-                    "browser_download_url": "https://github.com/emoeem/rufin/releases/download/musid-v1.2.3/Musid-1.2.3-setup.exe",
+                    "browser_download_url": "https://github.com/emoeem/musid/releases/download/musid-v1.2.3/Musid-1.2.3-setup.exe",
                     "digest": format!("sha256:{digest}")
                 }
             ]
@@ -767,7 +767,7 @@ mod tests {
         assert_eq!(
             release_installer(&release, "1.2.3").unwrap(),
             (
-                "https://github.com/emoeem/rufin/releases/download/musid-v1.2.3/Musid-1.2.3-setup.exe",
+                "https://github.com/emoeem/musid/releases/download/musid-v1.2.3/Musid-1.2.3-setup.exe",
                 digest
             )
         );
@@ -780,7 +780,7 @@ mod tests {
             "assets": [
                 {
                     "name": installer_asset_name("1.2.3"),
-                    "browser_download_url": "https://github.com/emoeem/rufin/releases/download/musid-v1.2.3/Musid-1.2.3-setup.exe",
+                    "browser_download_url": "https://github.com/emoeem/musid/releases/download/musid-v1.2.3/Musid-1.2.3-setup.exe",
                     "digest": "sha256:not-a-digest"
                 }
             ]
@@ -797,7 +797,7 @@ mod tests {
         ] {
             let mut asset = serde_json::json!({
                 "name": installer_asset_name("1.2.3"),
-                "browser_download_url": "https://github.com/emoeem/rufin/releases/download/musid-v1.2.3/Musid-1.2.3-setup.exe",
+                "browser_download_url": "https://github.com/emoeem/musid/releases/download/musid-v1.2.3/Musid-1.2.3-setup.exe",
             });
             if let Some(digest) = digest {
                 asset["digest"] = digest;

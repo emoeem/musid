@@ -8,10 +8,10 @@
   </developer>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
-  <url type="homepage">https://github.com/emoeem/rufin</url>
-  <url type="bugtracker">https://github.com/emoeem/rufin/issues</url>
-  <url type="vcs-browser">https://github.com/emoeem/rufin</url>
-  <url type="translate">https://github.com/emoeem/rufin/tree/musid-dli/locales</url>
+  <url type="homepage">https://github.com/emoeem/musid</url>
+  <url type="bugtracker">https://github.com/emoeem/musid/issues</url>
+  <url type="vcs-browser">https://github.com/emoeem/musid</url>
+  <url type="translate">https://github.com/emoeem/musid/tree/musid-dli/locales</url>
   <branding>
     <color type="primary" scheme_preference="light">#8ecad6</color>
     <color type="primary" scheme_preference="dark">#28596b</color>

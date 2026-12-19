@@ -53,7 +53,7 @@ but a handful of them the same few kinds every time.
   `release_update.rs`. Take upstream's structure and name the product Musid again. What is
   installed keeps its identifiers: the app id `app.rufin.rufin`, the `rufin` binary, the
   `Rufin.Devel` bundle and project name, and the gettext domain. The update check and the Windows
-  updater follow `emoeem/rufin` and its `musid-vX.Y.Z` tags.
+  updater follow `emoeem/musid` and its `musid-vX.Y.Z` tags.
 - **`crates/sources/src/source.rs`.** `SourceKind::Musid` adds an arm to each `Implementation`
   match; a new match from upstream gets its arm before it compiles.
 - **`crates/playback-gstreamer/src/pipeline.rs`.** The stream headers: `source_headers`,

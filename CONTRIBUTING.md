@@ -56,8 +56,8 @@ package requirements, see
 If you have nix available, it is easier to:
 
 ```bash
-git clone https://github.com/emoeem/rufin.git
-cd rufin
+git clone https://github.com/emoeem/musid.git
+cd musid
 nix develop
 ```
 

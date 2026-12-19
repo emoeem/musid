@@ -52,7 +52,7 @@ pub const CHANNEL: &str = identity::CHANNEL;
 
 /// The GitHub repository whose releases the build updates from. Musid has no channel of its
 /// own, so every build follows the one repository.
-pub const RELEASES_REPOSITORY: &str = "emoeem/rufin";
+pub const RELEASES_REPOSITORY: &str = "emoeem/musid";
 
 /// The project name of the app those releases install; its Windows installer is named after it.
 pub const RELEASED_PROJECT_NAME: &str = STABLE_DISPLAY_NAME;

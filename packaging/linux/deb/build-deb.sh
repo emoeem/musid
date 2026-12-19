@@ -24,7 +24,7 @@ install -d "debian/$package/usr/share/doc/$package"
 cat > "debian/$package/usr/share/doc/$package/copyright" <<EOF
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: musid
-Source: https://github.com/emoeem/rufin
+Source: https://github.com/emoeem/musid
 
 Files: *
 Copyright: 2026 emoeem

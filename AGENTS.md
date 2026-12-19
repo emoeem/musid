@@ -38,7 +38,7 @@ Rufin Connect syncs paired devices and runs listen-together rooms.
   translatable strings of the `.ui` files and their msgids, the catalogs. What has to stay for
   compatibility with what is installed does stay: the app id `app.rufin.rufin`, the `rufin`
   binary, the `Rufin.Devel` bundle, the gettext domain.
-- Updates follow the `musid-vX.Y.Z` releases of `emoeem/rufin` and are announced, never installed
+- Updates follow the `musid-vX.Y.Z` releases of `emoeem/musid` and are announced, never installed
   in place.
 
 [UPSTREAM.md](UPSTREAM.md) says how upstream `master` is merged in and where it conflicts.

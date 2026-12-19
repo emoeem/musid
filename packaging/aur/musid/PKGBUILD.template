@@ -9,7 +9,7 @@ pkgver=@PKGVER@
 pkgrel=1
 pkgdesc='Multi-source streaming and local music player built on Rufin: aggregated search, charts, playlist square and LX Music custom sources'
 arch=('x86_64')
-url='https://github.com/emoeem/rufin'
+url='https://github.com/emoeem/musid'
 license=('GPL-3.0-or-later')
 depends=(
   'alsa-lib'
@@ -36,7 +36,7 @@ makedepends=(
 provides=("rufin=${pkgver}")
 conflicts=('rufin')
 options=('!lto' '!debug')
-source=("musid-$pkgver.tar.gz::https://github.com/emoeem/rufin/archive/refs/tags/musid-v$pkgver.tar.gz")
+source=("musid-$pkgver.tar.gz::https://github.com/emoeem/musid/archive/refs/tags/musid-v$pkgver.tar.gz")
 sha256sums=('@SOURCE_SHA256@')
 
 # A Musid release tag is `musid-vX.Y.Z`, and GitHub unpacks its archive into `rufin-musid-vX.Y.Z`.

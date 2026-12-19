@@ -8,8 +8,8 @@
 Start by cloning the repository. You can build Musid natively or use its Linux development container if you want to keep dependencies outside of your system and have Docker or Podman available.
 
 ```bash
-git clone https://github.com/emoeem/rufin.git
-cd rufin
+git clone https://github.com/emoeem/musid.git
+cd musid
 ```
 
 ## Development container

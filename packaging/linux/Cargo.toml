@@ -10,7 +10,7 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 rust-version = "1.96"
 description = "Musid: multi-source streaming and local music player built on Rufin, with aggregated search, charts and playlists"
-repository = "https://github.com/emoeem/rufin"
+repository = "https://github.com/emoeem/musid"
 readme = "README.md"
 publish = false
 

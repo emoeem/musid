@@ -946,7 +946,7 @@ mod tests {
         let release = serde_json::json!({
             "tag_name": "musid-v0.1.0",
             "published_at": "2026-12-19T12:00:00Z",
-            "html_url": "https://github.com/emoeem/rufin/releases/tag/musid-v0.1.0",
+            "html_url": "https://github.com/emoeem/musid/releases/tag/musid-v0.1.0",
             "body": "First Musid release"
         });
         let note = release_note_from_github_json(&release).expect("a release note");
