@@ -801,31 +801,35 @@ pub(in crate::preferences::preferences) fn build_lx_sources_group(
     connect_entry_row_activation(&url_row, &import_url_btn);
     group.add(&url_row);
 
-    let actions_row = adw::ActionRow::builder()
+    // One action a row. Two buttons beside the text took the whole row on a narrow page and
+    // left its title and subtitle a letter a line.
+    let file_row = adw::ActionRow::builder()
         .title(tr("Import Local Script"))
+        .title_lines(1)
         .subtitle(tr("Choose a local .js custom source file from disk"))
+        .subtitle_lines(2)
         .build();
-    actions_row.set_use_markup(false);
-    let actions_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(8)
-        .valign(gtk::Align::Center)
-        .build();
-
+    file_row.set_use_markup(false);
     let pick_file_btn = gtk::Button::builder()
         .label(tr("Choose File..."))
         .valign(gtk::Align::Center)
         .build();
-    actions_box.append(&pick_file_btn);
+    file_row.add_suffix(&pick_file_btn);
+    group.add(&file_row);
 
-    let voicefox_btn = gtk::Button::builder()
-        .label(tr("Import from VoiceFox"))
-        .valign(gtk::Align::Center)
+    // Shown once the state says a VoiceFox installation lists scripts.
+    let voicefox_row = adw::ActionRow::builder()
+        .title(tr("Import from VoiceFox"))
+        .title_lines(1)
+        .subtitle(tr(
+            "Add every custom source script a VoiceFox installation lists",
+        ))
+        .subtitle_lines(2)
+        .activatable(true)
         .visible(false)
         .build();
-    actions_box.append(&voicefox_btn);
-    actions_row.add_suffix(&actions_box);
-    group.add(&actions_row);
+    voicefox_row.set_use_markup(false);
+    group.add(&voicefox_row);
 
     let dynamic_rows: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::new(RefCell::new(Vec::new()));
     let syncing_prefer = Rc::new(Cell::new(false));
@@ -861,7 +865,7 @@ pub(in crate::preferences::preferences) fn build_lx_sources_group(
         let redraw = Rc::clone(&redraw);
         let group_weak = group.downgrade();
         let prefer_weak = prefer_row.downgrade();
-        let vf_btn_weak = voicefox_btn.downgrade();
+        let vf_btn_weak = voicefox_row.downgrade();
         let dynamic_rows = Rc::clone(&dynamic_rows);
         let syncing_prefer = Rc::clone(&syncing_prefer);
         let source = shell.products.source.clone();
@@ -1243,9 +1247,9 @@ pub(in crate::preferences::preferences) fn build_lx_sources_group(
         let weak_shell = Rc::downgrade(shell);
         let rebuild = Rc::clone(&rebuild);
         let notify_change = Rc::clone(&notify_change);
-        voicefox_btn.connect_clicked(move |btn| {
-            btn.set_sensitive(false);
-            let btn_ref = btn.clone();
+        voicefox_row.connect_activated(move |row| {
+            row.set_sensitive(false);
+            let row_ref = row.clone();
             let source = source.clone();
             let weak_shell = weak_shell.clone();
             let rebuild = Rc::clone(&rebuild);
@@ -1273,7 +1277,7 @@ pub(in crate::preferences::preferences) fn build_lx_sources_group(
                         }
                     }
                 }
-                btn_ref.set_sensitive(true);
+                row_ref.set_sensitive(true);
             });
         });
     }

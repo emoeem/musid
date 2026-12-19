@@ -570,6 +570,9 @@ msgstr "新增頻段"
 msgid "Add current"
 msgstr "新增當前曲目"
 
+msgid "Add every custom source script a VoiceFox installation lists"
+msgstr ""
+
 msgid "Add folder"
 msgstr "新增資料夾"
 

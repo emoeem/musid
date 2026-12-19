@@ -592,6 +592,9 @@ msgstr "添加频段"
 msgid "Add current"
 msgstr "添加当前曲目"
 
+msgid "Add every custom source script a VoiceFox installation lists"
+msgstr "添加 VoiceFox 安装中列出的全部自定义音源脚本"
+
 msgid "Add folder"
 msgstr "添加文件夹"
 

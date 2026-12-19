@@ -655,6 +655,9 @@ msgstr "Lisa sagedusriba"
 msgid "Add current"
 msgstr "Lisa praegune"
 
+msgid "Add every custom source script a VoiceFox installation lists"
+msgstr ""
+
 msgid "Add folder"
 msgstr "Lisa kaust"
 

@@ -601,6 +601,9 @@ msgstr ""
 msgid "Add current"
 msgstr ""
 
+msgid "Add every custom source script a VoiceFox installation lists"
+msgstr ""
+
 msgid "Add folder"
 msgstr ""
 

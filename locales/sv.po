@@ -652,6 +652,9 @@ msgstr "Lägg till band"
 msgid "Add current"
 msgstr "Lägg till aktuellt spår"
 
+msgid "Add every custom source script a VoiceFox installation lists"
+msgstr ""
+
 msgid "Add folder"
 msgstr "Lägg till mapp"
 

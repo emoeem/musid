@@ -691,6 +691,9 @@ msgstr "Añadir banda"
 msgid "Add current"
 msgstr "Añade actual"
 
+msgid "Add every custom source script a VoiceFox installation lists"
+msgstr ""
+
 msgid "Add folder"
 msgstr "Agregar carpeta"
 

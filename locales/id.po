@@ -698,6 +698,9 @@ msgstr "Tambah pita"
 msgid "Add current"
 msgstr "Tambah lagu saat ini"
 
+msgid "Add every custom source script a VoiceFox installation lists"
+msgstr ""
+
 msgid "Add folder"
 msgstr "Tambah folder"
 

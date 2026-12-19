@@ -688,6 +688,9 @@ msgstr "Bant ekle"
 msgid "Add current"
 msgstr "Mevcut olanı ekle"
 
+msgid "Add every custom source script a VoiceFox installation lists"
+msgstr ""
+
 msgid "Add folder"
 msgstr "Klasör ekle"
 
