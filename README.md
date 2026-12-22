@@ -85,7 +85,7 @@ Rufin 自身的功能说明见 [Rufin 文档](https://rufin.app/docs)。
 ## 安装
 
 发布包放在 [Releases](https://github.com/emoeem/musid/releases)，每个版本附带 `SHA256SUMS`，版本标签形如
-`musid-vX.Y.Z`。仓库目前还没有发布版本，需要先按下面的[从源码构建](#从源码构建)自行编译。
+`musid-vX.Y.Z`。尚未发布的版本需要按下面的[从源码构建](#从源码构建)自行编译。
 
 运行 Musid 需要 GTK 4.20、libadwaita 1.9 和 GStreamer 1.26 或更新版本。
 

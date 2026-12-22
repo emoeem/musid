@@ -471,16 +471,19 @@ async function renderMusidFields(disabledIds = []) {
       const sCheck = el("input");
       sCheck.type = "checkbox";
       sCheck.checked = Boolean(script.enabled);
+      sCheck.disabled = Boolean(script.requires_local_approval);
       sCheck.addEventListener("change", () => run(async () => {
         await api("/sources/musid/lx/toggle", "POST", { id: script.id, enabled: sCheck.checked });
       }));
       const sLabel = el("label", "checkbox");
       const ver = script.version ? ` · ${script.version}` : "";
-      const detail = script.last_error
-        ? ` (${tr("Initialization failed")}: ${script.last_error})`
-        : script.platforms?.length
-          ? ` (${script.platforms.join("/")} · ${(script.qualities || []).join("/")})`
-          : "";
+      const detail = script.requires_local_approval
+        ? ` (${tr("Approve it in the desktop app")})`
+        : script.last_error
+          ? ` (${tr("Initialization failed")}: ${script.last_error})`
+          : script.platforms?.length
+            ? ` (${script.platforms.join("/")} · ${(script.qualities || []).join("/")})`
+            : "";
       sLabel.append(sCheck, document.createTextNode(`${script.name}${ver}${detail}`));
       sRow.append(sLabel);
 

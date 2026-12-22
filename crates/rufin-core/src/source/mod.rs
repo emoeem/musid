@@ -5177,6 +5177,16 @@ impl SourceOwner {
         sources::musid_lx_set_enabled(&script_id, enabled)
     }
 
+    /// `musid_lx_set_enabled` for a client of the web controller, which cannot approve a script
+    /// that was imported through the web controller.
+    pub fn musid_lx_set_enabled_public(
+        &self,
+        script_id: String,
+        enabled: bool,
+    ) -> sources::SourceResult<sources::MusidLxState> {
+        sources::musid_lx_set_enabled_public(&script_id, enabled)
+    }
+
     /// `musid_lx_set_enabled` for a main thread: switching a script off stops and waits for its
     /// `node` process, off that thread.
     pub async fn musid_lx_set_enabled_async(

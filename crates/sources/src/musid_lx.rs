@@ -490,6 +490,8 @@ pub struct MusidLxScriptInfo {
     pub description: String,
     pub origin: String,
     pub enabled: bool,
+    /// Imported through the web controller and not yet approved in the desktop app.
+    pub requires_local_approval: bool,
     pub platforms: Vec<String>,
     pub qualities: Vec<String>,
     pub last_error: Option<String>,
@@ -583,6 +585,8 @@ struct StoredLxScript {
     #[serde(default = "default_enabled")]
     enabled: bool,
     #[serde(default)]
+    requires_local_approval: bool,
+    #[serde(default)]
     platforms: Vec<String>,
     #[serde(default)]
     qualities: Vec<String>,
@@ -604,6 +608,7 @@ impl StoredLxScript {
             description: self.description.clone(),
             origin: self.origin.clone(),
             enabled: self.enabled,
+            requires_local_approval: self.requires_local_approval,
             platforms: self.platforms.clone(),
             qualities: self.qualities.clone(),
             last_error: self.last_error.clone(),
@@ -1661,6 +1666,7 @@ impl LxSourceManager {
             .filter(|s| {
                 s.enabled
                     && !suspended.contains(&s.id)
+                    && !s.requires_local_approval
                     && (s.platforms.is_empty() || s.platforms.iter().any(|p| p == platform))
             })
             .map(|s| s.id.clone())
@@ -1677,6 +1683,25 @@ impl LxSourceManager {
     }
 
     pub(crate) fn set_enabled(&self, script_id: &str, enabled: bool) -> SourceResult<MusidLxState> {
+        self.set_enabled_with_approval(script_id, enabled, true)
+    }
+
+    /// A client of the web controller may switch a script off, but it cannot approve a script
+    /// that was imported through the web controller. Approval happens in the app on that machine.
+    pub(crate) fn set_enabled_public(
+        &self,
+        script_id: &str,
+        enabled: bool,
+    ) -> SourceResult<MusidLxState> {
+        self.set_enabled_with_approval(script_id, enabled, false)
+    }
+
+    fn set_enabled_with_approval(
+        &self,
+        script_id: &str,
+        enabled: bool,
+        allow_approval: bool,
+    ) -> SourceResult<MusidLxState> {
         {
             let mut guard = self.manifest.lock();
             let entry = guard
@@ -1684,7 +1709,16 @@ impl LxSourceManager {
                 .iter_mut()
                 .find(|s| s.id == script_id)
                 .ok_or_else(|| SourceError::InvalidConfig("LX source script not found".into()))?;
+            if enabled && entry.requires_local_approval && !allow_approval {
+                return Err(SourceError::InvalidConfig(
+                    "this script was imported from the web controller; enable it in the Musid app on this device to approve it"
+                        .into(),
+                ));
+            }
             entry.enabled = enabled;
+            if enabled && allow_approval {
+                entry.requires_local_approval = false;
+            }
             self.persist_manifest(&guard);
         }
         if enabled {
@@ -1832,9 +1866,81 @@ impl LxSourceManager {
             description: meta.description,
             origin: trimmed_origin,
             enabled: was_enabled,
+            requires_local_approval: false,
             platforms,
             qualities,
             last_error,
+        };
+        let info = stored.to_info();
+        {
+            let mut guard = self.manifest.lock();
+            if let Some(existing) = guard.scripts.iter_mut().find(|s| s.id == id) {
+                *existing = stored;
+            } else {
+                guard.scripts.push(stored);
+            }
+            self.persist_manifest(&guard);
+        }
+        Ok(info)
+    }
+
+    /// Stores a script imported through the web controller without executing it or giving it an
+    /// engine. It stays disabled until the person at this machine explicitly enables it in the
+    /// desktop app, which is the point where the script is trusted with the network and Node
+    /// permissions. Replacing an approved script through the web therefore also revokes it.
+    async fn install_remote_script(
+        self: &Arc<Self>,
+        origin: String,
+        code: String,
+    ) -> SourceResult<MusidLxScriptInfo> {
+        let origin = origin.trim().to_owned();
+        if origin.is_empty() {
+            return Err(SourceError::InvalidConfig(
+                "Script origin cannot be empty".into(),
+            ));
+        }
+        if code.trim().is_empty() {
+            return Err(SourceError::InvalidConfig(
+                "LX source script is empty".into(),
+            ));
+        }
+        if code.len() > MAX_SCRIPT_BYTES {
+            return Err(SourceError::InvalidConfig(
+                "LX source script exceeds 10 MiB limit".into(),
+            ));
+        }
+
+        let id = script_id_for_origin(&origin);
+        let fallback_name = fallback_script_name(&origin);
+        let meta = parse_script_metadata(&code, &fallback_name);
+        let scripts_dir = self.scripts_dir();
+        let target_path = self.script_path(&id);
+        let path_for_write = target_path.clone();
+        let bytes = code.into_bytes();
+        tokio::task::spawn_blocking(move || -> SourceResult<()> {
+            std::fs::create_dir_all(&scripts_dir).map_err(|e| {
+                SourceError::InvalidConfig(format!("cannot create scripts dir: {e}"))
+            })?;
+            persist_via_tempfile(&path_for_write, &bytes)
+                .map_err(|e| SourceError::InvalidConfig(format!("cannot save LX script: {e}")))
+        })
+        .await
+        .map_err(|e| SourceError::Other(e.to_string()))??;
+
+        self.engines.lock().remove(&id);
+        self.suspended.lock().remove(&id);
+        let stored = StoredLxScript {
+            id: id.clone(),
+            name: meta.name,
+            version: meta.version,
+            author: meta.author,
+            description: meta.description,
+            origin,
+            enabled: false,
+            requires_local_approval: true,
+            platforms: Vec::new(),
+            qualities: Vec::new(),
+            last_error: None,
         };
         let info = stored.to_info();
         {
@@ -1893,7 +1999,11 @@ impl LxSourceManager {
         let url = script_url(trimmed)?;
         let public_only = importer == Importer::RemoteClient;
         let code = self.download_script(url, public_only).await?;
-        self.install_script(trimmed.to_owned(), code).await
+        if public_only {
+            self.install_remote_script(trimmed.to_owned(), code).await
+        } else {
+            self.install_script(trimmed.to_owned(), code).await
+        }
     }
 
     /// Fetches the body at `url`, following redirects itself so a remote client cannot make
@@ -1980,18 +2090,32 @@ impl LxSourceManager {
         script_id: &str,
         importer: Importer,
     ) -> SourceResult<MusidLxScriptInfo> {
-        let origin = {
+        let (origin, requires_local_approval) = {
             let guard = self.manifest.lock();
             guard
                 .scripts
                 .iter()
                 .find(|s| s.id == script_id)
-                .map(|s| s.origin.clone())
+                .map(|s| (s.origin.clone(), s.requires_local_approval))
                 .ok_or_else(|| SourceError::InvalidConfig("LX source script not found".into()))?
         };
         if origin.starts_with("http://") || origin.starts_with("https://") {
+            // Refreshing a script that is still waiting for local approval must not run it:
+            // it stays pending after the new code is stored.
+            if importer == Importer::User && requires_local_approval {
+                let url = script_url(origin.trim())?;
+                let code = self.download_script(url, false).await?;
+                return self.install_remote_script(origin, code).await;
+            }
             return self.import_url_or_path(&origin, importer).await;
-        } else if let Some(local) = resolve_local_input_path(&origin) {
+        }
+        if requires_local_approval {
+            return Err(SourceError::InvalidConfig(
+                "this script was imported from the web controller; enable it in the app on this device to approve it before reloading"
+                    .into(),
+            ));
+        }
+        if let Some(local) = resolve_local_input_path(&origin) {
             if importer == Importer::RemoteClient {
                 return Err(SourceError::InvalidConfig(
                     "this script was imported from a file on this machine; reload it in the app"
@@ -2773,6 +2897,7 @@ mod tests {
             description: String::new(),
             origin: origin.into(),
             enabled: true,
+            requires_local_approval: false,
             platforms: platforms.iter().map(|p| (*p).to_owned()).collect(),
             qualities: Vec::new(),
             last_error: last_error.map(str::to_owned),
@@ -2786,6 +2911,71 @@ mod tests {
     fn install_script_file(manager: &LxSourceManager, id: &str, code: &str) {
         std::fs::create_dir_all(manager.scripts_dir()).expect("scripts dir");
         std::fs::write(manager.script_path(id), code).expect("script file");
+    }
+
+    #[tokio::test]
+    async fn a_remote_import_waits_for_local_approval_without_running() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let manager = Arc::new(LxSourceManager::in_dir(temp.path()));
+        let info = manager
+            .install_remote_script(
+                "https://example.test/remote.js".into(),
+                WORKING_SCRIPT.into(),
+            )
+            .await
+            .expect("the script is stored");
+
+        assert!(!info.enabled);
+        assert!(info.requires_local_approval);
+        assert!(
+            manager.engines.lock().is_empty(),
+            "the web import must not start Node"
+        );
+        assert!(
+            !manager.active_script_ids("wy").contains(&info.id),
+            "the web import is not used to resolve streams"
+        );
+        let error = manager
+            .set_enabled_public(&info.id, true)
+            .expect_err("the web controller cannot approve it");
+        assert!(error.to_string().contains("web controller"), "{error}");
+        assert!(!manager.manifest.lock().scripts[0].enabled);
+
+        manager.set_enabled(&info.id, true).expect("local approval");
+        let state = manager.state();
+        assert!(state.scripts[0].enabled);
+        assert!(!state.scripts[0].requires_local_approval);
+        assert!(manager.active_script_ids("wy").contains(&info.id));
+    }
+
+    #[tokio::test]
+    async fn reloading_a_pending_script_does_not_run_it() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let manager = Arc::new(LxSourceManager::in_dir(temp.path()));
+        let info = manager
+            .install_remote_script(
+                "https://example.test/remote.js".into(),
+                WORKING_SCRIPT.into(),
+            )
+            .await
+            .expect("the script is stored");
+        // Point the stored origin at a local file so reloading stays offline while the entry
+        // still waits for approval.
+        let source = temp.path().join("pending.js");
+        std::fs::write(&source, WORKING_SCRIPT).expect("source file");
+        manager.manifest.lock().scripts[0].origin = source.to_str().expect("UTF-8 path").to_owned();
+
+        let error = manager
+            .reload_script(&info.id, Importer::User)
+            .await
+            .expect_err("a pending script needs approval before reloading");
+        assert!(error.to_string().contains("approve"), "{error}");
+        assert!(
+            manager.engines.lock().is_empty(),
+            "reloading must not start Node for a pending script"
+        );
+        assert!(manager.manifest.lock().scripts[0].requires_local_approval);
+        assert!(!manager.manifest.lock().scripts[0].enabled);
     }
 
     #[tokio::test]

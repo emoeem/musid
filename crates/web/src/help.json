@@ -89,13 +89,13 @@
     "POST /api/sources/musid/qr/poll": "Poll a musid QR login session with {provider_id,key}. Returns {state,message,user_name}.",
     "POST /api/sources/musid/cookies": "Import browser Cookie header pairs for a musid service with {provider_id,cookies}.",
     "POST /api/sources/musid/logout": "Sign out of a musid service with {provider_id}.",
-    "GET /api/sources/musid/lx": "The LX Music custom sources: {prefer_lx, scripts:[{id,name,author,version,origin,enabled,platforms,last_error}], voicefox_importable}. A script resolves streams and lyrics for the platforms it names before the services answer.",
+    "GET /api/sources/musid/lx": "The LX Music custom sources: {prefer_lx, scripts:[{id,name,author,version,origin,enabled,requires_local_approval,platforms,last_error}], voicefox_importable}. A script resolves streams and lyrics for the platforms it names before the services answer. A script imported from the web controller has requires_local_approval true and runs only after the desktop app enables it.",
     "DELETE /api/sources/musid/lx": "Remove a custom source script with {id}.",
     "POST /api/sources/musid/lx/prefer": "Ask the custom sources before the services with {prefer_lx}.",
-    "POST /api/sources/musid/lx/import": "Import a custom source script by its {url} (http or https, from a host off this machine and its local network, 10 MiB at most). Returns {script, state}.",
-    "POST /api/sources/musid/lx/toggle": "Enable or disable a script with {id, enabled}.",
+    "POST /api/sources/musid/lx/import": "Download a custom source script by its {url} (http or https, from a host off this machine and its local network, 10 MiB at most). It is stored disabled and without execution until enabled in the desktop app. Returns {script, state}.",
+    "POST /api/sources/musid/lx/toggle": "Enable or disable a script with {id, enabled}. A script imported from the web cannot be enabled here until the desktop app approves it.",
     "POST /api/sources/musid/lx/move": "Move a script in the order the sources are asked in, with {id, delta}.",
-    "POST /api/sources/musid/lx/reload": "Read a script from its http(s) origin again with {id}. Returns {script, state}.",
+    "POST /api/sources/musid/lx/reload": "Read a script from its http(s) origin again with {id}. A script imported from the web stays disabled and waiting for approval. Returns {script, state}.",
     "POST /api/sources/local": {
       "paths": [
         "/path/to/music"

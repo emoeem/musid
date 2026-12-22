@@ -732,6 +732,9 @@ fn lx_platform_display_name(code: &str) -> String {
 }
 
 fn format_lx_script_subtitle(script: &MusidLxScriptInfo) -> String {
+    if script.requires_local_approval {
+        return tr("Imported from the web controller. Enable it here to approve and run it.");
+    }
     if let Some(ref error) = script.last_error {
         return format!("{}: {error}", tr("Initialization failed"));
     }

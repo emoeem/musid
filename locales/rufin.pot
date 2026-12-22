@@ -864,6 +864,9 @@ msgstr ""
 msgid "Apply"
 msgstr ""
 
+msgid "Approve it in the desktop app"
+msgstr ""
+
 msgid "Approve sign-in in your browser"
 msgstr ""
 
@@ -2935,6 +2938,9 @@ msgid "Import"
 msgstr ""
 
 msgid "Imported LX source"
+msgstr ""
+
+msgid "Imported from the web controller. Enable it here to approve and run it."
 msgstr ""
 
 #, rust-format

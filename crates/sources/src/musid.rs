@@ -848,6 +848,18 @@ pub fn musid_lx_set_enabled(
     Ok(state)
 }
 
+/// `musid_lx_set_enabled` for a client of the web controller: it may switch a script off, but a
+/// script imported through the web controller must be approved in the desktop app before it runs.
+pub fn musid_lx_set_enabled_public(
+    script_id: &str,
+    enabled: bool,
+) -> SourceResult<crate::musid_lx::MusidLxState> {
+    let runtime = shared_runtime();
+    let state = runtime.lx_sources.set_enabled_public(script_id, enabled)?;
+    runtime.invalidate_all_caches();
+    Ok(state)
+}
+
 /// Moves one configured LX custom source script earlier (`delta < 0`) or later (`delta > 0`).
 pub fn musid_lx_move(script_id: &str, delta: i32) -> SourceResult<crate::musid_lx::MusidLxState> {
     let runtime = shared_runtime();
@@ -1128,29 +1140,96 @@ struct TrackCache {
 
 impl TrackCache {
     fn record(&mut self, tracks: impl DoubleEndedIterator<Item = Track>, capacity: usize) {
-        // Keep the last observation of each track. Refresh their positions in one pass rather
-        // than scanning the full eviction queue separately for every track in a chart or playlist.
+        // Keep the latest observation of each track, filling fields a sparse duplicate did not
+        // carry from older observations. A playlist entry without `extra` must not hide the hash
+        // a search result stored. Refresh positions in one pass rather than scanning the whole
+        // eviction queue for every track.
         let mut seen = HashSet::new();
-        let newest: Vec<_> = tracks
-            .rev()
-            .filter_map(|track| {
-                let key = object_id_of(&track.id);
-                seen.insert(key.clone()).then_some((key, track))
-            })
-            .take(capacity)
-            .collect();
-        self.order.retain(|key| !seen.contains(key));
-        for key in seen {
-            self.entries.remove(&key);
+        let mut index: HashMap<String, usize> = HashMap::new();
+        let mut newest: Vec<(String, Track)> = Vec::new();
+        for track in tracks.rev() {
+            let key = object_id_of(&track.id);
+            if let Some(&position) = index.get(&key) {
+                let (_, current) = &mut newest[position];
+                merge_missing_track(current, track);
+                continue;
+            }
+            if newest.len() >= capacity {
+                break;
+            }
+            seen.insert(key.clone());
+            index.insert(key.clone(), newest.len());
+            newest.push((key, track));
         }
+        self.order.retain(|key| !seen.contains(key));
         while self.order.len() > capacity - newest.len() {
             if let Some(oldest) = self.order.pop_front() {
                 self.entries.remove(&oldest);
             }
         }
-        for (key, track) in newest.into_iter().rev() {
+        for (key, mut track) in newest.into_iter().rev() {
+            if let Some(existing) = self.entries.remove(&key) {
+                merge_missing_track(&mut track, existing);
+            }
             self.order.push_back(key.clone());
             self.entries.insert(key, track);
+        }
+    }
+}
+
+/// Fills what `primary` lacks from `fallback` without replacing data `primary` carries. Used
+/// when the same track is observed twice in one result or across cache updates: one endpoint
+/// may omit `extra`, artwork, duration or qualities that the other has.
+fn merge_missing_track(primary: &mut Track, fallback: Track) {
+    let Track {
+        id: _,
+        title,
+        artists,
+        album,
+        album_id,
+        duration,
+        artwork_url,
+        isrc,
+        available_qualities,
+        audio,
+        extra,
+    } = fallback;
+    if primary.title.is_empty() {
+        primary.title = title;
+    }
+    if primary.artists.is_empty() {
+        primary.artists = artists;
+    }
+    if primary.album.is_none() {
+        primary.album = album;
+    }
+    if primary.album_id.is_none() {
+        primary.album_id = album_id;
+    }
+    if primary.duration.is_none() {
+        primary.duration = duration;
+    }
+    if primary.artwork_url.is_none() {
+        primary.artwork_url = artwork_url;
+    }
+    if primary.isrc.is_none() {
+        primary.isrc = isrc;
+    }
+    for quality in available_qualities {
+        if !primary.available_qualities.contains(&quality) {
+            primary.available_qualities.push(quality);
+        }
+    }
+    if primary.audio.is_none() {
+        primary.audio = audio;
+    }
+    for (key, value) in extra {
+        if primary
+            .extra
+            .get(&key)
+            .is_none_or(|existing| existing.is_empty())
+        {
+            primary.extra.insert(key, value);
         }
     }
 }
@@ -1170,6 +1249,35 @@ fn track_cache_refreshes_recent_observations() {
     );
     assert_eq!(cache.entries.len(), 2);
     assert!(!cache.entries.contains_key("example:b"));
+}
+
+#[cfg(test)]
+#[test]
+fn track_cache_keeps_fields_from_a_sparse_duplicate() {
+    let mut rich = track_of("example:rich").expect("track");
+    rich.title = "Song".to_owned();
+    rich.artists = vec!["Artist".to_owned()];
+    rich.album = Some("Album".to_owned());
+    rich.duration = Some(Duration::from_secs(180));
+    rich.available_qualities = vec![StreamQuality::Lossless];
+    rich.extra.insert("hash".into(), "abc123".into());
+    let mut sparse = track_of("example:rich").expect("track");
+    sparse.title = "Song".to_owned();
+
+    let mut cache = TrackCache::default();
+    cache.record([rich.clone()].into_iter(), 2);
+    cache.record([sparse.clone()].into_iter(), 2);
+    let cached = &cache.entries["example:rich"];
+    assert_eq!(cached.extra.get("hash").map(String::as_str), Some("abc123"));
+    assert_eq!(cached.artists, vec!["Artist".to_owned()]);
+    assert_eq!(cached.duration, Some(Duration::from_secs(180)));
+    assert_eq!(cached.available_qualities, vec![StreamQuality::Lossless]);
+
+    let mut batch = TrackCache::default();
+    batch.record([rich, sparse].into_iter(), 2);
+    let cached = &batch.entries["example:rich"];
+    assert_eq!(cached.extra.get("hash").map(String::as_str), Some("abc123"));
+    assert_eq!(cached.album.as_deref(), Some("Album"));
 }
 
 pub(crate) struct TrackStore {

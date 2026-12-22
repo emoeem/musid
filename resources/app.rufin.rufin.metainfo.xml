@@ -128,7 +128,7 @@
         <ul>
           <li>Aggregated streaming source powered by musid-dli: NetEase Cloud Music, QQ Music, KuGou, KuWo, Migu, Bilibili, Jamendo and YouTube Music, with search, charts, lyrics and share-link import.</li>
           <li>Charts show each service daily leaderboards with Play All, Add to Queue and Save to Playlists, and Playlist Square supports browsing, search and saving playlists.</li>
-          <li>LX Music custom source scripts can be imported, enabled, disabled, reordered and reloaded, and scripts from the web are limited to public http(s) URLs with redirect and destination checks.</li>
+          <li>LX Music custom source scripts can be imported, enabled, disabled, reordered and reloaded, and scripts from the web are limited to public http(s) URLs with redirect and destination checks and must be enabled in the desktop app before they run.</li>
           <li>QR login and cookie sign-in are available for services that need an account.</li>
           <li>Provider settings reload atomically, and the track metadata cache keeps recently used tracks instead of evicting them in first-seen order.</li>
           <li>The tray, notifications, window title, update check and packages use the Musid name where users see it, while compatibility identifiers stay unchanged.</li>

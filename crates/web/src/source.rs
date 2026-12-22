@@ -950,7 +950,7 @@ async fn musid_lx_toggle(
     let input: Input = body(request).await?;
     let state = products
         .source
-        .musid_lx_set_enabled(input.id, input.enabled)
+        .musid_lx_set_enabled_public(input.id, input.enabled)
         .map_err(|e| bad_request(e.to_string()))?;
     Ok(json_response(StatusCode::OK, json!(state)))
 }

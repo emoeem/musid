@@ -223,6 +223,7 @@ jobs:
             set -euo pipefail
             mkdir -p /work/src
             tar -C /src --exclude=./.git -cf - . | tar -C /work/src -xf -
+            cd /work/src
             packaging/linux/arch/build-arch.sh /work/src packaging/aur/musid/PKGBUILD.template \
               "$VERSION" "$SHA256" /out'
 
