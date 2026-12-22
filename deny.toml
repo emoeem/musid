@@ -38,6 +38,18 @@ confidence-threshold = 0.8
 [licenses.private]
 ignore = false
 
+# Musid: rustypipe, which musid-dli reads YouTube Music through, declares `GPL-3.0`, an
+# identifier SPDX has deprecated. Its license is the GNU GPL, version 3, so it is read as
+# GPL-3.0-only, which a Musid distributed under version 3 of the GPL may include.
+[[licenses.clarify]]
+name = "rustypipe"
+expression = "GPL-3.0-only"
+license-files = [{ path = "LICENSE", hash = 0x187a74e2 }]
+
+[[licenses.exceptions]]
+name = "rustypipe"
+allow = ["GPL-3.0-only"]
+
 [bans]
 multiple-versions = "allow"
 wildcards = "allow"
