@@ -66,6 +66,7 @@ jobs:
               | sh -s -- -y --profile minimal --default-toolchain stable >/dev/null
             . "$HOME/.cargo/env"
             mkdir -p /work && cp -a /src/. /work/ && cd /work
+            git config --global --add safe.directory /work
             cargo run --locked -p xtask -- verify release-metadata "$TAG"'
 
       - name: Write the release notes
