@@ -43,67 +43,67 @@
   <screenshots>
     <screenshot type="default">
       <caption>Browse your music library</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/rufin-app/rufin/v0.22.0/resources/screenshots/Rufin.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/Rufin.png</image>
     </screenshot>
     <screenshot>
       <caption>View artist details</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/rufin-app/rufin/v0.22.0/resources/screenshots/artist_detail.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/artist_detail.png</image>
     </screenshot>
     <screenshot>
       <caption>Browse artists</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/rufin-app/rufin/v0.22.0/resources/screenshots/artists.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/artists.png</image>
     </screenshot>
     <screenshot>
       <caption>View an album with the compact sidebar</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/rufin-app/rufin/v0.22.0/resources/screenshots/compact_sidebar.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/compact_sidebar.png</image>
     </screenshot>
     <screenshot>
       <caption>Listen to internet radio</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/rufin-app/rufin/v0.22.0/resources/screenshots/radio.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/radio.png</image>
     </screenshot>
     <screenshot>
       <caption>Use the fullscreen player</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/rufin-app/rufin/v0.22.0/resources/screenshots/fullscreen_player.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/fullscreen_player.png</image>
     </screenshot>
     <screenshot>
       <caption>Browse playlists in a custom theme</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/rufin-app/rufin/v0.22.0/resources/screenshots/custom_theme.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/custom_theme.png</image>
     </screenshot>
     <screenshot>
       <caption>Create smart playlists</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/rufin-app/rufin/v0.22.0/resources/screenshots/smart_playlists.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/smart_playlists.png</image>
     </screenshot>
     <screenshot>
       <caption>Edit a playlist</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/rufin-app/rufin/v0.22.0/resources/screenshots/playlist_settings.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/playlist_settings.png</image>
     </screenshot>
     <screenshot>
       <caption>Edit metadata of several tracks</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/rufin-app/rufin/v0.22.0/resources/screenshots/edit_metadata.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/edit_metadata.png</image>
     </screenshot>
     <screenshot>
       <caption>Look up metadata on MusicBrainz</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/rufin-app/rufin/v0.22.0/resources/screenshots/edit_metadata_lookup.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/edit_metadata_lookup.png</image>
     </screenshot>
     <screenshot>
       <caption>Find and replace artwork</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/rufin-app/rufin/v0.22.0/resources/screenshots/edit_metadata_artwork.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/edit_metadata_artwork.png</image>
     </screenshot>
     <screenshot>
       <caption>Find and sync lyrics</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/rufin-app/rufin/v0.22.0/resources/screenshots/edit_metadata_lyrics.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/edit_metadata_lyrics.png</image>
     </screenshot>
     <screenshot>
       <caption>Adjust preferences</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/rufin-app/rufin/v0.22.0/resources/screenshots/settings.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/settings.png</image>
     </screenshot>
     <screenshot>
       <caption>Tune Auto DJ and radio picks</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/rufin-app/rufin/v0.22.0/resources/screenshots/auto_dj.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/auto_dj.png</image>
     </screenshot>
     <screenshot>
       <caption>Tune the equalizer</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/rufin-app/rufin/v0.22.0/resources/screenshots/equalizer_settings.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/equalizer_settings.png</image>
     </screenshot>
   </screenshots>
   <launchable type="desktop-id">app.rufin.rufin.desktop</launchable>
@@ -122,22 +122,20 @@
     <control>touch</control>
   </supports>
   <releases>
-    <!-- AppStream lists releases newest first. Rufin's own releases before Musid
-         are history of the upstream project, not of this package. -->
-    <release version="0.1.0" date="2026-12-19">
+    <release version="0.1.0" date="2026-12-22">
       <description>
         <p>First Musid release. Musid is a fork of Rufin that adds streaming from Chinese and international music services.</p>
         <ul>
-          <li>Aggregated streaming source powered by musid-dli: NetEase Cloud Music, QQ Music, KuGou, KuWo, Migu, Bilibili, Jamendo and YouTube Music, with search, lyrics and share-link import.</li>
-          <li>Charts: the daily leaderboards of each service, with Play All, Add to Queue and Save to Playlists.</li>
-          <li>Playlist Square: browse and search playlists with cover art, and play or save them.</li>
-          <li>LX Music custom sources: import .js scripts by file, URL or from VoiceFox to resolve streams and lyrics. Each script can be switched, reloaded, reordered or removed.</li>
-          <li>QR login and cookie sign-in for the services that need an account.</li>
-          <li>The tray, notifications, window title and every message name the app Musid. The update check reads Musid's own releases and never replaces the app in place.</li>
-          <li>Chinese translation completed: every message is translated.</li>
-          <li>Packages for Windows, macOS, Debian and Ubuntu (.deb), Fedora (.rpm), AppImage and Arch Linux (.pkg.tar.zst).</li>
+          <li>Aggregated streaming source powered by musid-dli: NetEase Cloud Music, QQ Music, KuGou, KuWo, Migu, Bilibili, Jamendo and YouTube Music, with search, charts, lyrics and share-link import.</li>
+          <li>Charts show each service daily leaderboards with Play All, Add to Queue and Save to Playlists, and Playlist Square supports browsing, search and saving playlists.</li>
+          <li>LX Music custom source scripts can be imported, enabled, disabled, reordered and reloaded, and scripts from the web are limited to public http(s) URLs with redirect and destination checks.</li>
+          <li>QR login and cookie sign-in are available for services that need an account.</li>
+          <li>Provider settings reload atomically, and the track metadata cache keeps recently used tracks instead of evicting them in first-seen order.</li>
+          <li>The tray, notifications, window title, update check and packages use the Musid name where users see it, while compatibility identifiers stay unchanged.</li>
         </ul>
       </description>
     </release>
+    <!-- AppStream lists releases newest first. Rufin's own releases before Musid
+         are history of the upstream project, not of this package. -->
   </releases>
 </component>

@@ -8,7 +8,7 @@
 //! links, expands album and artist collections, and manages persistent QR /
 //! cookie sessions.
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
@@ -415,30 +415,71 @@ struct SharedRuntime {
     qqmusic: musid_dli::source_qqmusic::QqMusicProvider,
     tracks: Arc<TrackStore>,
     lx_sources: Arc<crate::musid_lx::LxSourceManager>,
-    stream_cache: Arc<StreamCache>,
-    negative_cache: Arc<NegativeCache>,
-    lyrics_cache: Arc<LyricsCache>,
+    answers: Arc<AnswerCaches>,
     youtube_dir: Option<PathBuf>,
 }
 
 impl SharedRuntime {
     fn invalidate_provider_caches(&self, provider_id: &str) {
-        self.negative_cache.clear_provider(provider_id);
-        self.clear_answers();
+        self.answers.current().negative.clear_provider(provider_id);
+        self.replace_answers();
     }
 
     fn invalidate_all_caches(&self) {
-        for spec in PROVIDERS {
-            self.negative_cache.clear_provider(spec.id);
-        }
-        self.clear_answers();
+        self.replace_answers();
     }
 
-    /// Forgets what the services answered: lyrics were fetched under an account or through a
-    /// script, and both have changed.
-    fn clear_answers(&self) {
-        self.lyrics_cache.clear();
-        self.stream_cache.clear();
+    /// Forgets what the services answered: lyrics and streams were fetched under an account,
+    /// a preference or a source list, and one of them has changed. The whole set is replaced,
+    /// so a resolve that is still in flight finishes into the set it started with, which no
+    /// later lookup reads.
+    fn replace_answers(&self) {
+        self.answers.replace();
+    }
+}
+
+/// The answers to stream and lyrics requests. The set is replaced whole when what produced
+/// them changes, rather than cleared in place: an operation holds the set it took and its
+/// writes land there, so a concurrent configuration change cannot be undone by a late write.
+struct Answers {
+    stream: StreamCache,
+    negative: NegativeCache,
+    lyrics: LyricsCache,
+}
+
+impl Answers {
+    fn new(stream_ttl: Duration, capacity: usize) -> Self {
+        Self {
+            stream: StreamCache::new(stream_ttl, capacity),
+            negative: NegativeCache::new(NegativeTtlPolicy::standard(), capacity),
+            lyrics: LyricsCache::new(LyricsCacheConfig::default()),
+        }
+    }
+}
+
+/// The current [`Answers`] set. One operation takes the set once and uses it throughout its
+/// reads and writes.
+struct AnswerCaches {
+    current: RwLock<Arc<Answers>>,
+    stream_ttl: Duration,
+    capacity: usize,
+}
+
+impl AnswerCaches {
+    fn new(stream_ttl: Duration, capacity: usize) -> Self {
+        Self {
+            current: RwLock::new(Arc::new(Answers::new(stream_ttl, capacity))),
+            stream_ttl,
+            capacity,
+        }
+    }
+
+    fn current(&self) -> Arc<Answers> {
+        Arc::clone(&self.current.read())
+    }
+
+    fn replace(&self) {
+        *self.current.write() = Arc::new(Answers::new(self.stream_ttl, self.capacity));
     }
 }
 
@@ -479,9 +520,7 @@ fn shared_runtime() -> &'static SharedRuntime {
         // Providers such as QQ Music, NetEase, and KuWo omit `expires_at_unix` on CDN URLs, so
         // keep the default positive TTL bounded to 180s (3 min) to avoid stale 403 links after
         // pausing while still deduplicating concurrent playback + waveform + loudness reads.
-        let stream_cache = Arc::new(StreamCache::new(Duration::from_secs(180), 1024));
-        let negative_cache = Arc::new(NegativeCache::new(NegativeTtlPolicy::standard(), 1024));
-        let lyrics_cache = Arc::new(LyricsCache::new(LyricsCacheConfig::default()));
+        let answers = Arc::new(AnswerCaches::new(Duration::from_secs(180), 1024));
         let qqmusic =
             musid_dli::source_qqmusic::QqMusicProvider::new().with_session_store(sessions.clone());
         let auth_registry = build_registry(&sessions, youtube_dir.as_deref(), &[]);
@@ -492,9 +531,7 @@ fn shared_runtime() -> &'static SharedRuntime {
             qqmusic,
             tracks,
             lx_sources,
-            stream_cache,
-            negative_cache,
-            lyrics_cache,
+            answers,
             youtube_dir,
         }
     })
@@ -822,7 +859,24 @@ pub fn musid_lx_move(script_id: &str, delta: i32) -> SourceResult<crate::musid_l
 /// Reloads and re-initializes one configured LX custom source script.
 pub async fn musid_lx_reload(script_id: &str) -> SourceResult<crate::musid_lx::MusidLxScriptInfo> {
     let runtime = shared_runtime();
-    let info = runtime.lx_sources.reload_script(script_id).await?;
+    let info = runtime
+        .lx_sources
+        .reload_script(script_id, crate::musid_lx::Importer::User)
+        .await?;
+    runtime.invalidate_all_caches();
+    Ok(info)
+}
+
+/// `musid_lx_reload` for a client of the web controller: a script whose source is on this
+/// machine, or whose URL leads to this machine or its local network, is not fetched again.
+pub async fn musid_lx_reload_public(
+    script_id: &str,
+) -> SourceResult<crate::musid_lx::MusidLxScriptInfo> {
+    let runtime = shared_runtime();
+    let info = runtime
+        .lx_sources
+        .reload_script(script_id, crate::musid_lx::Importer::RemoteClient)
+        .await?;
     runtime.invalidate_all_caches();
     Ok(info)
 }
@@ -1073,23 +1127,49 @@ struct TrackCache {
 }
 
 impl TrackCache {
-    fn insert(&mut self, key: String, track: Track) {
-        if let std::collections::hash_map::Entry::Occupied(mut occupied) =
-            self.entries.entry(key.clone())
-        {
-            occupied.insert(track);
-            return;
+    fn record(&mut self, tracks: impl DoubleEndedIterator<Item = Track>, capacity: usize) {
+        // Keep the last observation of each track. Refresh their positions in one pass rather
+        // than scanning the full eviction queue separately for every track in a chart or playlist.
+        let mut seen = HashSet::new();
+        let newest: Vec<_> = tracks
+            .rev()
+            .filter_map(|track| {
+                let key = object_id_of(&track.id);
+                seen.insert(key.clone()).then_some((key, track))
+            })
+            .take(capacity)
+            .collect();
+        self.order.retain(|key| !seen.contains(key));
+        for key in seen {
+            self.entries.remove(&key);
         }
-        while self.entries.len() >= MAX_CACHED_TRACKS {
+        while self.order.len() > capacity - newest.len() {
             if let Some(oldest) = self.order.pop_front() {
                 self.entries.remove(&oldest);
-            } else {
-                break;
             }
         }
-        self.order.push_back(key.clone());
-        self.entries.insert(key, track);
+        for (key, track) in newest.into_iter().rev() {
+            self.order.push_back(key.clone());
+            self.entries.insert(key, track);
+        }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn track_cache_refreshes_recent_observations() {
+    let mut cache = TrackCache::default();
+    let a = track_of("example:a").expect("track a");
+    let b = track_of("example:b").expect("track b");
+    let c = track_of("example:c").expect("track c");
+    cache.record([a.clone(), b].into_iter(), 2);
+    cache.record([a, c].into_iter(), 2);
+    assert_eq!(
+        cache.order,
+        VecDeque::from(["example:a".to_owned(), "example:c".to_owned()])
+    );
+    assert_eq!(cache.entries.len(), 2);
+    assert!(!cache.entries.contains_key("example:b"));
 }
 
 pub(crate) struct TrackStore {
@@ -1118,9 +1198,7 @@ impl TrackStore {
             && let Ok(bytes) = std::fs::read(file)
             && let Ok(stored) = serde_json::from_slice::<Vec<Track>>(&bytes)
         {
-            for track in stored {
-                cache.insert(object_id_of(&track.id), track);
-            }
+            cache.record(stored.into_iter(), MAX_CACHED_TRACKS);
         }
         Self {
             cache: Mutex::new(cache),
@@ -1139,10 +1217,9 @@ impl TrackStore {
             return;
         }
         {
-            let mut guard = self.cache.lock();
-            for track in tracks {
-                guard.insert(object_id_of(&track.id), track.clone());
-            }
+            self.cache
+                .lock()
+                .record(tracks.iter().cloned(), MAX_CACHED_TRACKS);
         }
         if self.path.is_none() {
             return;
@@ -1352,9 +1429,7 @@ pub(crate) struct MusidSource {
     registry_without_youtube: Option<Arc<ProviderRegistry>>,
     tracks: Arc<TrackStore>,
     lx_sources: Option<Arc<crate::musid_lx::LxSourceManager>>,
-    stream_cache: Arc<StreamCache>,
-    negative_cache: Arc<NegativeCache>,
-    lyrics_cache: Arc<LyricsCache>,
+    answers: Arc<AnswerCaches>,
 }
 
 impl MusidSource {
@@ -1365,9 +1440,7 @@ impl MusidSource {
             registry_without_youtube: None,
             tracks: Arc::new(TrackStore::in_memory()),
             lx_sources: None,
-            stream_cache: Arc::new(StreamCache::new(Duration::from_secs(900), 256)),
-            negative_cache: Arc::new(NegativeCache::new(NegativeTtlPolicy::standard(), 256)),
-            lyrics_cache: Arc::new(LyricsCache::new(LyricsCacheConfig::default())),
+            answers: Arc::new(AnswerCaches::new(Duration::from_secs(900), 256)),
         }
     }
 
@@ -1375,18 +1448,14 @@ impl MusidSource {
         registry: Arc<ProviderRegistry>,
         registry_without_youtube: Option<Arc<ProviderRegistry>>,
         tracks: Arc<TrackStore>,
-        stream_cache: Arc<StreamCache>,
-        negative_cache: Arc<NegativeCache>,
-        lyrics_cache: Arc<LyricsCache>,
+        answers: Arc<AnswerCaches>,
     ) -> Self {
         Self {
             registry,
             registry_without_youtube,
             tracks,
             lx_sources: None,
-            stream_cache,
-            negative_cache,
-            lyrics_cache,
+            answers,
         }
     }
 
@@ -2230,7 +2299,8 @@ impl MusidSource {
         let options = ResolveOptions {
             quality: musid_quality(quality),
         };
-        if let Some(cached) = self.stream_cache.get(&track.id, options.quality)
+        let answers = self.answers.current();
+        if let Some(cached) = answers.stream.get(&track.id, options.quality)
             && !is_truncated_preview(&track, &cached)
         {
             return Ok(resolved_stream_of(cached));
@@ -2245,15 +2315,16 @@ impl MusidSource {
             && let Some(lx_stream) = lx.resolve_stream(&track, lx_quality(quality)).await
             && !is_truncated_preview(&track, &lx_stream)
         {
-            self.stream_cache
+            answers
+                .stream
                 .insert(track.id.clone(), options.quality, lx_stream.clone());
             return Ok(resolved_stream_of(lx_stream));
         }
 
         let pipeline = ResolvePipeline {
             health: Some(self.registry.health_monitor()),
-            cache: Some(&self.stream_cache),
-            negative: Some(&self.negative_cache),
+            cache: Some(&answers.stream),
+            negative: Some(&answers.negative),
         };
         let primary = resolve_candidates_cached(
             self.registry.as_ref(),
@@ -2272,7 +2343,8 @@ impl MusidSource {
                     && let Some(lx_stream) = lx.resolve_stream(&track, lx_quality(quality)).await
                     && !is_truncated_preview(&track, &lx_stream)
                 {
-                    self.stream_cache
+                    answers
+                        .stream
                         .insert(track.id.clone(), options.quality, lx_stream.clone());
                     return Ok(resolved_stream_of(lx_stream));
                 }
@@ -2308,7 +2380,8 @@ impl MusidSource {
                     && let Some(lx_stream) = lx.resolve_stream(&track, lx_quality(quality)).await
                     && !is_truncated_preview(&track, &lx_stream)
                 {
-                    self.stream_cache
+                    answers
+                        .stream
                         .insert(track.id.clone(), options.quality, lx_stream.clone());
                     return Ok(resolved_stream_of(lx_stream));
                 }
@@ -2363,8 +2436,11 @@ impl MusidSource {
     ) -> SourceResult<Option<lyrics::LyricsBundle>> {
         let playable = catalog.playable_by_uri(media_uri).await?;
         let track = self.tracks.lookup(track_object_id, playable.as_ref())?;
-        if let Some(cached) = self
-            .lyrics_cache
+        // The set the lookup starts with is the set the answers it fetches are put into: a
+        // configuration change replaces the set instead of clearing it under this request.
+        let answers = self.answers.current();
+        if let Some(cached) = answers
+            .lyrics
             .document_get(&track.id.provider, &track.id.id)
         {
             return Ok(cached.and_then(lyrics_bundle_of));
@@ -2381,11 +2457,9 @@ impl MusidSource {
         if let Some(provider) = self.registry.lyrics_provider(&track.id.provider) {
             match tokio::time::timeout(SEARCH_TIMEOUT, provider.lyrics(&track)).await {
                 Ok(Ok(Some(document))) if has_nonempty_lyrics(&document) => {
-                    self.lyrics_cache.document_put(
-                        &track.id.provider,
-                        &track.id.id,
-                        Some(&document),
-                    );
+                    answers
+                        .lyrics
+                        .document_put(&track.id.provider, &track.id.id, Some(&document));
                     return Ok(lyrics_bundle_of(document));
                 }
                 Ok(Ok(_)) => {}
@@ -2408,7 +2482,8 @@ impl MusidSource {
             && let Some(document) = lx.resolve_lyrics(&track).await
             && has_nonempty_lyrics(&document)
         {
-            self.lyrics_cache
+            answers
+                .lyrics
                 .document_put(&track.id.provider, &track.id.id, Some(&document));
             return Ok(lyrics_bundle_of(document));
         }
@@ -2429,11 +2504,9 @@ impl MusidSource {
             };
             match tokio::time::timeout(SEARCH_TIMEOUT, provider.lyrics(&candidate)).await {
                 Ok(Ok(Some(document))) if has_nonempty_lyrics(&document) => {
-                    self.lyrics_cache.document_put(
-                        &track.id.provider,
-                        &track.id.id,
-                        Some(&document),
-                    );
+                    answers
+                        .lyrics
+                        .document_put(&track.id.provider, &track.id.id, Some(&document));
                     return Ok(lyrics_bundle_of(document));
                 }
                 Ok(Ok(_)) => {}
@@ -2448,7 +2521,8 @@ impl MusidSource {
         }
 
         if !saw_transient_error && !depends_on_account {
-            self.lyrics_cache
+            answers
+                .lyrics
                 .document_put(&track.id.provider, &track.id.id, None);
         }
         Ok(None)
@@ -3701,9 +3775,7 @@ fn build_runtime_source(disabled_providers: &[String]) -> MusidSource {
         registry,
         registry_without_youtube,
         Arc::clone(&runtime.tracks),
-        Arc::clone(&runtime.stream_cache),
-        Arc::clone(&runtime.negative_cache),
-        Arc::clone(&runtime.lyrics_cache),
+        Arc::clone(&runtime.answers),
     )
     .with_lx_sources(Arc::clone(&runtime.lx_sources))
 }
@@ -4228,6 +4300,65 @@ mod charts {
             shelves(&fixture).await,
             vec!["Chart:keeps:top"],
             "a chart the service stopped publishing is hidden"
+        );
+    }
+}
+
+#[cfg(test)]
+mod answer_caches {
+    use super::*;
+
+    fn stream(url: &str) -> StreamInfo {
+        StreamInfo {
+            url: url.to_owned(),
+            quality: StreamQuality::Lossless,
+            format: AudioFormat::Flac,
+            duration: None,
+            expires_at_unix: None,
+            content_length: None,
+            checksum: None,
+            checksum_algorithm: None,
+            headers: Vec::new(),
+            fallback_urls: Vec::new(),
+            fallback_endpoints: Vec::new(),
+            index_range: None,
+            init_range: None,
+            max_chunk_size: None,
+            size_is_advisory: false,
+        }
+    }
+
+    /// A configuration change replaces the set of answers instead of clearing it in place: a
+    /// resolve that was already in flight finishes into the set it started with, which later
+    /// lookups never read again.
+    #[test]
+    fn a_reset_leaves_writes_from_a_resolve_that_started_before_it_behind() {
+        let caches = AnswerCaches::new(Duration::from_secs(180), 16);
+        let in_flight = caches.current();
+        let id = TrackId::new("netease", "track-1");
+        in_flight.stream.insert(
+            id.clone(),
+            StreamQuality::Lossless,
+            stream("https://old.example.test/a.flac"),
+        );
+
+        caches.replace();
+        let after = caches.current();
+        assert!(!Arc::ptr_eq(&in_flight, &after));
+        assert!(after.stream.get(&id, StreamQuality::Lossless).is_none());
+
+        in_flight.stream.insert(
+            id.clone(),
+            StreamQuality::Lossless,
+            stream("https://late.example.test/a.flac"),
+        );
+        assert!(after.stream.get(&id, StreamQuality::Lossless).is_none());
+        assert!(
+            caches
+                .current()
+                .stream
+                .get(&id, StreamQuality::Lossless)
+                .is_none()
         );
     }
 }
@@ -4823,9 +4954,7 @@ mod integration_tests {
             Arc::new(reg),
             None,
             Arc::clone(&track_store),
-            Arc::new(StreamCache::new(Duration::from_secs(900), 128)),
-            Arc::new(NegativeCache::new(NegativeTtlPolicy::standard(), 128)),
-            Arc::new(LyricsCache::new(LyricsCacheConfig::default())),
+            Arc::new(AnswerCaches::new(Duration::from_secs(900), 128)),
         );
         let source_id = library::SourceId::new("musid:test:fallback");
         let source = crate::Source::new(

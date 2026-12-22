@@ -42,6 +42,8 @@ const MAX_QUEUED_LINES: usize = 256;
 const INIT_TIMEOUT: Duration = Duration::from_secs(16);
 const CALL_TIMEOUT: Duration = Duration::from_secs(16);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(20);
+/// Most redirect hops followed while downloading a script.
+const MAX_SCRIPT_REDIRECTS: usize = 6;
 /// First bytes of every event line the wrapper writes; such a line is kept only for a waiting request.
 const EVENT_LINE_PREFIX: &str = "{\"type\":\"event\"";
 /// Compatibility runtime for the LX Music user API (`globalThis.lx`), adapted from VoiceFox's
@@ -1326,6 +1328,10 @@ pub(crate) struct LxSourceManager {
     suspended: Mutex<HashSet<String>>,
     engines: Mutex<HashMap<String, Arc<Mutex<LxNodeEngine>>>>,
     http: reqwest::Client,
+    /// The client that downloads a script for a remote client: its resolver refuses an address
+    /// on this machine or its local network and it never goes through a proxy, which would
+    /// resolve the name on its own.
+    http_public: Option<reqwest::Client>,
 }
 
 /// What starting the staged copy of a script led to.
@@ -1461,6 +1467,44 @@ async fn ensure_public_url(url: &url::Url) -> SourceResult<()> {
     Ok(())
 }
 
+/// The resolver of the client that downloads a script for a remote client. It refuses any
+/// address on this machine or its local network, so a name that points there is never
+/// connected to, even when its answer changes between the check and the connection.
+struct PublicOnlyResolver;
+
+impl reqwest::dns::Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let resolved = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?;
+            let mut addresses = Vec::new();
+            for address in resolved {
+                if is_local_address(address.ip()) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!(
+                            "refusing to download a script from {}: the host is on this machine or its local network",
+                            address.ip()
+                        ),
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
+                addresses.push(address);
+            }
+            if addresses.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("could not resolve script host {host}"),
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 /// Reads a downloaded script body. One that declares more than the limit is refused unread, and
 /// one that merely sends more is cut off at the limit, so an oversized body is never buffered whole.
 async fn read_script_body<S>(content_length: Option<u64>, stream: S) -> SourceResult<String>
@@ -1509,8 +1553,19 @@ impl LxSourceManager {
         let http = reqwest::Client::builder()
             .timeout(DOWNLOAD_TIMEOUT)
             .user_agent("lx-music-desktop/2.8.0")
+            // Redirects are followed by `download_script`, which checks every hop before it is
+            // requested and cannot be skipped by the client.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_default();
+        let http_public = reqwest::Client::builder()
+            .timeout(DOWNLOAD_TIMEOUT)
+            .user_agent("lx-music-desktop/2.8.0")
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(PublicOnlyResolver)
+            .no_proxy()
+            .build()
+            .ok();
         Self {
             storage_dir,
             runtime_dir,
@@ -1518,6 +1573,7 @@ impl LxSourceManager {
             suspended: Mutex::new(suspended),
             engines: Mutex::new(HashMap::new()),
             http,
+            http_public,
         }
     }
 
@@ -1775,7 +1831,7 @@ impl LxSourceManager {
             author: meta.author,
             description: meta.description,
             origin: trimmed_origin,
-            enabled: true,
+            enabled: was_enabled,
             platforms,
             qualities,
             last_error,
@@ -1785,7 +1841,6 @@ impl LxSourceManager {
             let mut guard = self.manifest.lock();
             if let Some(existing) = guard.scripts.iter_mut().find(|s| s.id == id) {
                 *existing = stored;
-                existing.enabled = was_enabled;
             } else {
                 guard.scripts.push(stored);
             }
@@ -1837,34 +1892,93 @@ impl LxSourceManager {
         }
         let url = script_url(trimmed)?;
         let public_only = importer == Importer::RemoteClient;
-        // The host is checked before anything is requested from it.
-        if public_only {
-            ensure_public_url(&url).await?;
-        }
-        let response = self
-            .http
-            .get(url.clone())
-            .send()
-            .await
-            .map_err(|e| SourceError::Network(format!("failed to download LX script: {e}")))?;
-        // A redirect may lead to a host the first one was not: where the answer came from is
-        // held to the same rule.
-        if public_only && response.url() != &url {
-            ensure_public_url(response.url()).await?;
-        }
-        if !response.status().is_success() {
-            return Err(SourceError::Network(format!(
-                "script download returned HTTP {}",
-                response.status()
-            )));
-        }
-        let code = read_script_body(response.content_length(), response.bytes_stream()).await?;
+        let code = self.download_script(url, public_only).await?;
         self.install_script(trimmed.to_owned(), code).await
+    }
+
+    /// Fetches the body at `url`, following redirects itself so a remote client cannot make
+    /// Musid request a host on this machine or its local network: every hop is checked before
+    /// the request goes out, and the address actually connected to is checked again.
+    async fn download_script(&self, url: url::Url, public_only: bool) -> SourceResult<String> {
+        let client = if public_only {
+            self.http_public.as_ref().ok_or_else(|| {
+                SourceError::Other(
+                    "cannot download a script for a remote client: the restricted HTTP client did not start"
+                        .into(),
+                )
+            })?
+        } else {
+            &self.http
+        };
+        let mut current = url;
+        let mut redirects = 0;
+        loop {
+            if public_only {
+                ensure_public_url(&current).await?;
+            }
+            let response =
+                client.get(current.clone()).send().await.map_err(|e| {
+                    SourceError::Network(format!("failed to download LX script: {e}"))
+                })?;
+            if public_only {
+                // A resolver can answer differently on the second lookup: where the answer came
+                // from is held to the same rule as where it was asked from.
+                if response.url() != &current {
+                    ensure_public_url(response.url()).await?;
+                }
+                if let Some(peer) = response.remote_addr()
+                    && is_local_address(peer.ip())
+                {
+                    return Err(SourceError::InvalidConfig(format!(
+                        "refusing to download a script from {}: the host is on this machine or its local network",
+                        peer.ip()
+                    )));
+                }
+            }
+            let status = response.status();
+            if matches!(
+                status,
+                reqwest::StatusCode::MOVED_PERMANENTLY
+                    | reqwest::StatusCode::FOUND
+                    | reqwest::StatusCode::SEE_OTHER
+                    | reqwest::StatusCode::TEMPORARY_REDIRECT
+                    | reqwest::StatusCode::PERMANENT_REDIRECT
+            ) {
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or_else(|| {
+                        SourceError::Network(format!(
+                            "script download redirected without a Location (HTTP {status})"
+                        ))
+                    })?;
+                let next = current.join(location).map_err(|_| {
+                    SourceError::Network("script download redirected to an invalid URL".into())
+                })?;
+                let next = script_url(next.as_str())?;
+                redirects += 1;
+                if redirects > MAX_SCRIPT_REDIRECTS {
+                    return Err(SourceError::Network(
+                        "script download redirected too many times".into(),
+                    ));
+                }
+                current = next;
+                continue;
+            }
+            if !status.is_success() {
+                return Err(SourceError::Network(format!(
+                    "script download returned HTTP {status}"
+                )));
+            }
+            return read_script_body(response.content_length(), response.bytes_stream()).await;
+        }
     }
 
     pub(crate) async fn reload_script(
         self: &Arc<Self>,
         script_id: &str,
+        importer: Importer,
     ) -> SourceResult<MusidLxScriptInfo> {
         let origin = {
             let guard = self.manifest.lock();
@@ -1876,13 +1990,15 @@ impl LxSourceManager {
                 .ok_or_else(|| SourceError::InvalidConfig("LX source script not found".into()))?
         };
         if origin.starts_with("http://") || origin.starts_with("https://") {
-            if let Ok(updated) = self.import_url_or_path(&origin, Importer::User).await {
-                return Ok(updated);
+            return self.import_url_or_path(&origin, importer).await;
+        } else if let Some(local) = resolve_local_input_path(&origin) {
+            if importer == Importer::RemoteClient {
+                return Err(SourceError::InvalidConfig(
+                    "this script was imported from a file on this machine; reload it in the app"
+                        .into(),
+                ));
             }
-        } else if let Some(local) = resolve_local_input_path(&origin)
-            && let Ok(updated) = self.import_file(&local).await
-        {
-            return Ok(updated);
+            return self.import_file(&local).await;
         }
         let cached_path = self.script_path(script_id);
         let code = std::fs::read_to_string(&cached_path).map_err(|e| {
@@ -2855,6 +2971,178 @@ mod tests {
             std::fs::read_to_string(manager.script_path(&fresh.id)).expect("script file"),
             again
         );
+    }
+
+    #[tokio::test]
+    async fn reloading_a_disabled_script_returns_the_persisted_state() {
+        if !node_capabilities().available {
+            return;
+        }
+        let temp = tempfile::tempdir().expect("tempdir");
+        let manager = Arc::new(LxSourceManager::in_dir(temp.path()));
+        let path = temp.path().join("source.js");
+        let origin = path.to_str().expect("UTF-8 path");
+        // Unlike the header-only fixture, this export completes the wrapper's startup handshake.
+        let code = format!("{WORKING_SCRIPT}\nmodule.exports.musicUrl = () => '';\n");
+        std::fs::write(&path, code).expect("source script");
+        let id = seed(&manager, origin, "Working Source", &["wy"], None);
+        manager.manifest.lock().scripts[0].enabled = false;
+        let info = manager
+            .reload_script(&id, Importer::User)
+            .await
+            .expect("reload script");
+        assert!(info.last_error.is_none());
+        assert!(!info.enabled);
+        assert!(!manager.state().scripts[0].enabled);
+        assert!(!LxSourceManager::in_dir(temp.path()).state().scripts[0].enabled);
+        assert!(!manager.engines.lock().contains_key(&id));
+    }
+
+    #[tokio::test]
+    async fn reloading_an_unreadable_source_reports_failure_and_keeps_the_installed_copy() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let manager = Arc::new(LxSourceManager::in_dir(temp.path()));
+        let path = temp.path().join("source.js");
+        let origin = path.to_str().expect("UTF-8 path");
+        std::fs::write(&path, [0xff]).expect("write invalid UTF-8");
+        let id = seed(&manager, origin, "Working Source", &["wy"], None);
+        install_script_file(&manager, &id, WORKING_SCRIPT);
+
+        let error = manager
+            .reload_script(&id, Importer::User)
+            .await
+            .expect_err("unreadable source");
+        assert!(error.to_string().contains("cannot read UTF-8 JS script"));
+        assert_eq!(
+            std::fs::read_to_string(manager.script_path(&id)).expect("installed script"),
+            WORKING_SCRIPT
+        );
+    }
+
+    #[tokio::test]
+    async fn a_remote_client_does_not_fetch_a_script_from_this_machine() {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(path("/source.js"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(WORKING_SCRIPT))
+            .mount(&server)
+            .await;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let manager = Arc::new(LxSourceManager::in_dir(temp.path()));
+        let url = format!("{}/source.js", server.uri());
+        let error = manager
+            .import_url_or_path(&url, Importer::RemoteClient)
+            .await
+            .expect_err("a host on this machine is refused");
+        assert!(
+            error
+                .to_string()
+                .contains("this machine or its local network"),
+            "{error}"
+        );
+        assert!(manager.manifest.lock().scripts.is_empty());
+        assert!(
+            server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .is_empty(),
+            "the refused host is never asked"
+        );
+    }
+
+    /// The check before a request asks the resolver first; the resolver of the public client asks
+    /// again at connection time, so a name whose answer changes in between cannot reach this
+    /// machine either.
+    #[tokio::test]
+    async fn the_public_resolver_refuses_a_name_that_points_at_this_machine() {
+        let name: reqwest::dns::Name = "localhost".parse().expect("a valid host name");
+        let error = match reqwest::dns::Resolve::resolve(&PublicOnlyResolver, name).await {
+            Ok(_) => panic!("localhost is this machine"),
+            Err(error) => error,
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("is on this machine or its local network"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn downloading_a_script_follows_redirects() {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(path("/start.js"))
+            .respond_with(ResponseTemplate::new(302).insert_header("Location", "/source.js"))
+            .mount(&server)
+            .await;
+        Mock::given(path("/source.js"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(WORKING_SCRIPT))
+            .mount(&server)
+            .await;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let manager = Arc::new(LxSourceManager::in_dir(temp.path()));
+        let url = format!("{}/start.js", server.uri());
+        let info = manager
+            .import_url_or_path(&url, Importer::User)
+            .await
+            .expect("the redirect is followed");
+        assert_eq!(info.origin, url);
+        assert_eq!(
+            std::fs::read_to_string(manager.script_path(&info.id)).expect("installed script"),
+            WORKING_SCRIPT
+        );
+    }
+
+    #[tokio::test]
+    async fn a_redirect_loop_ends_the_download() {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(path("/loop.js"))
+            .respond_with(ResponseTemplate::new(302).insert_header("Location", "/loop.js"))
+            .mount(&server)
+            .await;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let manager = Arc::new(LxSourceManager::in_dir(temp.path()));
+        let url = format!("{}/loop.js", server.uri());
+        let error = manager
+            .import_url_or_path(&url, Importer::User)
+            .await
+            .expect_err("a loop is not followed forever");
+        assert!(error.to_string().contains("too many times"), "{error}");
+        assert!(
+            server.received_requests().await.unwrap_or_default().len() <= MAX_SCRIPT_REDIRECTS + 1,
+            "the hop limit bounds the requests"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_another_scheme_is_refused() {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(path("/bad.js"))
+            .respond_with(
+                ResponseTemplate::new(302).insert_header("Location", "file:///etc/passwd"),
+            )
+            .mount(&server)
+            .await;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let manager = Arc::new(LxSourceManager::in_dir(temp.path()));
+        let url = format!("{}/bad.js", server.uri());
+        let error = manager
+            .import_url_or_path(&url, Importer::User)
+            .await
+            .expect_err("only http(s) redirections are followed");
+        assert!(error.to_string().contains("https:// or http://"), "{error}");
     }
 
     #[test]

@@ -92,10 +92,10 @@
     "GET /api/sources/musid/lx": "The LX Music custom sources: {prefer_lx, scripts:[{id,name,author,version,origin,enabled,platforms,last_error}], voicefox_importable}. A script resolves streams and lyrics for the platforms it names before the services answer.",
     "DELETE /api/sources/musid/lx": "Remove a custom source script with {id}.",
     "POST /api/sources/musid/lx/prefer": "Ask the custom sources before the services with {prefer_lx}.",
-    "POST /api/sources/musid/lx/import": "Import a custom source script: one by its {url} (http or https, from a host off this machine and its local network, 10 MiB at most), or uploaded as {origin, code}; {voicefox: true} imports every script a VoiceFox installation lists.",
+    "POST /api/sources/musid/lx/import": "Import a custom source script by its {url} (http or https, from a host off this machine and its local network, 10 MiB at most). Returns {script, state}.",
     "POST /api/sources/musid/lx/toggle": "Enable or disable a script with {id, enabled}.",
     "POST /api/sources/musid/lx/move": "Move a script in the order the sources are asked in, with {id, delta}.",
-    "POST /api/sources/musid/lx/reload": "Read a script from its origin again with {id}. Returns {script, state}.",
+    "POST /api/sources/musid/lx/reload": "Read a script from its http(s) origin again with {id}. Returns {script, state}.",
     "POST /api/sources/local": {
       "paths": [
         "/path/to/music"

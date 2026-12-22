@@ -322,34 +322,12 @@ let musidQrRound = 0;
 let musidDraw = 0;
 // The musid fields' draw on its way, for the form that opened it to wait for.
 let musidFields = null;
-// The largest script file the import reads.
-const LX_SCRIPT_MAX_BYTES = 10 * 1024 * 1024;
-
 function stopMusidQrPoll() {
   musidQrRound += 1;
   if (musidQrTimer) {
     clearInterval(musidQrTimer);
     musidQrTimer = null;
   }
-}
-
-// The digest that tells same-named script files apart in their origin. SHA-256 comes with Web
-// Crypto, which only a page served securely has; over plain HTTP two 32-bit passes stand in,
-// marked so the two are never taken for one.
-async function codeDigest(code) {
-  const bytes = new TextEncoder().encode(code);
-  if (globalThis.crypto?.subtle) {
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-    return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  }
-  let high = 0x811c9dc5;
-  let low = 0x9e3779b9;
-  for (const byte of bytes) {
-    high = Math.imul(high ^ byte, 0x01000193);
-    low = Math.imul(low ^ byte, 0x85ebca6b);
-  }
-  const hex = (word) => (word >>> 0).toString(16).padStart(8, "0");
-  return `fnv2-${hex(high)}${hex(low)}`;
 }
 
 async function renderMusidFields(disabledIds = []) {
@@ -485,40 +463,7 @@ async function renderMusidFields(disabledIds = []) {
         await renderMusidFields(selectedDisabledMusidProviders());
       });
     }, null, "text-button");
-
-    const fileInput = el("input");
-    fileInput.type = "file";
-    fileInput.accept = ".js,application/javascript,text/javascript";
-    fileInput.hidden = true;
-    fileInput.addEventListener("change", () => {
-      const file = fileInput.files?.[0];
-      if (!file) return;
-      run(async () => {
-        if (file.size > LX_SCRIPT_MAX_BYTES) {
-          notice(tr("File is larger than 10 MiB: {name}", { name: file.name }));
-          return;
-        }
-        // The Rufin machine keeps a script by its origin: a digest of what the file holds keeps
-        // same-named files from different folders from replacing each other.
-        const code = await file.text();
-        await api("/sources/musid/lx/import", "POST", {
-          origin: `upload:${file.name}:${await codeDigest(code)}`,
-          code,
-        });
-        notice(tr("Imported LX source"));
-        await renderMusidFields(selectedDisabledMusidProviders());
-      });
-    });
-    const pickBtn = button(tr("Choose File..."), () => fileInput.click(), null, "text-button");
-    importRow.append(urlInput, importBtn, pickBtn, fileInput);
-
-    if (lxState.voicefox_importable > 0) {
-      importRow.append(button(tr("Import from VoiceFox"), () => run(async () => {
-        await api("/sources/musid/lx/import", "POST", { voicefox: true });
-        notice(tr("Imported LX source"));
-        await renderMusidFields(selectedDisabledMusidProviders());
-      }), null, "text-button"));
-    }
+    importRow.append(urlInput, importBtn);
     host.append(importRow);
 
     for (const script of lxState.scripts || []) {
@@ -539,15 +484,19 @@ async function renderMusidFields(disabledIds = []) {
       sLabel.append(sCheck, document.createTextNode(`${script.name}${ver}${detail}`));
       sRow.append(sLabel);
 
-      const reloadBtn = button(tr("Reload Script"), () => run(async () => {
-        await api("/sources/musid/lx/reload", "POST", { id: script.id });
-        await renderMusidFields(selectedDisabledMusidProviders());
-      }), null, "text-button");
+      const remoteOrigin = script.origin.startsWith("http://") || script.origin.startsWith("https://");
+      const reloadBtn = remoteOrigin
+        ? button(tr("Reload Script"), () => run(async () => {
+            await api("/sources/musid/lx/reload", "POST", { id: script.id });
+            await renderMusidFields(selectedDisabledMusidProviders());
+          }), null, "text-button")
+        : null;
       const delBtn = button(tr("Remove"), () => run(async () => {
         await api("/sources/musid/lx", "DELETE", { id: script.id });
         await renderMusidFields(selectedDisabledMusidProviders());
       }), null, "text-button");
-      sRow.append(reloadBtn, delBtn);
+      if (reloadBtn) sRow.append(reloadBtn);
+      sRow.append(delBtn);
       host.append(sRow);
     }
   }

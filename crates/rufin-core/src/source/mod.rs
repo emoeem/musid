@@ -5234,6 +5234,22 @@ impl SourceOwner {
             .map_err(|error| SourceError::Other(error.to_string()))?
     }
 
+    /// `musid_lx_reload` for a client of the web controller: only an http(s) origin off this
+    /// machine and its local network is fetched again.
+    pub async fn musid_lx_reload_public(
+        &self,
+        script_id: String,
+    ) -> sources::SourceResult<sources::MusidLxScriptInfo> {
+        let (sender, receiver) = async_channel::bounded(1);
+        self.shared.runtime.spawn(async move {
+            let _ = sender.try_send(sources::musid_lx_reload_public(&script_id).await);
+        });
+        receiver
+            .recv()
+            .await
+            .map_err(|error| SourceError::Other(error.to_string()))?
+    }
+
     pub fn musid_lx_remove(
         &self,
         script_id: String,

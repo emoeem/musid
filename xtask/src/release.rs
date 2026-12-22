@@ -181,7 +181,7 @@ fn notes(mut args: Vec<String>) -> Result<()> {
     if base_tag.is_empty() {
         // A replaced release's own tag is not its base.
         base_tag = latest_release_tag(&version, &target)?
-            .ok_or("could not find previous v* tag; pass --base TAG")?;
+            .ok_or("could not find previous musid-v* tag; pass --base TAG")?;
     }
     ensure_tag_exists(&base_tag)?;
     print!("{}", release_notes(&base_tag, &version, summary, &target)?);
@@ -196,7 +196,7 @@ fn latest_release_tag(version: &str, target: &str) -> Result<Option<String>> {
             "--tags",
             "--abbrev=0",
             "--match",
-            "v[0-9]*",
+            "musid-v[0-9]*",
             "--exclude",
             version,
             target,
@@ -962,12 +962,26 @@ pub(crate) fn metainfo_at_ref(reference: &str) -> Result<String> {
 
 fn replace_raw_resource_refs(input: &str, version: &str) -> String {
     let mut output = String::new();
-    let needle = "https://raw.githubusercontent.com/rufin-app/rufin/";
+    let needles = [
+        "https://raw.githubusercontent.com/rufin-app/rufin/",
+        "https://raw.githubusercontent.com/emoeem/musid/",
+    ];
+    let replacement = format!(
+        "https://raw.githubusercontent.com/emoeem/musid/{}v{version}/resources/",
+        MUSID_TAG_PREFIX
+    );
     let mut index = 0;
 
-    while let Some(offset) = input[index..].find(needle) {
-        let start = index + offset;
-        output.push_str(&input[index..start + needle.len()]);
+    while let Some((start, needle)) = needles
+        .iter()
+        .filter_map(|needle| {
+            input[index..]
+                .find(needle)
+                .map(|offset| (index + offset, *needle))
+        })
+        .min_by_key(|(start, _)| *start)
+    {
+        output.push_str(&input[index..start]);
         let after_ref = start + needle.len();
         if let Some(offset) = input[after_ref..].find('/').filter(|offset| {
             let path = &input[after_ref + offset..];
@@ -978,9 +992,10 @@ fn replace_raw_resource_refs(input: &str, version: &str) -> String {
             } else {
                 "/resources/"
             };
-            output.push_str(&format!("v{version}/resources/"));
+            output.push_str(&replacement);
             index = after_ref + offset + directory.len();
         } else {
+            output.push_str(needle);
             output.push_str(&input[after_ref..]);
             return output;
         }
@@ -1091,4 +1106,28 @@ fn quoted_value(line: &str, key: &str) -> Option<String> {
     line.strip_prefix(&prefix)
         .and_then(|value| value.strip_suffix('"'))
         .map(ToOwned::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::replace_raw_resource_refs;
+
+    #[test]
+    fn release_resources_use_the_musid_release_tag() {
+        let input = concat!(
+            "<image>https://raw.githubusercontent.com/rufin-app/rufin/v0.22.0/resources/screenshots/main.png</image>",
+            "<image>https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/cover.png</image>",
+            "<url>https://raw.githubusercontent.com/emoeem/musid/main/README.md</url>",
+        );
+
+        let output = replace_raw_resource_refs(input, "0.2.0");
+
+        assert!(output.contains(
+            "https://raw.githubusercontent.com/emoeem/musid/musid-v0.2.0/resources/screenshots/main.png"
+        ));
+        assert!(output.contains(
+            "https://raw.githubusercontent.com/emoeem/musid/musid-v0.2.0/resources/screenshots/cover.png"
+        ));
+        assert!(output.contains("https://raw.githubusercontent.com/emoeem/musid/main/README.md"));
+    }
 }

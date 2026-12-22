@@ -26,6 +26,8 @@ This makes just commands go through the container development. If you want to bu
 Building Musid requires Rust 1.96 or newer, CMake 3.25 or newer, Ninja,
 pkg-config, GTK 4.20 or newer, libadwaita 1.9 or newer, and GStreamer 1.26 or
 newer. Packaging and translation checks additionally require `msgfmt` from gettext.
+LX Music custom sources run in a separate Node.js 20 or newer process, which must
+be installed and on `PATH`; the rest of the app works without it.
 
 **Arch Linux:**
 
@@ -33,7 +35,7 @@ newer. Packaging and translation checks additionally require `msgfmt` from gette
 sudo pacman -S --needed \
   base-devel rust cargo cmake ninja just pkgconf gettext gtk4 libadwaita \
   gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
-  gst-plugins-ugly gst-libav
+  gst-plugins-ugly gst-libav nodejs
 ```
 
 **Debian Linux:**
@@ -41,7 +43,7 @@ Forky (Testing) is currently required to get GTK 4.20 or newer. Trixie (Stable) 
 
 ```bash
 sudo apt install --no-install-recommends \
-    rustc cargo cmake ninja-build pkgconf just gettext \
+    rustc cargo cmake ninja-build pkgconf just gettext nodejs \
     libglib2.0-dev libgtk-4-dev libadwaita-1-dev gstreamer1.0-tools \
     gstreamer1.0-plugins-bad libgstreamer1.0-dev \
     libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
@@ -51,7 +53,7 @@ sudo apt install --no-install-recommends \
 
 ```bash
 sudo dnf install \
-  rust cargo cmake ninja-build just pkgconf-pkg-config gettext gtk4-devel \
+  rust cargo cmake ninja-build just pkgconf-pkg-config gettext nodejs gtk4-devel \
   libadwaita-devel gstreamer1-devel gstreamer1-plugins-base-devel \
   gstreamer1-plugins-base gstreamer1-plugins-good \
   gstreamer1-plugins-bad-free gstreamer1-plugins-bad-free-extras \

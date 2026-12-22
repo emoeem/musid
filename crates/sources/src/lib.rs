@@ -351,10 +351,10 @@ pub use musid::{
     MusidPlaylistSummary, MusidProviderInfo, MusidProviderStatus, MusidQrPoll, MusidQrPollState,
     MusidQrSession, musid_browse_playlists, musid_enabled_summary, musid_list_charts, musid_logout,
     musid_lx_import_file, musid_lx_import_script, musid_lx_import_url, musid_lx_import_url_public,
-    musid_lx_import_voicefox, musid_lx_move, musid_lx_reload, musid_lx_remove,
-    musid_lx_set_enabled, musid_lx_set_prefer, musid_lx_state, musid_playlist_categories,
-    musid_poll_qr_login, musid_provider_statuses, musid_providers, musid_set_cookies,
-    musid_start_qr_login, musid_start_wechat_qr_login,
+    musid_lx_import_voicefox, musid_lx_move, musid_lx_reload, musid_lx_reload_public,
+    musid_lx_remove, musid_lx_set_enabled, musid_lx_set_prefer, musid_lx_state,
+    musid_playlist_categories, musid_poll_qr_login, musid_provider_statuses, musid_providers,
+    musid_set_cookies, musid_start_qr_login, musid_start_wechat_qr_login,
 };
 pub use musid_lx::{MusidLxScriptInfo, MusidLxState};
 pub use operations::{

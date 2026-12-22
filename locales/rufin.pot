@@ -2548,10 +2548,6 @@ msgstr ""
 msgid "File format"
 msgstr ""
 
-#, rust-format
-msgid "File is larger than 10 MiB: {name}"
-msgstr ""
-
 msgid "File path"
 msgstr ""
 

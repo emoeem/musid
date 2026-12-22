@@ -918,53 +918,20 @@ async fn musid_lx_import(
     struct Input {
         #[serde(default)]
         url: Option<String>,
-        #[serde(default)]
-        origin: Option<String>,
-        #[serde(default)]
-        code: Option<String>,
-        #[serde(default)]
-        voicefox: bool,
     }
     let input: Input = body_up_to(request, MUSID_BODY_LIMIT).await?;
-    if input.voicefox {
-        let imported = products
-            .source
-            .musid_lx_import_voicefox()
-            .await
-            .map_err(|e| bad_request(e.to_string()))?;
-        return Ok(json_response(
-            StatusCode::OK,
-            json!({ "imported": imported, "state": products.source.musid_lx_state() }),
+    // Only an http(s) URL from a host off this machine and its local network is fetched: a
+    // script file is imported in the app, where the user picked it.
+    let Some(url) = input.url.filter(|url| !url.trim().is_empty()) else {
+        return Err(bad_request(
+            "url is required: a custom source script is imported by its http(s) URL; a script file is imported in the app",
         ));
-    }
-    let info = if let Some(code) = input.code.filter(|c| !c.trim().is_empty()) {
-        let origin = input
-            .origin
-            .filter(|o| !o.trim().is_empty())
-            .unwrap_or_else(|| "uploaded-lx-source.js".into());
-        products
-            .source
-            .musid_lx_import_script(origin, code)
-            .await
-            .map_err(|e| bad_request(e.to_string()))?
-    } else if let Some(url) = input.url.filter(|u| !u.trim().is_empty()) {
-        // A path on this machine is not importable from the web: only an http(s) URL is fetched,
-        // and only from a host off this machine and its local network.
-        let is_http = url::Url::parse(url.trim())
-            .is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https"));
-        if !is_http {
-            return Err(bad_request(
-                "url must be an http:// or https:// script URL; a local script is imported from the app",
-            ));
-        }
-        products
-            .source
-            .musid_lx_import_url_public(url)
-            .await
-            .map_err(|e| bad_request(e.to_string()))?
-    } else {
-        return Err(bad_request("url or script code is required"));
     };
+    let info = products
+        .source
+        .musid_lx_import_url_public(url)
+        .await
+        .map_err(|e| bad_request(e.to_string()))?;
     Ok(json_response(
         StatusCode::OK,
         json!({ "script": info, "state": products.source.musid_lx_state() }),
@@ -1016,7 +983,7 @@ async fn musid_lx_reload(
     let input: Input = body(request).await?;
     let info = products
         .source
-        .musid_lx_reload(input.id)
+        .musid_lx_reload_public(input.id)
         .await
         .map_err(|e| bad_request(e.to_string()))?;
     Ok(json_response(

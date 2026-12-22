@@ -1,5 +1,7 @@
-<p>Enjoy your music collection wherever it lives: on your computer, in shared folders or on your own music server.</p>
+<p>Musid is Rufin with streaming: play from NetEase Cloud Music, QQ Music, KuGou, KuWo, Migu and more next to your own music, wherever it lives.</p>
 <ul>
+<li>Aggregated search across NetEase Cloud Music, QQ Music, KuGou, KuWo, Migu, Bilibili, Jamendo and YouTube Music, with charts and a playlist square</li>
+<li>LX Music custom sources (.js) resolve streams and lyrics, imported by file, URL or from VoiceFox</li>
 <li>Supports Jellyfin, Navidrome, Plex and Emby servers, local folders, Nextcloud and network shares</li>
 <li>Verifiable bit-perfect playback, video player and track &amp; video pairing</li>
 <li>Internet radio stations with artwork and lyrics where available</li>
@@ -17,4 +19,4 @@
 <li>Custom themes, a mini player, and an extensive editable keyboard shortcuts catalog and global shortcuts</li>
 <li>Plays nearly every audio and video format, including albums split by cue sheets</li>
 </ul>
-<p>Plex and the Plex Play logo are trademarks of Plex and used under a license. Other service names and logos are trademarks of their respective owners. Rufin is not affiliated with or endorsed by any of them.</p>
+<p>Plex and the Plex Play logo are trademarks of Plex and used under a license. Other service names and logos are trademarks of their respective owners. Musid is not affiliated with or endorsed by any of them.</p>

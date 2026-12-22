@@ -14,15 +14,14 @@ on:
       - CMakePresets.json
       - cmake/**
       - crates/**
+      - locales/**
+      - web/**
       - justfile
       - packaging/devcontainer/**
       - scripts/container
       - scripts/rust-cache-command
       - sgconfig.yml
       - '!**/*.md'
-      - '!**/*.css'
-      - '!**/*.ui'
-      - '!**/resources/**'
       - xtask/**
       - android/**
       - '!android/app/fastlane/**'
@@ -133,6 +132,9 @@ jobs:
               select_android "$path"
               case "$path" in
                 android/*|*.kt|*.kts|crates/rufin-android/*|.github/workflows/android-build.yml)
+                  ;;
+                locales/*|web/*|*.ui|*.css|crates/*/resources/*)
+                  add_jobs source_checks workspace
                   ;;
                 crates/ui/*|crates/rufin/*|xtask/*|justfile|scripts/container)
                   add_jobs source_checks workspace
