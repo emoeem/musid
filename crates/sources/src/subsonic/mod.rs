@@ -238,9 +238,22 @@ fn local_url(raw: Option<&str>) -> SourceResult<Option<String>> {
 }
 
 impl SubsonicSource {
-    /// The address requests use now.
-    pub(super) fn base_url(&self) -> Url {
-        self.address.current()
+    /// The address requests use, once the first choice of this run was made.
+    pub(super) async fn base_url(&self) -> Url {
+        self.address
+            .current(async |local| client::answers_subsonic(&self.client, local).await)
+            .await
+    }
+
+    /// Whether this server answers now, at the address requests use once a local one was
+    /// tried again.
+    pub(crate) async fn answers(&self) -> bool {
+        self.select_address().await;
+        let address = self
+            .address
+            .current(async |local| client::answers_subsonic(&self.client, local).await)
+            .await;
+        client::answers_subsonic(&self.client, &address).await
     }
 
     pub(crate) fn on_local_address(&self) -> bool {

@@ -20,7 +20,9 @@ mod general;
 mod integrations;
 mod keyboard;
 mod library;
+mod now_playing_files;
 pub mod persistence;
+mod plugins;
 mod privacy;
 pub(crate) mod renderers;
 mod reorder_row;
@@ -67,6 +69,8 @@ pub struct PreferencesState {
     pub source_choice: RefCell<Option<sources::SourceId>>,
     /// The integration whose page Integrations opens next, where another surface asked.
     pub integration: RefCell<Option<String>>,
+    /// The plugin whose own page Plugins opens next, where another surface asked.
+    pub plugin: RefCell<Option<String>>,
     pub connect_dialog: gtk::glib::WeakRef<adw::Dialog>,
     pub secret_storage_row: gtk::glib::WeakRef<adw::ComboRow>,
     pub dialog: gtk::glib::WeakRef<adw::Dialog>,
@@ -74,7 +78,6 @@ pub struct PreferencesState {
     pub release_history_view: RefCell<Option<dialogs::release_notes::ReleaseHistoryView>>,
     /// Held so the periodic release checks keep running.
     pub _release_checks: std::sync::Arc<rufin_core::release_update::PeriodicReleaseChecks>,
-    pub preview_windows_updates: bool,
     pub release_updating: RefCell<Option<String>>,
 }
 
@@ -147,6 +150,7 @@ enum PreferencesPageKind {
     Downloads,
     Storage,
     Integrations,
+    Plugins,
     Controller,
     Connect,
     Backups,
@@ -156,11 +160,12 @@ enum PreferencesPageKind {
 }
 
 impl PreferencesPageKind {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::General,
         Self::Customization,
         Self::Theme,
         Self::Integrations,
+        Self::Plugins,
         Self::Playback,
         Self::Equalizer,
         Self::Library,
@@ -185,6 +190,7 @@ impl PreferencesPageKind {
             Self::Downloads => "downloads",
             Self::Storage => "storage",
             Self::Integrations => "integrations",
+            Self::Plugins => "plugins",
             Self::Controller => "controller",
             Self::Connect => "connect",
             Self::Backups => "backups",
@@ -205,6 +211,7 @@ impl PreferencesPageKind {
             Self::Downloads => tr("Downloads"),
             Self::Storage => tr("Storage"),
             Self::Integrations => tr("Integrations"),
+            Self::Plugins => tr("Plugins"),
             Self::Controller => tr("Controller"),
             Self::Connect => tr("Connect"),
             Self::Backups => tr("Backups"),
@@ -225,6 +232,7 @@ impl PreferencesPageKind {
             Self::Downloads => "rufin-download-symbolic",
             Self::Storage => "rufin-drive-harddisk-symbolic",
             Self::Integrations => "rufin-application-x-addon-symbolic",
+            Self::Plugins => "rufin-insert-object-symbolic",
             Self::Controller => "rufin-phonelink-symbolic",
             Self::Connect => "rufin-network-hotspot-symbolic",
             Self::Backups => "rufin-drawer-symbolic",
@@ -1113,6 +1121,7 @@ fn build_preferences_page(
         PreferencesPageKind::Downloads => library::downloads_page(shell, dialog).upcast(),
         PreferencesPageKind::Storage => storage::page(shell, navigation_controls),
         PreferencesPageKind::Controller => controller::page(shell).upcast(),
+        PreferencesPageKind::Plugins => plugins::page(shell, navigation_controls),
         PreferencesPageKind::Connect => connect::page(shell, dialog, false),
         PreferencesPageKind::Integrations => {
             integrations::page(shell, credential_drafts, navigation_controls)
@@ -1185,7 +1194,21 @@ fn general_page(shell: &Rc<Shell>) -> gtk::Widget {
         control_notifications_row: adw::SwitchRow,
         notifications_row: adw::SwitchRow,
         release_notifications_row: adw::SwitchRow,
+        offline_row: adw::SwitchRow,
+        offline_when_unreachable_row: adw::SwitchRow,
     });
+    shell.settings.bind_switch(
+        &offline_row,
+        "offline setting",
+        |settings| &mut settings.application.offline,
+        |_| {},
+    );
+    shell.settings.bind_switch(
+        &offline_when_unreachable_row,
+        "automatic offline setting",
+        |settings| &mut settings.application.offline_when_unreachable,
+        |_| {},
+    );
     let settings = shell.settings.current.borrow().clone();
     let source = shell.products.source.clone();
     shell.settings.bind_switch(
@@ -1344,7 +1367,6 @@ fn general_page(shell: &Rc<Shell>) -> gtk::Widget {
             .release_history
             .borrow()
             .automatic_updates_supported
-            || shell.preferences.preview_windows_updates
         {
             shell.settings.bind_switch(
                 &automatic_updates_row,

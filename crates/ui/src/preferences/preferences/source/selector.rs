@@ -14,7 +14,7 @@ use rufin_core::runtime::SelectedLibrary;
 use rufin_core::runtime::source::{ConfiguredSources, LocalFolder, SourceSummary};
 
 use crate::widgets::source_labels::{
-    choice_action, configured_source_display_name, configured_source_icon_name, source_menu_item,
+    choice_action, configured_source_display_name, configured_source_icon, source_menu_item,
     source_order,
 };
 
@@ -26,8 +26,6 @@ const MANAGE_LIBRARIES_DETAILED_ACTION: &str = "win.manage-music-libraries";
 const ADD_LIBRARY_DETAILED_ACTION: &str = "win.add-music-library";
 
 struct SourceMenuContent<'a> {
-    name: String,
-    icon_name: &'static str,
     selected_source_id: Option<SourceId>,
     sources: &'a [SourceSummary],
     local_folders: &'a [LocalFolder],
@@ -87,7 +85,7 @@ pub(crate) fn install_source_menu_actions(shell: &Rc<Shell>) {
     shell.chrome.window.add_action(&add_library);
 }
 
-pub(crate) fn source_submenu(shell: &Rc<Shell>) -> (String, &'static str, gio::Menu) {
+pub(crate) fn source_submenu(shell: &Rc<Shell>) -> gio::Menu {
     let configured = shell.source.configured.borrow();
     let selected = shell.selected_library();
     let content = source_menu_content(&configured, selected.as_deref());
@@ -104,19 +102,19 @@ pub(crate) fn source_submenu(shell: &Rc<Shell>) -> (String, &'static str, gio::M
             sources.append_item(&source_menu_item(
                 &label,
                 &format!("win.{SOURCE_CHOICE_ACTION_PREFIX}{index}"),
-                configured_source_icon_name(source),
+                &configured_source_icon(source),
             ));
         }
     }
     sources.append_item(&source_menu_item(
         &tr("Manage"),
         MANAGE_LIBRARIES_DETAILED_ACTION,
-        "rufin-document-edit-symbolic",
+        &gio::ThemedIcon::new("rufin-document-edit-symbolic"),
     ));
     sources.append_item(&source_menu_item(
         &tr("Add a new source"),
         ADD_LIBRARY_DETAILED_ACTION,
-        "rufin-list-add-symbolic",
+        &gio::ThemedIcon::new("rufin-list-add-symbolic"),
     ));
     menu.append_section(Some(&tr("Select Source")), &sources);
 
@@ -138,36 +136,30 @@ pub(crate) fn source_submenu(shell: &Rc<Shell>) -> (String, &'static str, gio::M
         menu.append_section(Some(&tr("Server Library")), &folders);
     }
 
-    (content.name, content.icon_name, menu)
+    // The offline row: checked while pages show only what plays here, its label saying why.
+    let offline = gio::Menu::new();
+    offline.append_item(&source_menu_item(
+        &configured.offline.label,
+        &format!("win.{OFFLINE_SHOWN_ACTION}"),
+        &gio::ThemedIcon::new("rufin-airplane-mode-symbolic"),
+    ));
+    menu.append_section(None, &offline);
+
+    menu
 }
+
+const OFFLINE_SHOWN_ACTION: &str = "offline-shown";
 
 fn source_menu_content<'a>(
     configured: &'a ConfiguredSources,
     selected: Option<&'a SelectedLibrary>,
 ) -> SourceMenuContent<'a> {
     let selected_source_id = configured.selected_source_id.clone();
-    let active_source = selected_source_id.as_ref().and_then(|selected| {
-        configured
-            .sources
-            .iter()
-            .find(|source| &source.id == selected)
-            .cloned()
-    });
-    let Some(source) = active_source else {
-        return SourceMenuContent {
-            name: tr("No source"),
-            icon_name: "rufin-network-server-symbolic",
-            selected_source_id,
-            sources: &configured.sources,
-            local_folders: &configured.local_folders,
-            music_folders: &[],
-            selected_music_folder_id: None,
-        };
-    };
-
-    let icon_name = configured_source_icon_name(&source);
     let music_folders = selected
-        .filter(|selected| selected.source_id == source.id)
+        .filter(|selected| {
+            selected_source_id.as_ref() == Some(&selected.source_id)
+                && (configured.sources.iter()).any(|source| source.id == selected.source_id)
+        })
         .map(|selected| selected.music_folders.as_ref())
         .unwrap_or(&[]);
     let selected_music_folder_id = if music_folders.is_empty() {
@@ -175,10 +167,7 @@ fn source_menu_content<'a>(
     } else {
         selected.and_then(|selected| selected.music_folder_object_id.clone())
     };
-    let name = configured_source_display_name(&source);
     SourceMenuContent {
-        name,
-        icon_name,
         selected_source_id,
         sources: &configured.sources,
         local_folders: &configured.local_folders,
@@ -191,10 +180,24 @@ fn replace_selection_actions(shell: &Rc<Shell>, content: &SourceMenuContent<'_>)
     for name in shell.chrome.window.list_actions() {
         if name.starts_with(SOURCE_CHOICE_ACTION_PREFIX)
             || name.starts_with(MUSIC_FOLDER_CHOICE_ACTION_PREFIX)
+            || name == OFFLINE_SHOWN_ACTION
         {
             shell.chrome.window.remove_action(&name);
         }
     }
+    let offline = gio::SimpleAction::new_stateful(
+        OFFLINE_SHOWN_ACTION,
+        None,
+        &shell.source.configured.borrow().offline.on.to_variant(),
+    );
+    offline.connect_activate({
+        let shell = Rc::clone(shell);
+        move |_, _| {
+            popdown_primary_menu(&shell);
+            crate::shell::shell::actions::toggle_offline(&shell);
+        }
+    });
+    shell.chrome.window.add_action(&offline);
 
     for (index, source) in content.sources.iter().enumerate() {
         let action = choice_action(
@@ -347,7 +350,7 @@ mod tests {
         let item = source_menu_item(
             "Server",
             "win.source-choice-0",
-            "rufin-network-server-symbolic",
+            &gio::ThemedIcon::new("rufin-network-server-symbolic"),
         );
         let serialized = item
             .attribute_value("icon", None)

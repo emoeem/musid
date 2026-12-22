@@ -99,7 +99,9 @@ pub struct AndroidPlayerMetadata {
     pub artist_links: Vec<AndroidArtistLink>,
     pub album_text: String,
     pub album_links: Vec<AndroidArtistLink>,
-    pub source_link: Option<crate::browse::AndroidDetailLink>,
+    /// Where Go to leads out of the library, as core lists it: the item's folder or its page on
+    /// its server, then the sites it has a page on.
+    pub source_links: Vec<crate::browse::AndroidDetailLink>,
     /// The share sheet's link, when the item's server has links.
     pub share: Option<rufin_core::sharing::Share>,
 }
@@ -245,93 +247,96 @@ impl AndroidPlayer {
                     return Ok(None);
                 }
                 let cancellation = library::ReadCancellation::new();
-                let (artists, album, source_id) = match library::source_entity_parts(&media_uri) {
-                    Some((source, kind, _)) if kind == "album" || kind == "artist" => {
-                        catalog.loaded().await;
-                        let Some(item) = catalog.item(&media_uri) else {
-                            return Ok(None);
-                        };
-                        let row = catalog
-                            .rows_of(&[item], false, &cancellation)
-                            .await
-                            .map_err(error)?
-                            .pop();
-                        match row {
-                            Some(library::Row::Album(album)) => {
-                                let credits = album
-                                    .links
-                                    .album_artists
-                                    .into_iter()
-                                    .map(|credit| library::TrackArtistLink {
-                                        artist_key: credit.artist_key,
-                                        media_uri: credit.media_uri,
-                                        name: credit.name,
-                                    })
-                                    .collect::<Vec<_>>();
-                                (
-                                    metadata_links(
-                                        LibraryField::AlbumArtist,
-                                        &album.artist,
-                                        None,
-                                        &[],
-                                        &credits,
-                                    ),
-                                    DetailLinks::route(
-                                        &album.title,
-                                        Some(Route::AlbumDetail(media_uri.clone())),
-                                    ),
-                                    Some(source.to_string()),
-                                )
+                let source_links = |row: &library::Row| {
+                    rufin_core::menu::go_to(&source, row)
+                        .into_iter()
+                        .filter_map(|target| match target {
+                            rufin_core::menu::GoTo::Source(link) => Some(link.into()),
+                            _ => None,
+                        })
+                        .collect::<Vec<crate::browse::AndroidDetailLink>>()
+                };
+                let (artists, album, source_id, source_links) =
+                    match library::source_entity_parts(&media_uri) {
+                        Some((source, kind, _)) if kind == "album" || kind == "artist" => {
+                            catalog.loaded().await;
+                            let Some(item) = catalog.item(&media_uri) else {
+                                return Ok(None);
+                            };
+                            let row = catalog
+                                .rows_of(&[item], false, &cancellation)
+                                .await
+                                .map_err(error)?
+                                .pop();
+                            let source_links = row.as_ref().map(source_links).unwrap_or_default();
+                            match row {
+                                Some(library::Row::Album(album)) => {
+                                    let credits = album
+                                        .links
+                                        .album_artists
+                                        .into_iter()
+                                        .map(|credit| library::TrackArtistLink {
+                                            artist_key: credit.artist_key,
+                                            media_uri: credit.media_uri,
+                                            name: credit.name,
+                                        })
+                                        .collect::<Vec<_>>();
+                                    (
+                                        metadata_links(
+                                            LibraryField::AlbumArtist,
+                                            &album.artist,
+                                            None,
+                                            &[],
+                                            &credits,
+                                        ),
+                                        DetailLinks::route(
+                                            &album.title,
+                                            Some(Route::AlbumDetail(media_uri.clone())),
+                                        ),
+                                        Some(source.to_string()),
+                                        source_links,
+                                    )
+                                }
+                                Some(library::Row::Artist(artist)) => {
+                                    let route = match &origin_route {
+                                        Some(Route::AlbumArtistDetail(uri))
+                                            if *uri == media_uri =>
+                                        {
+                                            Route::AlbumArtistDetail(uri.clone())
+                                        }
+                                        _ => Route::ArtistDetail(media_uri.clone()),
+                                    };
+                                    (
+                                        DetailLinks::route(&artist.name, Some(route)),
+                                        DetailLinks::default(),
+                                        Some(source.to_string()),
+                                        source_links,
+                                    )
+                                }
+                                _ => return Ok(None),
                             }
-                            Some(library::Row::Artist(artist)) => {
-                                let route = match &origin_route {
-                                    Some(Route::AlbumArtistDetail(uri)) if *uri == media_uri => {
-                                        Route::AlbumArtistDetail(uri.clone())
-                                    }
-                                    _ => Route::ArtistDetail(media_uri.clone()),
-                                };
-                                (
-                                    DetailLinks::route(&artist.name, Some(route)),
-                                    DetailLinks::default(),
-                                    Some(source.to_string()),
-                                )
-                            }
-                            _ => return Ok(None),
                         }
-                    }
-                    _ => {
-                        let Some(track) = catalog
-                            .track(&media_uri, &cancellation)
-                            .await
-                            .map_err(error)?
-                        else {
-                            return Ok(None);
-                        };
-                        (
-                            track_artist_links(&track),
-                            metadata_links(
+                        _ => {
+                            let Some(track) = catalog
+                                .track(&media_uri, &cancellation)
+                                .await
+                                .map_err(error)?
+                            else {
+                                return Ok(None);
+                            };
+                            let artists = track_artist_links(&track);
+                            let album = metadata_links(
                                 LibraryField::Album,
                                 &track.metadata.album,
                                 track.links.album_media_uri.as_deref(),
                                 &track.links.artists,
                                 &track.links.album_artists,
-                            ),
-                            track.source_id,
-                        )
-                    }
-                };
-                let configuration = source_id
-                    .as_deref()
-                    .and_then(|id| source.configuration(&sources::SourceId::new(id)));
-                let album_uri = album.spans().first().and_then(|link| match &link.route {
-                    Route::AlbumDetail(uri) => Some(uri.as_str()),
-                    _ => None,
-                });
-                let source_link = rufin_core::detail_links::navigation_source_link(
-                    configuration.as_ref(),
-                    &media_uri,
-                    album_uri,
-                );
+                            );
+                            let source_id = track.source_id.clone();
+                            let source_links = source_links(&library::Row::Track(track.into()));
+                            (artists, album, source_id, source_links)
+                        }
+                    };
                 let mut artist_links = AndroidArtistLink::from_detail_links(&artists)?;
                 let mut album_links = AndroidArtistLink::from_detail_links(&album)?;
                 // Each link shows its album's or artist's picture.
@@ -372,7 +377,7 @@ impl AndroidPlayer {
                     artist_links,
                     album_text: album.display_text().to_string(),
                     album_links,
-                    source_link: source_link.map(Into::into),
+                    source_links,
                 }))
             })
             .await
@@ -423,6 +428,7 @@ impl AndroidPlayer {
             instrumental: false,
             document: None,
             editing: None,
+            credit: None,
         };
         let (media_id, content) = match source.as_ref() {
             CurrentLyrics::Cleared => return state,
@@ -431,13 +437,15 @@ impl AndroidPlayer {
                 media_id,
                 content,
                 origin,
+                credit,
             } => {
+                state.credit = credit.clone();
                 state.writable = self.products.lyrics.current_writable(media_id);
                 state.clearable = media.as_ref().is_some_and(|media| {
                     settings.can_suppress_auto_lyrics(
-                        stored.private(),
+                        stored.no_third_parties(),
                         &media.row.track.media_uri,
-                        *origin,
+                        origin.clone(),
                     )
                 });
                 (media_id, content.as_ref())
@@ -552,12 +560,20 @@ impl AndroidPlayer {
             .map(|preview| AndroidArtwork::from(&preview.image))
     }
 
+    /// `original` reads the source's own image instead of a thumbnail made for `size`, as GTK's player does.
     pub async fn artwork(
         &self,
         identity: Vec<u8>,
         size: u32,
+        original: bool,
     ) -> Result<Option<AndroidArtwork>, AndroidError> {
-        let request = self.artwork_request(&identity, size);
+        let binding = rufin_core::artwork::ArtworkBinding::opaque(&identity);
+        let request = if original {
+            rufin_core::artwork::ArtworkRequest::original(binding, size)
+        } else {
+            rufin_core::artwork::ArtworkRequest::new(binding, size)
+        }
+        .with_external(self.products.settings.load().artwork_policy());
         let artwork = self.products.artwork.clone();
         self.products
             .runtime
@@ -583,24 +599,17 @@ impl AndroidPlayer {
         identity: Vec<u8>,
         size: u32,
     ) -> Result<Option<Vec<u8>>, AndroidError> {
-        let request = self.artwork_request(&identity, size);
         let artwork = self.products.artwork.clone();
+        let external = self.products.settings.load().artwork_policy();
         self.products
             .runtime
             .spawn(async move {
-                let image = match artwork.load(request).finish().await {
-                    rufin_core::artwork::ArtworkOutcome::Ready(image) => image,
-                    rufin_core::artwork::ArtworkOutcome::Missing => {
-                        return Ok(None);
-                    }
-                    rufin_core::artwork::ArtworkOutcome::Failed(message) => {
-                        return Err(error(message));
-                    }
-                };
-                image.pixels().encode().map(Some).map_err(error)
+                let format = rufin_core::artwork::CoverFormat::Fitting;
+                rufin_core::artwork::cover_image(&artwork, external, &identity, size, format).await
             })
             .await
             .map_err(error)?
+            .map_err(error)
     }
 
     /// The cover's frames when it is an animated image, read from the original.
@@ -724,8 +733,12 @@ impl AndroidPlayer {
         rufin_core::queue_history::start_settings(&self.products)
     }
 
-    /// Saves this player's queue as the one the server `source` keeps.
-    pub async fn save_queue_to_server(&self, source: String) -> Result<(), AndroidError> {
+    /// Saves this player's queue as the one the server `source` keeps, and returns the note
+    /// that says the server kept only part of it.
+    pub async fn save_queue_to_server(
+        &self,
+        source: String,
+    ) -> Result<Option<String>, AndroidError> {
         let products = self.products.clone();
         self.on_runtime(async move {
             rufin_core::queue_history::save_to_server(&products, source).await
@@ -1118,6 +1131,8 @@ pub struct AndroidLyricsState {
     pub document: Option<AndroidLyricsDocument>,
     /// The lyrics editor's state while it is open.
     pub editing: Option<rufin_core::lyrics::LyricsEditing>,
+    /// The line after the lyrics that names who gave them.
+    pub credit: Option<String>,
 }
 
 #[derive(uniffi::Object)]

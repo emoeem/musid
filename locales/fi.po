@@ -60,6 +60,11 @@ msgid "Choose which platforms participate in aggregated search, charts, and link
 msgstr ""
 
 msgid ""
+"Commit and push your changes first: the entry names the commit its folder "
+"has checked out."
+msgstr ""
+
+msgid ""
 "Connecting an existing profile will remove all data in this device, do you "
 "really want to continue?"
 msgstr ""
@@ -129,6 +134,11 @@ msgid "Import LX Music (.js) custom audio source scripts to unlock high-bitrate 
 msgstr ""
 
 msgid ""
+"Its entry opens to be edited: put this in it, for commit {commit}, then "
+"press Propose changes and Create pull request."
+msgstr ""
+
+msgid ""
 "Leave out the silence before and after each track's sound; albums keep their "
 "own pauses"
 msgstr ""
@@ -171,14 +181,15 @@ msgid ""
 "changed later in Preferences."
 msgstr ""
 
+msgid "Musid forgets {name} here and on your paired devices. Files on it stay where they are, and a sync folder on it turns off."
+msgstr ""
+
 msgid ""
 "Names ending in .local only resolve on the renderer’s own network, so paired "
 "devices elsewhere may not reach it."
 msgstr ""
 
-msgid ""
-"No browser has signed in to this Rufin yet. The first one needs no access "
-"token."
+msgid "No browser has signed in to this Musid yet. The first one needs no access token."
 msgstr ""
 
 msgid "No results ¯\\_(°╭╮°)_/¯"
@@ -218,8 +229,12 @@ msgid ""
 msgstr ""
 
 msgid ""
-"Open Rufin Connect on another device, connect via Join button or by copying "
-"invitation code"
+"Optional, if you entered a public address and want faster connection on LAN."
+msgstr ""
+
+msgid ""
+"Plugins are programs written by other people. Rufin shows what each one may "
+"reach before you install it, but it cannot vouch for what they do."
 msgstr ""
 
 msgid ""
@@ -273,6 +288,9 @@ msgstr ""
 "Poistetaanko paikallinen kirjasto ja sen välimuisti Musidista? "
 "Musiikkitiedostoja ei poisteta."
 
+msgid "Remove everything Musid keeps about {name}, including its favorites, ratings and lyrics?"
+msgstr ""
+
 msgid ""
 "Remove everything Rufin keeps about {name}, including its favorites, ratings "
 "and lyrics?"
@@ -301,12 +319,17 @@ msgstr ""
 
 msgid ""
 "Rufin asks these services about the music you play. All of this can be "
-"changed later in Preferences."
+"changed later in Settings."
 msgstr ""
 
 msgid ""
-"Rufin asks these services about the music you play. All of this can be "
-"changed later in Settings."
+"Rufin forgets {name} here and on your paired devices. Files on it stay where "
+"they are, and a sync folder on it turns off."
+msgstr ""
+
+msgid ""
+"Rufin's plugin repository opens with an entry for it at commit {commit}: "
+"press Propose new file, then Create pull request."
 msgstr ""
 
 msgid ""
@@ -338,8 +361,16 @@ msgid ""
 msgstr ""
 
 msgid ""
+"This Rufin came from F-Droid. Plugins are downloaded from elsewhere, so they "
+"bypass F-Droid's checks."
+msgstr ""
+
+msgid ""
 "This is a fallback artwork Musid uses, do you want to set this as the item "
 "artwork?"
+msgstr ""
+
+msgid "This is owned by Musid. It can include entries from all configured sources but it is not synced to remotes."
 msgstr ""
 
 msgid ""
@@ -419,6 +450,9 @@ msgid ""
 "You will need to reconnect through the clients you use with the new API key."
 msgstr ""
 
+msgid "{name} at {address} will be able to control Musid and manage your library."
+msgstr ""
+
 msgid ""
 "{name} at {address} will be able to control Rufin and manage your library."
 msgstr ""
@@ -468,6 +502,9 @@ msgstr "6 tuntia"
 msgid "A device on another network needs a relay and an invitation"
 msgstr ""
 
+msgid "A music service in Add Source"
+msgstr ""
+
 msgid "A new update is available, restart to apply"
 msgstr ""
 "Uusi päivitys on saatavilla. Käynnistä uudelleen toteuttaaksesi päivityksen"
@@ -476,6 +513,14 @@ msgid "A queue you replace or clear is kept here."
 msgstr "Jono, jonka korvaat tai tyhjennät, näkyy täällä."
 
 msgid "A server or share on the local network is not cached"
+msgstr ""
+
+#, fuzzy
+#| msgid "Add Source"
+msgid "A source in Add Source"
+msgstr "Lisää lähde"
+
+msgid "A source lists plugins."
 msgstr ""
 
 msgid "A track's synced lyrics show as the subtitle on its video"
@@ -492,6 +537,9 @@ msgstr "API-avain"
 
 msgid "ASIN"
 msgstr ""
+
+msgid "About Musid"
+msgstr "Tietoja - Musid"
 
 msgid "About Rufin"
 msgstr "Tietoja - Rufin"
@@ -554,6 +602,11 @@ msgstr "Aktiviteetti"
 msgid "Adaptive"
 msgstr "Aktiviteetti"
 
+#, fuzzy
+#| msgid "Add folder"
+msgid "Add Folder"
+msgstr "Lisää kansio"
+
 msgid "Add Manually"
 msgstr "Lisää manuaalisesti"
 
@@ -573,9 +626,6 @@ msgstr "Lisää kansio"
 
 msgid "Add WebDAV folder"
 msgstr "Lisää WebDAV-kansio"
-
-msgid "Add a matching server prefix"
-msgstr "Lisää vastaava palvelimen etuliite"
 
 msgid "Add a music folder"
 msgstr "Lisää musiikkikansio"
@@ -634,6 +684,11 @@ msgstr "Lisää palvelin"
 msgid "Add sort"
 msgstr "Lisää palvelin"
 
+#, fuzzy
+#| msgid "Add to folder"
+msgid "Add text file"
+msgstr "Lisää kansioon"
+
 msgid "Add them from your launcher's widget list"
 msgstr ""
 
@@ -678,8 +733,23 @@ msgstr ""
 msgid "Add up to 50 songs at once and vote to skip. More asks the host."
 msgstr ""
 
+#, fuzzy
+#| msgid "Add a music folder"
+msgid "Add {name} folder"
+msgstr "Lisää musiikkikansio"
+
 msgid "Add"
 msgstr "Lisää"
+
+#, fuzzy
+#| msgid "Added by {name}"
+msgid "Added by hand"
+msgstr "Lisännyt {name}"
+
+#, fuzzy
+#| msgid "Added by {name}"
+msgid "Added by you"
+msgstr "Lisännyt {name}"
 
 msgid "Added by {name}"
 msgstr "Lisännyt {name}"
@@ -853,11 +923,27 @@ msgstr ""
 msgid "All"
 msgstr "Kaikki"
 
+msgid "Allow Plugins..."
+msgstr ""
+
+msgid "Allow Plugins?"
+msgstr ""
+
+#, fuzzy
+#| msgid "Now playing updates"
+msgid "Allow and Update"
+msgstr "Nyt soi -päivitykset"
+
 msgid "Allow downloading"
 msgstr "Salli lataaminen"
 
 msgid "Allow permanently deleting tracks"
 msgstr "Salli kappaleiden poistaminen pysyvästi"
+
+#, fuzzy
+#| msgid "Music on this phone"
+msgid "Allow plugins to use it on this device"
+msgstr "Musiikki tällä puhelimella"
 
 msgid "Allow remote connections"
 msgstr "Salli etäyhteydet"
@@ -945,6 +1031,9 @@ msgstr ""
 
 msgid "Apply"
 msgstr "Toteuta"
+
+msgid "Approve it in the desktop app"
+msgstr ""
 
 msgid "Approve sign-in in your browser"
 msgstr "Hyväksy kirjautuminen selaimessa"
@@ -1333,6 +1422,9 @@ msgstr "Sanoitukset"
 msgid "By Title"
 msgstr ""
 
+msgid "By {author}, from {source}."
+msgstr ""
+
 msgid "C"
 msgstr ""
 
@@ -1382,6 +1474,14 @@ msgstr ""
 
 msgid "Casting"
 msgstr ""
+
+msgid "Catalog address or folder"
+msgstr ""
+
+#, fuzzy
+#| msgid "Stream address"
+msgid "Catalog address"
+msgstr "Suoratoiston osoite"
 
 #, fuzzy
 #| msgid "Track number"
@@ -1475,6 +1575,11 @@ msgstr "Yhdistetään musiikkipalvelimeen..."
 
 #, fuzzy
 #| msgid "Connecting..."
+msgid "Checking {server}..."
+msgstr "Yhdistetään…"
+
+#, fuzzy
+#| msgid "Connecting..."
 msgid "Checking..."
 msgstr "Yhdistetään…"
 
@@ -1492,6 +1597,11 @@ msgstr "Valitse palvelin"
 
 #, fuzzy
 #| msgid "Choose Folder"
+msgid "Choose a File"
+msgstr "Valitse kansio"
+
+#, fuzzy
+#| msgid "Choose Folder"
 msgid "Choose a Folder"
 msgstr "Valitse kansio"
 
@@ -1502,6 +1612,11 @@ msgstr ""
 #| msgid "Choose at least one local music folder"
 msgid "Choose a folder inside a music folder"
 msgstr "Valitse vähintään yksi paikallinen musiikkikansio"
+
+#, fuzzy
+#| msgid "Choose Folder"
+msgid "Choose a folder"
+msgstr "Valitse kansio"
 
 msgid "Choose a local .js custom source file from disk"
 msgstr ""
@@ -1566,9 +1681,6 @@ msgstr "Tyhjennä EBU R128 -välimuisti"
 #| msgid "Downloading Japanese dictionary..."
 msgid "Clear Japanese dictionary"
 msgstr "Ladataan japaninkielistä sanastoa..."
-
-msgid "Clear Mapping"
-msgstr ""
 
 #, fuzzy
 #| msgid "Play album"
@@ -1676,6 +1788,9 @@ msgstr "Sulje koko näytön soitin"
 
 msgid "Close"
 msgstr "Sulje"
+
+msgid "Cloud"
+msgstr ""
 
 msgid "Club"
 msgstr ""
@@ -2307,7 +2422,7 @@ msgstr "Discord"
 msgid "Discography"
 msgstr "Diskografia"
 
-msgid "Disconnect from Rufin?"
+msgid "Disconnect from Musid?"
 msgstr ""
 
 msgid "Disconnect this device"
@@ -2387,9 +2502,6 @@ msgstr "Lataa"
 msgid "Downloaded"
 msgstr "Ladattu"
 
-msgid "Downloading Japanese dictionary..."
-msgstr "Ladataan japaninkielistä sanastoa..."
-
 msgid "Downloading artwork... {count} checked"
 msgstr ""
 
@@ -2448,6 +2560,9 @@ msgid "EPs"
 msgstr ""
 
 msgid "ERB"
+msgstr ""
+
+msgid "Each file is written again when the track changes"
 msgstr ""
 
 msgid "Each plays whole"
@@ -2613,13 +2728,16 @@ msgstr "Kirjoita palvelimen osoite ja API-avain"
 msgid "Enter a server address, username, and password"
 msgstr "Syötä palvelimen osoite, käyttäjätunnus ja salasana"
 
+msgid "Enter the address of a plugin source"
+msgstr ""
+
 msgid "Enter the code shown on the new device."
 msgstr ""
 
 msgid "Enter the renderer’s IP address, hostname or description URL."
 msgstr ""
 
-msgid "Enter this code in Rufin on a device that is already signed in."
+msgid "Enter this code in Musid on a device that is already signed in."
 msgstr ""
 
 msgid "Enter your Nextcloud server address to sign in through your browser"
@@ -2815,8 +2933,10 @@ msgstr "Yhteys"
 msgid "File format"
 msgstr "Tiedostomuoto"
 
-msgid "File is larger than 10 MiB: {name}"
-msgstr ""
+#, fuzzy
+#| msgid "Filename"
+msgid "File name"
+msgstr "Tiedostonimi"
 
 msgid "File path"
 msgstr "Tiedostopolku"
@@ -2834,6 +2954,11 @@ msgstr "Tiedostonimi"
 
 msgid "Files need Mood/BPM tags written on them. Not supported for Jellyfin"
 msgstr ""
+
+#, fuzzy
+#| msgid "Release date"
+msgid "Files you pick"
+msgstr "Julkaisupäivä"
 
 msgid "Files"
 msgstr "Tiedostot"
@@ -2898,11 +3023,21 @@ msgstr ""
 msgid "Folder name"
 msgstr "Kansion nimi"
 
+#, fuzzy
+#| msgid "Resource not found"
+msgid "Folder not found"
+msgstr "Resurssia ei löytynyt"
+
 msgid "Folder path"
 msgstr "Kansion polku"
 
 msgid "Folder"
 msgstr "Kansio"
+
+#, fuzzy
+#| msgid "Folders"
+msgid "Folders you pick"
+msgstr "Kansiot"
 
 msgid "Folders"
 msgstr "Kansiot"
@@ -2922,6 +3057,11 @@ msgid "For {device}"
 msgstr "Tällä laitteella"
 
 msgid "Forget Source"
+msgstr "Unohda lähde"
+
+#, fuzzy
+#| msgid "Forget Source"
+msgid "Forget"
 msgstr "Unohda lähde"
 
 msgid "Forgotten favorites"
@@ -2973,6 +3113,11 @@ msgid "Friday"
 msgstr "Perjantai"
 
 #, fuzzy
+#| msgid "No source"
+msgid "From {source}."
+msgstr "Ei lähdettä"
+
+#, fuzzy
 #| msgid "April {year}"
 msgid "From {year}"
 msgstr "huhtikuu {year}"
@@ -3015,9 +3160,6 @@ msgstr "Yleiset"
 msgid "Generating QR code..."
 msgstr ""
 
-msgid "Genius"
-msgstr ""
-
 msgid "Genre radio"
 msgstr ""
 
@@ -3037,6 +3179,12 @@ msgstr ""
 #| msgid "Keyboard Shortcuts"
 msgid "Global shortcuts"
 msgstr "Pikanäppäimet"
+
+msgid "Go offline"
+msgstr ""
+
+msgid "Go online"
+msgstr ""
 
 msgid "Go to Album"
 msgstr "Siirry albumiin"
@@ -3192,6 +3340,9 @@ msgstr ""
 msgid "Hz"
 msgstr ""
 
+msgid "I understand the risks"
+msgstr ""
+
 msgid "ISRC"
 msgstr ""
 
@@ -3242,6 +3393,9 @@ msgstr "Vie"
 msgid "Imported LX source"
 msgstr ""
 
+msgid "Imported from the web controller. Enable it here to approve and run it."
+msgstr ""
+
 #, fuzzy
 #| msgid "Delete Playlist"
 msgid "Imported {count} listen."
@@ -3289,6 +3443,11 @@ msgstr ""
 msgid "Install available updates when Musid starts"
 msgstr "Asenna saatavilla olevat päivitykset kun Musid käynnistyy"
 
+#, fuzzy
+#| msgid "Installed"
+msgid "Install"
+msgstr "Asennettu"
+
 msgid "Installed"
 msgstr "Asennettu"
 
@@ -3303,6 +3462,17 @@ msgstr "Integraatiot"
 msgid "Integrity"
 msgstr "Integraatiot"
 
+msgid "Internet: any site"
+msgstr ""
+
+#, fuzzy
+#| msgid "Enter a server address and API key"
+msgid "Internet: the server address you enter"
+msgstr "Kirjoita palvelimen osoite ja API-avain"
+
+msgid "Internet: {sites}"
+msgstr ""
+
 msgid "Invite link"
 msgstr "Kutsulinkki"
 
@@ -3310,6 +3480,33 @@ msgid "Invite"
 msgstr "Kutsu"
 
 msgid "Iroh relay"
+msgstr ""
+
+#, fuzzy
+#| msgid "No sources configured"
+msgid "Is told of downloads"
+msgstr "Lähteitä ei ole määritetty"
+
+#, fuzzy
+#| msgid "Favorites and ratings"
+msgid "Is told of favorites and ratings"
+msgstr "Suosikit ja arviot"
+
+msgid "Is told what plays"
+msgstr ""
+
+msgid "Is told what you listened to"
+msgstr ""
+
+msgid "Is told when the library changes"
+msgstr ""
+
+#, fuzzy
+#| msgid "Request failed ({status})"
+msgid "It answered {status}"
+msgstr "Pyyntö epäonnistui ({status})"
+
+msgid "It keeps working as it is until you decide."
 msgstr ""
 
 msgid "Item ID"
@@ -3326,7 +3523,25 @@ msgstr "Kohdevalikot"
 msgid "Items"
 msgstr "Tietueet"
 
+msgid "Its folder is not in a git repository"
+msgstr ""
+
+msgid "Its git repository has no commit yet"
+msgstr ""
+
 msgid "Its level is fixed: set the volume on your amplifier or headphones."
+msgstr ""
+
+msgid "Its sign-in stopped working: check its settings"
+msgstr ""
+
+msgid "Its source does not offer this plugin"
+msgstr ""
+
+msgid "Its source offers nothing newer"
+msgstr ""
+
+msgid "Its update asks for more access"
 msgstr ""
 
 msgid "January {year}"
@@ -3397,6 +3612,9 @@ msgstr ""
 msgid "Keep running in the background"
 msgstr "Pidä Rufin käynnissä ikkunan sulkemisen jälkeen"
 
+msgid "Keeps installed plugins current from the sources that are on"
+msgstr ""
+
 msgid "Keeps your devices in sync"
 msgstr ""
 
@@ -3425,9 +3643,6 @@ msgstr ""
 
 msgid "LIVE"
 msgstr ""
-
-msgid "LRCLIB"
-msgstr "LRCLIB"
 
 msgid "LX Music Custom Sources"
 msgstr ""
@@ -3600,7 +3815,18 @@ msgstr ""
 msgid "Linked file"
 msgstr "Linkitetty tiedosto"
 
+#, fuzzy
+#| msgid "Link to file..."
+msgid "Links to {site}"
+msgstr "Linkki tiedostoon..."
+
 msgid "Links"
+msgstr ""
+
+msgid "List it in Musid's plugin repository"
+msgstr ""
+
+msgid "List it in Rufin's plugin repository"
 msgstr ""
 
 #, fuzzy
@@ -3661,14 +3887,13 @@ msgstr ""
 msgid "Local File Mapping"
 msgstr ""
 
-msgid "Local Folders"
+#, fuzzy
+#| msgid "Local Folders"
+msgid "Local Folder"
 msgstr "Paikalliset kansiot"
 
-msgid "Local Prefix"
-msgstr "Paikallinen etuliite"
-
-msgid "Local file access configured"
-msgstr ""
+msgid "Local Folders"
+msgstr "Paikalliset kansiot"
 
 msgid "Local file access is required before these tags can be saved."
 msgstr ""
@@ -3683,9 +3908,6 @@ msgstr "Paikalliset tiedostot ja kansiot"
 
 msgid "Local library"
 msgstr "Paikallinen kirjasto"
-
-msgid "Local music folder"
-msgstr "Paikallinen musiikkikansio"
 
 msgid "Local network permission is required for remote connections"
 msgstr ""
@@ -3776,8 +3998,13 @@ msgstr "Sanoitukset"
 msgid "Lyrics and visualizer under the cover"
 msgstr "Sanoitukset ja visualisointi kannen alapuolella"
 
-msgid "Lyrics from LRCLIB, NetEase, Genius and SimpMusic when a track has none"
+msgid "Lyrics from LRCLIB when a track has none"
 msgstr ""
+
+#, fuzzy
+#| msgid "No source"
+msgid "Lyrics from {source}"
+msgstr "Ei lähdettä"
 
 msgid "Lyrics loaded"
 msgstr "Sanoitukset ladattu"
@@ -3788,6 +4015,11 @@ msgstr "Sanoituksen siirtymä (ms)"
 #, fuzzy
 #| msgid "Lyrics loaded"
 msgid "Lyrics on the picture"
+msgstr "Sanoitukset ladattu"
+
+#, fuzzy
+#| msgid "Lyrics loaded"
+msgid "Lyrics provider"
 msgstr "Sanoitukset ladattu"
 
 msgid "Lyrics storage"
@@ -3873,6 +4105,11 @@ msgstr ""
 
 msgid "Members can control playback"
 msgstr ""
+
+#, fuzzy
+#| msgid "Select {title}"
+msgid "Menu action: {title}"
+msgstr "Valitse {title}"
 
 msgid "Menu"
 msgstr "Valikko"
@@ -4013,11 +4250,15 @@ msgstr "Eniten ohitettu"
 msgid "Motion"
 msgstr "Lisää toimintoja"
 
+#, fuzzy
+#| msgid "Move down"
 msgid "Move Down"
-msgstr ""
+msgstr "Siirrä alas"
 
+#, fuzzy
+#| msgid "Move up"
 msgid "Move Up"
-msgstr ""
+msgstr "Siirrä ylös"
 
 msgid "Move down"
 msgstr "Siirrä alas"
@@ -4079,8 +4320,8 @@ msgstr "Musiikkikansio ei ole saatavilla: {folder}"
 msgid "Music folder"
 msgstr "Musiikkikansio"
 
-msgid "Music folders on the Rufin machine"
-msgstr "Musiikkikansiot Rufin-laitteella"
+msgid "Music folders on the Musid machine"
+msgstr "Musiikkikansiot Musid-laitteella"
 
 #, fuzzy
 #| msgid "Music on this phone"
@@ -4201,8 +4442,21 @@ msgstr "Yhdistä"
 msgid "Musid JSON"
 msgstr ""
 
+#, fuzzy
+#| msgid "Couldn't load this folder"
+msgid "Musid can't read this folder"
+msgstr "Tätä kansiota ei voitu ladata"
+
 msgid "Musid data folder"
 msgstr "Musid-datakansio"
+
+msgid "Musid host"
+msgstr "Musid-isäntä"
+
+#, fuzzy
+#| msgid "Connect"
+msgid "Musid icon"
+msgstr "Yhdistä"
 
 msgid "Musid stores lyrics in its data folder. This will duplicate the lyrics."
 msgstr ""
@@ -4249,6 +4503,9 @@ msgstr "Lähellä olevien havaitseminen"
 msgid "Needed to keep running in the background"
 msgstr "Tarvitaan taustalla suorittamista varten"
 
+msgid "Needs a newer Rufin"
+msgstr ""
+
 msgid "Needs attention"
 msgstr "Vaatii huomiota"
 
@@ -4256,9 +4513,6 @@ msgid "Needs review"
 msgstr ""
 
 msgid "NetEase Cloud Music"
-msgstr ""
-
-msgid "NetEase"
 msgstr ""
 
 msgid "Network used to send local and proxied media to casting devices"
@@ -4276,7 +4530,19 @@ msgstr "Uudet Musid-julkaisut GitHubista"
 msgid "New Playlist"
 msgstr "Uusi soittolista"
 
-msgid "New Rufin releases from GitHub"
+#, fuzzy
+#| msgid "New Rufin releases from GitHub"
+msgid "New Rufin releases in nixos-unstable"
+msgstr "Uudet Rufin-julkaisut GitHubista"
+
+#, fuzzy
+#| msgid "New Rufin releases from GitHub"
+msgid "New Rufin releases on F-Droid"
+msgstr "Uudet Rufin-julkaisut GitHubista"
+
+#, fuzzy
+#| msgid "New Rufin releases from GitHub"
+msgid "New Rufin releases on Flathub"
 msgstr "Uudet Rufin-julkaisut GitHubista"
 
 msgid "New Smart Playlist"
@@ -4341,9 +4607,6 @@ msgstr "Tältä esittäjältä ei ole albumeja vielä"
 msgid "No artwork found"
 msgstr "Kuvitusta ei löytynyt"
 
-msgid "No cached server path yet"
-msgstr ""
-
 msgid "No downloads queued"
 msgstr "Ei latauksia jonossa"
 
@@ -4396,6 +4659,9 @@ msgstr ""
 msgid "No local files or folders configured"
 msgstr "Lähteitä ei ole määritetty"
 
+msgid "No longer offered by {source}. It keeps working and gets no updates."
+msgstr ""
+
 msgid "No lyrics available."
 msgstr "Sanoituksia ei ole saatavilla."
 
@@ -4435,20 +4701,31 @@ msgstr "Palvelimia ei löytynyt"
 msgid "No playlists yet"
 msgstr "Ei soittolistoja vielä"
 
+msgid "No plugin is downloaded or run here until you allow plugins."
+msgstr ""
+
+msgid "No plugins offered"
+msgstr ""
+
 msgid "No results for \"{query}\""
 msgstr "Ei tuloksia haulla \"{query}\""
 
 msgid "No results"
 msgstr "Ei tuloksia"
 
+#, fuzzy
+#| msgid "Nothing in this folder"
+msgid "No server path is under this folder"
+msgstr "Tässä kansiossa ei ole mitään"
+
+msgid "No server path is under {folder}"
+msgstr ""
+
 msgid "No servers found, add one manually or try again"
 msgstr "Palvelimia ei löytynyt, lisää manuaalisesti tai yritä uudelleen"
 
 msgid "No smart playlists yet"
 msgstr "Ei älykkäitä soittolistoja vielä"
-
-msgid "No source"
-msgstr "Ei lähdettä"
 
 msgid "No sources configured"
 msgstr "Lähteitä ei ole määritetty"
@@ -4467,10 +4744,16 @@ msgstr "Kansiot"
 msgid "No"
 msgstr ""
 
+msgid "None chosen"
+msgstr ""
+
 msgid "None"
 msgstr ""
 
 msgid "Normalization scope"
+msgstr ""
+
+msgid "Not Now"
 msgstr ""
 
 msgid "Not available while listening together"
@@ -4498,8 +4781,16 @@ msgstr "Ei kirjastossasi"
 msgid "Not in your library. Sitting this one out."
 msgstr ""
 
+msgid "Not known until its source is read"
+msgstr ""
+
 msgid "Not needed for most servers"
 msgstr "Ei tarvita useimpien palvelinten kanssa"
+
+#, fuzzy
+#| msgid "Music on this phone"
+msgid "Not on this device yet"
+msgstr "Musiikki tällä puhelimella"
 
 #, fuzzy
 #| msgid "Nothing played yet"
@@ -4525,16 +4816,34 @@ msgstr "Ei kelvollinen"
 msgid "Notch"
 msgstr ""
 
+msgid "Nothing from {server} is downloaded"
+msgstr ""
+
 msgid "Nothing here yet"
 msgstr "Täällä ei ole mitään vielä"
 
 msgid "Nothing in this folder"
 msgstr "Tässä kansiossa ei ole mitään"
 
+#, fuzzy
+#| msgid "Nothing queued"
+msgid "Nothing outside Musid"
+msgstr "Ei mitään jonossa"
+
+#, fuzzy
+#| msgid "Nothing queued"
+msgid "Nothing outside Rufin"
+msgstr "Ei mitään jonossa"
+
 msgid "Nothing played yet"
 msgstr "Mitään ei ole vielä toistettu"
 
 msgid "Nothing playing"
+msgstr "Mitään ei toisteta"
+
+#, fuzzy
+#| msgid "Nothing playing"
+msgid "Nothing plays now"
 msgstr "Mitään ei toisteta"
 
 msgid "Nothing queued"
@@ -4564,11 +4873,21 @@ msgstr "marraskuu {year}"
 msgid "Now Playing"
 msgstr "Nyt toistetaan"
 
+#, fuzzy
+#| msgid "Now playing updates"
+msgid "Now playing files"
+msgstr "Nyt soi -päivitykset"
+
 msgid "Now playing notifications"
 msgstr "Nyt soi -ilmoitukset"
 
 msgid "Now playing updates"
 msgstr "Nyt soi -päivitykset"
+
+#, fuzzy
+#| msgid "Window"
+msgid "Now"
+msgstr "Ikkuna"
 
 msgid "Number of backups"
 msgstr ""
@@ -4592,6 +4911,20 @@ msgid "Off"
 msgstr ""
 
 msgid "Off: they add up to 50 songs and vote to skip"
+msgstr ""
+
+msgid "Offline (checking {server}...)"
+msgstr ""
+
+#, fuzzy
+#| msgid "Shuffle off"
+msgid "Offline is off"
+msgstr "Satunnaistoisto pois"
+
+msgid "Offline is on"
+msgstr ""
+
+msgid "Offline until {server} answers"
 msgstr ""
 
 msgid "Offline"
@@ -4642,6 +4975,9 @@ msgid "One row shows albums and artists as cards"
 msgstr "Näytä ulkoisen palvelun kuvakkeet albumi- ja esittäjäsivuilla"
 
 msgid "Online Lookups"
+msgstr ""
+
+msgid "Only a plugin from a folder source is submitted"
 msgstr ""
 
 msgid "Only fill missing information"
@@ -4718,6 +5054,11 @@ msgstr "Avaa palvelimella"
 
 msgid "Open on service"
 msgstr ""
+
+#, fuzzy
+#| msgid "Open on server"
+msgid "Open on {site}"
+msgstr "Avaa palvelimella"
 
 msgid "Open release notes"
 msgstr "Avaa julkaisutiedot"
@@ -4809,6 +5150,11 @@ msgstr ""
 msgid "Output"
 msgstr ""
 
+#, fuzzy
+#| msgid "Play count"
+msgid "Outputs to play on"
+msgstr "Toistokerrat"
+
 msgid "Overview"
 msgstr "Yhteenveto"
 
@@ -4861,6 +5207,9 @@ msgstr ""
 
 msgid "Path"
 msgstr "Polku"
+
+msgid "Paths as the server reports them"
+msgstr ""
 
 msgid "Pause"
 msgstr "Keskeytä"
@@ -5080,6 +5429,25 @@ msgstr "Plex-tili"
 msgid "Plex"
 msgstr "Plex"
 
+msgid "Plugin"
+msgstr ""
+
+#, fuzzy
+#| msgid "Playing on this device"
+msgid "Plugins are not allowed on this device"
+msgstr "Toistetaan tällä laitteella"
+
+#, fuzzy
+#| msgid "Playing on this device"
+msgid "Plugins are off on this device"
+msgstr "Toistetaan tällä laitteella"
+
+msgid "Plugins"
+msgstr ""
+
+msgid "Podcasts"
+msgstr ""
+
 msgid "Pop"
 msgstr "Pop"
 
@@ -5167,6 +5535,11 @@ msgstr "Yksityinen tila on pois päältä"
 
 msgid "Private mode is on"
 msgstr "Yksityinen tila on päällä"
+
+#, fuzzy
+#| msgid "Couldn’t download Japanese dictionary"
+msgid "Private mode is on, so Musid does not download the Japanese dictionary"
+msgstr "Japaninkielistä sanastoa ei voitu ladata"
 
 #, fuzzy
 #| msgid "Couldn’t download Japanese dictionary"
@@ -5302,6 +5675,9 @@ msgstr "Arvio"
 #| msgid "Saving..."
 msgid "Reading tags..."
 msgstr "Tallennetaan..."
+
+msgid "Ready to submit."
+msgstr ""
 
 msgid "Ready"
 msgstr "Valmis"
@@ -5468,6 +5844,11 @@ msgstr ""
 msgid "Remote folders on a Windows share or NAS"
 msgstr "Etäkansiot Windows-jaossa tai NAS:issa"
 
+#, fuzzy
+#| msgid "Remote folders"
+msgid "Remote folders on {name}"
+msgstr "Etäkansiot"
+
 msgid "Remote folders over WebDAV"
 msgstr "Etäkansiot WebDAV:in välityksellä"
 
@@ -5480,11 +5861,21 @@ msgstr "Etäsanoitukset"
 msgid "Remove All Downloads"
 msgstr "Poista kaikki lataukset"
 
+#, fuzzy
+#| msgid "Connection"
+msgid "Remove Connection"
+msgstr "Yhteys"
+
 msgid "Remove Download"
 msgstr "Poista lataus"
 
 msgid "Remove Downloads"
 msgstr "Poista lataukset"
+
+#, fuzzy
+#| msgid "Remote folders"
+msgid "Remove Folder"
+msgstr "Etäkansiot"
 
 msgid "Remove Rule and Delete Downloads"
 msgstr "Poista sääntö ja poista lataukset"
@@ -5498,6 +5889,11 @@ msgstr "Poista sääntö, säilytä lataukset"
 #, fuzzy
 #| msgid "Remove rule"
 msgid "Remove Shortcut"
+msgstr "Poista sääntö"
+
+#, fuzzy
+#| msgid "Remove rule"
+msgid "Remove Source"
 msgstr "Poista sääntö"
 
 msgid "Remove all downloads"
@@ -5589,6 +5985,11 @@ msgstr "Haku ei ole saatavilla"
 #, fuzzy
 #| msgid "Remove rule"
 msgid "Remove video"
+msgstr "Poista sääntö"
+
+#, fuzzy
+#| msgid "Remove rule"
+msgid "Remove {name}?"
 msgstr "Poista sääntö"
 
 msgid "Remove"
@@ -5708,6 +6109,11 @@ msgstr ""
 msgid "Restart now"
 msgstr "Käynnistä uudelleen nyt"
 
+#, fuzzy
+#| msgid "Restart now"
+msgid "Restart"
+msgstr "Käynnistä uudelleen nyt"
+
 msgid "Restore User State"
 msgstr ""
 
@@ -5729,8 +6135,15 @@ msgstr ""
 msgid "Restoring by itself always loads it paused"
 msgstr ""
 
-msgid "Results from radio-browser.info."
-msgstr ""
+#, fuzzy
+#| msgid "Multi-selection"
+msgid "Results from {directory}."
+msgstr "Monivalinta"
+
+#, fuzzy
+#| msgid "Multi-selection"
+msgid "Results in Search"
+msgstr "Monivalinta"
 
 #, fuzzy
 #| msgid "Multi-selection"
@@ -5804,23 +6217,20 @@ msgstr ""
 msgid "Rufin can't have this output to itself now."
 msgstr ""
 
-#, fuzzy
-#| msgid "Couldn't load this folder"
-msgid "Rufin can't read this folder"
-msgstr "Tätä kansiota ei voitu ladata"
-
 msgid "Rufin data folder"
 msgstr "Rufin-datakansio"
 
 msgid "Rufin has no access to this sound card."
 msgstr "Rufinilla ei ole pääsyä tähän äänikorttiin."
 
-msgid "Rufin host"
-msgstr "Rufin-isäntä"
-
 #, fuzzy
 #| msgid "Connect"
 msgid "Rufin icon"
+msgstr "Yhdistä"
+
+#, fuzzy
+#| msgid "Connect"
+msgid "Rufin is offline"
 msgstr "Yhdistä"
 
 msgid "Rufin lets go of it after 10 seconds paused."
@@ -5833,6 +6243,12 @@ msgid "Rufin stores lyrics in its data folder. This will duplicate the lyrics."
 msgstr ""
 
 msgid "Rufin's library of every source"
+msgstr ""
+
+msgid "Rufin's plugin repository cannot list it yet:"
+msgstr ""
+
+msgid "Rufin's plugin repository"
 msgstr ""
 
 msgid "Rufin's volume sets this device's own level."
@@ -6000,6 +6416,11 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Last.fm scrobbling"
+msgid "Scrobbler"
+msgstr "Kuuntelutiedon lähetys Last.fm:ään"
+
+#, fuzzy
+#| msgid "Last.fm scrobbling"
 msgid "Scrobbling"
 msgstr "Kuuntelutiedon lähetys Last.fm:ään"
 
@@ -6061,6 +6482,11 @@ msgstr "Älykkäät soittolistat"
 
 msgid "Search playlists..."
 msgstr ""
+
+#, fuzzy
+#| msgid "Search Again"
+msgid "Search plugins"
+msgstr "Hae uudelleen"
 
 msgid "Search preferences"
 msgstr ""
@@ -6218,11 +6644,13 @@ msgstr "Palvelimen osoite"
 msgid "Server Address"
 msgstr "Palvelimen osoite"
 
+#, fuzzy
+#| msgid "Open Folder"
+msgid "Server Folder"
+msgstr "Avaa kansio"
+
 msgid "Server Library"
 msgstr "Palvelinkirjasto"
-
-msgid "Server Prefix"
-msgstr "Palvelimen etuliite"
 
 msgid "Server Sample"
 msgstr ""
@@ -6245,9 +6673,6 @@ msgstr ""
 
 msgid "Server is unreachable"
 msgstr "Palvelin ei ole saavutettavissa"
-
-msgid "Server prefix doesn't match"
-msgstr ""
 
 #, fuzzy
 #| msgid "Server Actions"
@@ -6294,6 +6719,11 @@ msgid "Set {count} play count."
 msgid_plural "Set {count} play counts."
 msgstr[0] "{count} päivä sitten"
 msgstr[1] "{count} päivää sitten"
+
+#, fuzzy
+#| msgid "Select"
+msgid "Set"
+msgstr "Valitse"
 
 msgid "Settings and sources"
 msgstr "Asetukset ja lähteet"
@@ -6385,6 +6815,12 @@ msgstr "Näytä/piilota oikea sivupalkki"
 
 msgid "Show lyrics"
 msgstr "Näytä sanoitukset"
+
+msgid "Show only downloads and send nothing"
+msgstr ""
+
+msgid "Show only downloads until it answers"
+msgstr ""
 
 msgid "Show paused status"
 msgstr ""
@@ -6526,6 +6962,11 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Play artist"
+msgid "Similar artists for Radio and Auto DJ"
+msgstr "Toista esittäjä"
+
+#, fuzzy
+#| msgid "Play artist"
 msgid "Similar artists from ListenBrainz"
 msgstr "Toista esittäjä"
 
@@ -6533,9 +6974,6 @@ msgstr "Toista esittäjä"
 #| msgid "Play artist"
 msgid "Similar artists"
 msgstr "Toista esittäjä"
-
-msgid "SimpMusic"
-msgstr "SimpMusic"
 
 msgid "Single"
 msgstr "Single"
@@ -6605,6 +7043,9 @@ msgstr "Älykkäät soittolistat"
 
 msgid "Smart playlists"
 msgstr "Älykkäät soittolistat"
+
+msgid "Social"
+msgstr ""
 
 msgid "Soft spectrum"
 msgstr ""
@@ -6698,6 +7139,11 @@ msgid "Source Settings"
 msgstr ""
 
 #, fuzzy
+#| msgid "Source"
+msgid "Source code"
+msgstr "Lähde"
+
+#, fuzzy
 #| msgid "Metadata editing is no longer available"
 msgid "Source is no longer available"
 msgstr "Metatietojen muokkaaminen ei ole enää saatavilla"
@@ -6783,7 +7229,13 @@ msgstr "Tallennetaan..."
 msgid "Static"
 msgstr "Automaattinen"
 
+msgid "Station search in Add Station"
+msgstr ""
+
 msgid "Stations are saved on {saved_on}."
+msgstr ""
+
+msgid "Stations on the Radio page"
 msgstr ""
 
 msgid "Stations"
@@ -6808,6 +7260,9 @@ msgstr ""
 
 msgid "Stop"
 msgstr "Pysäytä"
+
+msgid "Stopped: {why}"
+msgstr ""
 
 msgid "Storage"
 msgstr "Tallennustila"
@@ -6839,6 +7294,14 @@ msgstr "Ääni"
 
 msgid "Style"
 msgstr "Tyyli"
+
+#, fuzzy
+#| msgid "Artist name"
+msgid "Submit {name}"
+msgstr "Esittäjän nimi"
+
+msgid "Submit"
+msgstr ""
 
 #, fuzzy
 #| msgid "Disc number"
@@ -6908,9 +7371,6 @@ msgstr "Synkronoidut sanoitukset"
 msgid "Synced lyrics"
 msgstr "Synkronoidut sanoitukset"
 
-msgid "Synced lyrics, some word by word"
-msgstr ""
-
 msgid "System default"
 msgstr "Järjestelmän oletus"
 
@@ -6928,6 +7388,9 @@ msgid "System"
 msgstr "Järjestelmä"
 
 msgid "Tab"
+msgstr ""
+
+msgid "Tag lookup in the metadata review"
 msgstr ""
 
 msgid "Tags"
@@ -6965,6 +7428,16 @@ msgstr "Yhteys"
 #| msgid "Connection"
 msgid "Test tone"
 msgstr "Yhteys"
+
+#, fuzzy
+#| msgid "New file"
+msgid "Text file"
+msgstr "Uusi tiedosto"
+
+#, fuzzy
+#| msgid "Image files"
+msgid "Text files"
+msgstr "Kuvatiedostot"
 
 msgid "Text"
 msgstr "Teksti"
@@ -7052,13 +7525,21 @@ msgstr ""
 msgid "There is no playback to continue"
 msgstr ""
 
+msgid "There is no plugin {id}"
+msgstr ""
+
+#, fuzzy
+#| msgid "Next source"
+msgid "There is no such source"
+msgstr "Seuraava lähde"
+
 msgid "These emoji match"
 msgstr "Nämä emojit vastaavat"
 
 msgid "They go at the end of the queue."
 msgstr ""
 
-msgid "This browser can't play Rufin's stream"
+msgid "This browser can't play Musid's stream"
 msgstr ""
 
 msgid "This browser"
@@ -7123,6 +7604,23 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Metadata editing is no longer available"
+msgid "This plugin has no sign-in"
+msgstr "Metatietojen muokkaaminen ei ole enää saatavilla"
+
+msgid "This plugin has no such action"
+msgstr ""
+
+msgid "This plugin has no such button"
+msgstr ""
+
+msgid "This plugin has no such setting"
+msgstr ""
+
+msgid "This plugin is off"
+msgstr ""
+
+#, fuzzy
+#| msgid "Metadata editing is no longer available"
 msgid "This queue is no longer kept"
 msgstr "Metatietojen muokkaaminen ei ole enää saatavilla"
 
@@ -7137,6 +7635,11 @@ msgstr "Tämä huone käyttää Rufinin eri versiota. Päivitä Rufin."
 
 msgid "This source cannot edit this field"
 msgstr "Lähde ei voi muokata tätä kenttää"
+
+#, fuzzy
+#| msgid "This room is open on this device already"
+msgid "This source is added already"
+msgstr "Tämä huone on jo avoinna tällä laitteella"
 
 msgid "This time last year"
 msgstr ""
@@ -7341,6 +7844,9 @@ msgstr "Ota yksityistila käyttöön"
 msgid "Turns off lookups, scrobbling, play reporting and update checks"
 msgstr ""
 
+msgid "Turns on by itself when the server doesn't answer"
+msgstr ""
+
 msgid "Type a time"
 msgstr ""
 
@@ -7412,6 +7918,11 @@ msgstr "Nimetön"
 
 msgid "Up next"
 msgstr "Seuraavaksi"
+
+#, fuzzy
+#| msgid "Open automatically"
+msgid "Update automatically"
+msgstr "Avaa automaattisesti"
 
 msgid "Update check interval"
 msgstr "Päivitysten tarkistuksen aikaväli"
@@ -7529,6 +8040,9 @@ msgstr "Käyttäjätunnus"
 msgid "Uses available karaoke lyrics or fetches them from the internet"
 msgstr ""
 
+msgid "Value"
+msgstr ""
+
 msgid "Values are written as they change"
 msgstr ""
 
@@ -7542,6 +8056,17 @@ msgstr "Vahvista palvelimen varmenne"
 
 msgid "Version History"
 msgstr "Versiohistoria"
+
+msgid "Version {version} asks for more access"
+msgstr ""
+
+#, fuzzy
+#| msgid "New release is available"
+msgid "Version {version} is available"
+msgstr "Uusi versio on saatavilla"
+
+msgid "Version {version} needs a newer Rufin."
+msgstr ""
 
 msgid "Via relay"
 msgstr ""
@@ -7634,6 +8159,11 @@ msgstr "Aaltomuotoinen kelauspalkki"
 msgid "WeChat QR"
 msgstr ""
 
+#, fuzzy
+#| msgid "Next page"
+msgid "Web page"
+msgstr "Seuraava sivu"
+
 msgid "WebDAV / Nextcloud"
 msgstr "WebDAV / Nextcloud"
 
@@ -7670,11 +8200,22 @@ msgstr "Tervetuloa Rufinin asennukseen"
 msgid "What Auto DJ and radio pick"
 msgstr ""
 
+msgid "What it adds"
+msgstr ""
+
+msgid "What it may reach"
+msgstr ""
+
 msgid "What plays and what comes next"
 msgstr ""
 
 msgid "When Rufin starts"
 msgstr "Kun Rufin käynnistyy"
+
+#, fuzzy
+#| msgid "Enter a server address and API key"
+msgid "When the server doesn’t answer"
+msgstr "Kirjoita palvelimen osoite ja API-avain"
 
 #, fuzzy
 #| msgid "Nearby devices"
@@ -7725,6 +8266,16 @@ msgid "Write Stored Values to Files?"
 msgstr "Kirjoitetaanko arviot tiedostoihin?"
 
 #, fuzzy
+#| msgid "Remove rule"
+msgid "Write cover image"
+msgstr "Poista sääntö"
+
+#, fuzzy
+#| msgid "Now playing updates"
+msgid "Write now playing files"
+msgstr "Nyt soi -päivitykset"
+
+#, fuzzy
 #| msgid "Write ratings to files"
 msgid "Write stored values"
 msgstr "Kirjoita arviot tiedostoihin"
@@ -7740,6 +8291,10 @@ msgstr ""
 #| msgid "Favorite"
 msgid "Write"
 msgstr "Suosikki"
+
+msgid ""
+"Writes what plays into files that streaming software such as OBS can show"
+msgstr ""
 
 msgid "Year"
 msgstr "Vuosi"
@@ -7757,6 +8312,9 @@ msgstr "Keltainen"
 
 msgid "Yes"
 msgstr "Kyllä"
+
+msgid "You can close this page and return to Rufin."
+msgstr ""
 
 msgid "You have {have} of {songs} songs"
 msgstr ""
@@ -7789,8 +8347,23 @@ msgstr ""
 msgid "Your desktop asks which keys to use"
 msgstr ""
 
+#, fuzzy
+#| msgid "Favorites and ratings"
+msgid "Your favorites and ratings"
+msgstr "Suosikit ja arviot"
+
 msgid "Your library is ready"
 msgstr "Kirjastosi on valmis"
+
+#, fuzzy
+#| msgid "Your library is ready"
+msgid "Your library"
+msgstr "Kirjastosi on valmis"
+
+#, fuzzy
+#| msgid "Export your listening history in Rufin"
+msgid "Your listening history"
+msgstr "Vie Rufin-kuunteluhistoriasi"
 
 msgid "Your music belongs here"
 msgstr "Musiikkisi kuuluu tänne"
@@ -7805,6 +8378,11 @@ msgstr "Nimesi"
 #| msgid "API key"
 msgid "Your own relay"
 msgstr "API-avain"
+
+#, fuzzy
+#| msgid "Smart playlists"
+msgid "Your playlists"
+msgstr "Älykkäät soittolistat"
 
 msgid "Your queue is empty."
 msgstr "Jono on tyhjä."
@@ -7885,6 +8463,9 @@ msgstr ""
 msgid "fanart.tv key"
 msgstr ""
 
+msgid "h"
+msgstr ""
+
 msgid "in the last"
 msgstr ""
 
@@ -7905,6 +8486,14 @@ msgstr ""
 
 msgid "is"
 msgstr "on"
+
+msgid "its folder holds no license file"
+msgstr ""
+
+#, fuzzy
+#| msgid "+5 min"
+msgid "min"
+msgstr "+5 min"
 
 #, fuzzy
 #| msgid "1 month"
@@ -7937,9 +8526,17 @@ msgid "range"
 msgstr ""
 
 #, fuzzy
+#| msgid "is"
+msgid "s"
+msgstr "on"
+
+#, fuzzy
 #| msgid "Restart now"
 msgid "starts with"
 msgstr "Käynnistä uudelleen nyt"
+
+msgid "the id {id} is listed already, from {repository}"
+msgstr ""
 
 msgid "to"
 msgstr ""
@@ -8141,6 +8738,11 @@ msgstr "Alkuperäinen: {value}"
 msgid "{first} and {last}"
 msgstr "{first} ja {last}"
 
+#, fuzzy
+#| msgid "Could not share: {error}"
+msgid "{folder} cannot be read: {error}"
+msgstr "Ei voitu jakaa: {error}"
+
 msgid "{key} moved here from “{action}”"
 msgstr ""
 
@@ -8155,6 +8757,9 @@ msgstr "{name} lisäsi {count} kappaletta"
 
 msgid "{name} added {title}"
 msgstr "{name} lisäsi {title}"
+
+msgid "{name} is installed from {source} already. Remove it first."
+msgstr ""
 
 msgid "{name} joined"
 msgstr "{name} liittyi"
@@ -8180,6 +8785,9 @@ msgstr "{name} lisäsi {count} kappaletta"
 msgid "{name} will need to sign in again."
 msgstr ""
 
+msgid "{name} {version} asks for more"
+msgstr ""
+
 msgid "{name}'s menu"
 msgstr ""
 
@@ -8195,6 +8803,14 @@ msgid "{n} lines have no time yet"
 msgstr ""
 
 #, fuzzy
+#| msgid "Nothing in this folder"
+msgid "{path} is not in any folder"
+msgstr "Tässä kansiossa ei ole mitään"
+
+msgid "{path} is not in {folder}"
+msgstr ""
+
+#, fuzzy
 #| msgid "{count} folder selected"
 #| msgid_plural "{count} folders selected"
 msgid "{position} of {total}"
@@ -8202,6 +8818,14 @@ msgstr "{count} kansio valittu"
 
 msgid "{room} can't be reached right now"
 msgstr ""
+
+msgid "{server} doesn't answer"
+msgstr ""
+
+msgid "{server} kept only the {count} song around the current one"
+msgid_plural "{server} kept only the {count} songs around the current one"
+msgstr[0] ""
+msgstr[1] ""
 
 #, fuzzy
 #| msgid "Enable background image"

@@ -20,13 +20,25 @@ pub(super) fn routes() -> Router<ProductHandles> {
             axum::routing::delete(remove_folder),
         )
         .route("/api/sources/found", get(found))
+        .route("/api/sources/drives", get(drives))
+        .route("/api/sources/plugins", get(plugin_sources))
         .route("/api/sources/local/browse", get(browse))
         .route("/api/sources/select", post(select))
         .route("/api/sources/library", post(select_library))
         .route("/api/sources/tag-writes", post(tag_writes))
         .route("/api/sources/write-stored-tags", post(write_stored_tags))
         .route("/api/sources/half-stars", post(half_stars))
+        .route("/api/sources/offline", post(offline))
         .route("/api/sources/edit", get(editable))
+        .route(
+            "/api/sources/local-access",
+            get(local_access).put(save_local_access),
+        )
+        .route(
+            "/api/sources/local-access/status",
+            post(local_access_status),
+        )
+        .route("/api/sources/local-access/guess", post(guess_server_folder))
         .route("/api/sources/refresh", post(select))
         .route("/api/sources/finish-setup", post(finish_setup))
         .route(
@@ -67,7 +79,8 @@ pub(super) fn routes() -> Router<ProductHandles> {
             "/api/integrations/files",
             get(file_integrations)
                 .post(add_file_integration)
-                .patch(update_file_integration),
+                .patch(update_file_integration)
+                .delete(remove_file_integration),
         )
         .route(
             "/api/integrations/files/status",
@@ -225,15 +238,28 @@ async fn file_integrations_status(
     State(products): State<ProductHandles>,
 ) -> axum::Json<serde_json::Value> {
     let connections = products.source.file_integrations();
-    let count = |smb: bool| {
+    let count = |kind: &str, plugin: Option<&str>| {
         localization::folder_count_text(
             connections
                 .iter()
-                .filter(|connection| (connection.kind == "smb") == smb)
+                .filter(|connection| {
+                    connection.kind == kind && connection.plugin.as_deref() == plugin
+                })
                 .count() as u64,
         )
     };
-    axum::Json(json!({"webdav": count(false), "smb": count(true)}))
+    let installed = products.plugins.drive_rows().into_iter().map(|row| row.id);
+    let drives: serde_json::Map<_, _> = (connections.iter())
+        .filter_map(|connection| connection.plugin.clone())
+        .chain(installed)
+        .map(|plugin| {
+            let count = count("plugin", Some(&plugin));
+            (plugin, json!(count))
+        })
+        .collect();
+    axum::Json(
+        json!({"webdav": count("webdav", None), "smb": count("smb", None), "drives": drives}),
+    )
 }
 
 async fn add_file_integration(
@@ -260,6 +286,23 @@ async fn update_file_integration(
     )
     .await?;
     Ok(accepted())
+}
+
+async fn remove_file_integration(
+    State(products): State<ProductHandles>,
+    request: Request<Body>,
+) -> Result<Response<Body>, Error> {
+    #[derive(Deserialize)]
+    struct Input {
+        id: sources::SourceId,
+    }
+    let input: Input = body(request).await?;
+    products
+        .source
+        .remove_file_integration(input.id)
+        .await
+        .map_err(bad_request)?;
+    Ok(json_response(StatusCode::OK, json!({"removed":true})))
 }
 
 async fn edit_file_integration(
@@ -291,6 +334,7 @@ async fn list(State(products): State<ProductHandles>) -> Result<Response<Body>, 
             "libraries": selected.as_ref().map(|source|source.music_folders.iter().map(|folder|json!({"id":folder.object_id,"name":folder.name})).collect::<Vec<_>>()).unwrap_or_default(),
             "unavailable_folders": configured.local_folders.iter().filter(|folder|folder.unavailable).map(|folder|&folder.location).collect::<Vec<_>>(),
             "sources": configured.sources.iter().map(|s| json!({"id":s.id,"name":s.name,"kind":s.kind,"unreachable":s.unreachable,"owns_playlists":s.owns_playlists,"supports_playlist_public":s.supports_playlist_public,"smart_playlists":s.smart_playlists,"quality":products.settings.download_settings(s.id.clone()).quality,"download_quality":quality_view(products.settings.download_settings(s.id.clone()).quality)})).collect::<Vec<_>>(),
+            "offline": configured.offline,
             "ratings": json!({"half_stars":application.half_stars,"tag_writes":{"enabled":application.write_tags,"texts":rufin_core::runtime::source::tag_writes_texts(configured.ratings_waiting),"stored_subtitle":rufin_core::runtime::source::stored_tags_subtitle(configured.stored_tags_run)}}),
         }),
     ))
@@ -363,6 +407,18 @@ async fn half_stars(
     Ok(accepted())
 }
 
+async fn offline(
+    State(products): State<ProductHandles>,
+    request: Request<Body>,
+) -> Result<Response<Body>, Error> {
+    let input: Switch = body(request).await?;
+    products
+        .source
+        .set_offline_shown(input.enabled)
+        .map_err(bad_request)?;
+    Ok(accepted())
+}
+
 async fn editable(
     State(products): State<ProductHandles>,
     Query(parameters): Query<HashMap<String, String>>,
@@ -409,6 +465,120 @@ async fn editable(
         StatusCode::OK,
         json!({"id":id,"kind":preset.source.kind,"preset":preset}),
     ))
+}
+
+/// What a source's folder pairs hold, with the counts worded as the app words them: each
+/// pair's and each offered server folder's tracks, and the line a saved mapping shows.
+fn local_access_view(status: rufin_core::runtime::source::LocalAccessStatus) -> Value {
+    let tracks = |count: usize| localization::track_count_text(count as u64);
+    let saved = rufin_core::settings::presentation::local_access_saved_text(status.clone());
+    json!({
+        "total_track_count": status.total_track_count,
+        "matched_track_count": status.matched_track_count,
+        "saved_text": saved,
+        "pairs": status.pairs.iter().map(|pair| {
+            let mut value = json!(pair);
+            value["track_text"] = json!(tracks(pair.track_count));
+            value
+        }).collect::<Vec<_>>(),
+        "server_folders": status.server_folders.iter().map(|folder| {
+            json!({"path": folder.path, "track_count": folder.track_count, "track_text": tracks(folder.track_count)})
+        }).collect::<Vec<_>>(),
+    })
+}
+
+/// A Local File Access failure as the app shows it: the core words it for the person.
+fn local_access_error(error: sources::SourceError) -> Error {
+    match error {
+        sources::SourceError::Other(message) => bad_request(message),
+        error => bad_request(error),
+    }
+}
+
+/// A server source's saved folder pairs and what they hold.
+async fn local_access(
+    State(products): State<ProductHandles>,
+    Query(parameters): Query<HashMap<String, String>>,
+) -> Result<Response<Body>, Error> {
+    let id = sources::SourceId::new(required(&parameters, "id")?);
+    let pairs = (products.source.list_sources().local_access.into_iter())
+        .find(|summary| summary.source_id == id)
+        .map(|summary| summary.pairs)
+        .unwrap_or_default();
+    let status = products
+        .source
+        .local_access_status(id, None)
+        .await
+        .map_err(local_access_error)?;
+    Ok(json_response(
+        StatusCode::OK,
+        json!({"pairs": pairs, "status": local_access_view(status)}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct LocalAccessDraft {
+    id: sources::SourceId,
+    #[serde(default)]
+    pairs: Vec<rufin_core::runtime::source::LocalFolderPair>,
+    /// The track that asked for local access, which the pairs must find.
+    sample_source_path: Option<String>,
+}
+
+/// What a draft of folder pairs would hold.
+async fn local_access_status(
+    State(products): State<ProductHandles>,
+    request: Request<Body>,
+) -> Result<Response<Body>, Error> {
+    let input: LocalAccessDraft = body(request).await?;
+    let status = products
+        .source
+        .local_access_status(input.id, Some(input.pairs))
+        .await
+        .map_err(local_access_error)?;
+    Ok(json_response(StatusCode::OK, local_access_view(status)))
+}
+
+/// The server folder a folder picked on this machine holds, guessed from a few tracks.
+async fn guess_server_folder(
+    State(products): State<ProductHandles>,
+    request: Request<Body>,
+) -> Result<Response<Body>, Error> {
+    #[derive(Deserialize)]
+    struct Input {
+        #[serde(flatten)]
+        draft: LocalAccessDraft,
+        local_folder: String,
+    }
+    let input: Input = body(request).await?;
+    let folder = products
+        .source
+        .guess_server_folder(
+            input.draft.id,
+            input.local_folder,
+            input.draft.pairs,
+            input.draft.sample_source_path,
+        )
+        .await
+        .map_err(local_access_error)?;
+    Ok(json_response(
+        StatusCode::OK,
+        json!({"server_folder": folder}),
+    ))
+}
+
+/// Saves a source's folder pairs; none clears its mapping.
+async fn save_local_access(
+    State(products): State<ProductHandles>,
+    request: Request<Body>,
+) -> Result<Response<Body>, Error> {
+    let input: LocalAccessDraft = body(request).await?;
+    products
+        .source
+        .save_local_access(input.id, input.pairs, input.sample_source_path)
+        .await
+        .map_err(bad_request)?;
+    Ok(accepted())
 }
 
 async fn progress(State(products): State<ProductHandles>) -> Result<Response<Body>, Error> {
@@ -656,6 +826,9 @@ async fn nextcloud_login(
 #[derive(Deserialize)]
 struct BrowseQuery {
     path: Option<String>,
+    /// Lists the folder's files as well, for picking one.
+    #[serde(default)]
+    files: bool,
 }
 
 /// The folders in a folder of this machine, for a page to pick a local source's folders from, as
@@ -676,13 +849,27 @@ async fn browse(Query(query): Query<BrowseQuery>) -> Result<Response<Body>, Erro
             })
             .unwrap_or_else(|| std::path::PathBuf::from("/")),
     };
-    let listed = folder.clone();
+    let (listed, with_files) = (folder.clone(), query.files);
     let listing = crate::language::blocking(move || {
         let entries = std::fs::read_dir(&listed).ok()?;
-        let mut folders = entries
+        let shown = entries
             .filter_map(Result::ok)
             .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
             .map(|entry| entry.path())
+            .collect::<Vec<_>>();
+        let mut files = shown
+            .iter()
+            .filter(|path| with_files && path.is_file())
+            .filter_map(|path| {
+                Some((
+                    path.file_name()?.to_string_lossy().into_owned(),
+                    path.clone(),
+                ))
+            })
+            .collect::<Vec<_>>();
+        files.sort_by_key(|(name, _)| name.to_lowercase());
+        let mut folders = shown
+            .into_iter()
             .filter(|path| path.is_dir())
             .map(|path| {
                 let readable = std::fs::read_dir(&path).is_ok();
@@ -694,19 +881,21 @@ async fn browse(Query(query): Query<BrowseQuery>) -> Result<Response<Body>, Erro
             })
             .collect::<Vec<_>>();
         folders.sort_by_key(|(name, _, _)| name.to_lowercase());
-        Some(folders)
+        Some((folders, files))
     })
     .await
     .map_err(internal)?;
+    let (folders, files) = listing.clone().unwrap_or_default();
     Ok(json_response(
         StatusCode::OK,
         json!({
             "path": folder,
             "parent": folder.parent(),
             "readable": listing.is_some(),
-            "folders": listing.unwrap_or_default().into_iter().map(|(name, path, readable)| {
+            "folders": folders.into_iter().map(|(name, path, readable)| {
                 json!({"name": name, "path": path, "readable": readable})
             }).collect::<Vec<_>>(),
+            "files": files.into_iter().map(|(name, path)| json!({"name": name, "path": path})).collect::<Vec<_>>(),
         }),
     ))
 }
@@ -722,6 +911,23 @@ async fn found(State(products): State<ProductHandles>) -> Response<Body> {
         StatusCode::OK,
         json!({"music_folder": folder, "servers": servers}),
     )
+}
+
+/// The drives plugins add, which hold file connections.
+async fn drives(State(products): State<ProductHandles>) -> Response<Body> {
+    plugin_rows(products.plugins.drive_rows())
+}
+
+/// The drives and music services plugins add, which Add Source offers beside its own kinds.
+async fn plugin_sources(State(products): State<ProductHandles>) -> Response<Body> {
+    plugin_rows(products.plugins.source_rows())
+}
+
+fn plugin_rows(rows: Vec<rufin_core::plugins::ProviderRow>) -> Response<Body> {
+    let rows = (rows.into_iter())
+        .map(|row| json!({"plugin": row.id, "title": row.title, "subtitle": row.subtitle}))
+        .collect::<Vec<_>>();
+    json_response(StatusCode::OK, json!(rows))
 }
 
 async fn smb_shares(

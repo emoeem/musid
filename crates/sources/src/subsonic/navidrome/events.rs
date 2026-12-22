@@ -10,9 +10,10 @@ impl SubsonicSource {
         &self,
         client: &reqwest::Client,
     ) -> SourceResult<reqwest::Response> {
+        crate::offline::check()?;
         let token = self.navidrome_token().await?;
         let response = client
-            .get(navidrome_endpoint(&self.base_url(), "api/events")?)
+            .get(navidrome_endpoint(&self.base_url().await, "api/events")?)
             .header(&NAVIDROME_AUTH_HEADER, format!("Bearer {token}"))
             .header(reqwest::header::ACCEPT, "text/event-stream")
             .send()
@@ -67,15 +68,17 @@ impl SubsonicSource {
             .map_err(|error| remote_http::map_reqwest_error(error, NAVIDROME_HTTP))?;
         let mut delay = Duration::from_secs(5);
         loop {
+            crate::offline::online().await;
             match self.connect_navidrome_events(&client).await {
                 Ok(response) => {
                     if !changed(RemoteItemChange::BoundaryLost) {
                         return Ok(());
                     }
                     delay = Duration::from_secs(5);
-                    match read_events(response, &mut changed).await {
+                    match crate::offline::until_offline(read_events(response, &mut changed)).await {
                         Ok(false) => return Ok(()),
                         Ok(true) => {}
+                        Err(_) if crate::offline::is_offline() => continue,
                         Err(error) => tracing::warn!(%error, "Navidrome event stream disconnected"),
                     }
                 }
@@ -229,6 +232,7 @@ mod tests {
                     }
                     .unwrap(),
                     None,
+                    false,
                     0,
                     0,
                     &[library::HomeBlockKind::NewlyAdded],

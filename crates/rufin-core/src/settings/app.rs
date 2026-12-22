@@ -6,7 +6,6 @@ use crate::presence::Settings as RichPresenceSettings;
 use library::MixKind;
 use localization::{default_language_preference, sanitize_language_preference};
 use lyrics::Settings as LyricsSettings;
-pub use metadata_lookup::{ArtistImageProvider, CoverProvider};
 use playback::{
     DEFAULT_AUTO_DJ_REFILL_COUNT, DEFAULT_AUTO_DJ_REFILL_THRESHOLD, MAX_AUTO_DJ_REFILL_COUNT,
     MAX_AUTO_DJ_REFILL_THRESHOLD, MIN_AUTO_DJ_REFILL_COUNT, MIN_AUTO_DJ_REFILL_THRESHOLD,
@@ -301,6 +300,14 @@ preference_group!(#[cfg_attr(feature = "bindings", derive(uniffi::Record))] Appl
     /// metadata or lyrics lookups, no update checks and no other downloads. Read through
     /// `Settings::private`, which the first run's setup turns on too.
     private_mode: bool = false => set_private_mode;
+    /// Nothing leaves this device: no source, lookup, Connect, room or cast traffic, and pages
+    /// show only what plays here. Plays and ratings wait and are sent once it is off. Read
+    /// through `Settings::reaches`.
+    #[serde(default)]
+    offline: bool = false => set_offline;
+    /// While the selected source's server doesn't answer, pages show only what plays here.
+    #[serde(default)]
+    offline_when_unreachable: bool = false => set_offline_when_unreachable;
     /// A cast device gets a server's media through this device, not the server's own address.
     #[serde(default)]
     cast_proxy_enabled: bool = false => set_cast_proxy_enabled;
@@ -308,12 +315,13 @@ preference_group!(#[cfg_attr(feature = "bindings", derive(uniffi::Record))] Appl
     /// services. Off keeps to what the sources and files give.
     #[serde(default = "default_true")]
     external_metadata_enabled: bool = true => set_external_metadata_enabled;
-    /// The album cover providers asked, in order; those left out are off.
+    /// The album cover providers asked, by id, in order; those left out are off. Rufin's own
+    /// and plugins' alike.
     #[serde(default = "default_cover_providers")]
-    cover_providers: Vec<metadata_lookup::CoverProvider> = default_cover_providers() => set_cover_providers;
-    /// The artist image providers asked, in order; those left out are off.
+    cover_providers: Vec<String> = default_cover_providers() => set_cover_providers;
+    /// The artist image providers asked, by id, in order; those left out are off.
     #[serde(default = "default_artist_image_providers")]
-    artist_image_providers: Vec<metadata_lookup::ArtistImageProvider> = default_artist_image_providers() => set_artist_image_providers;
+    artist_image_providers: Vec<String> = default_artist_image_providers() => set_artist_image_providers;
     /// The user's own fanart.tv key, sent beside Rufin's.
     #[serde(default)]
     fanart_api_key: String = String::new() => set_fanart_api_key;
@@ -614,6 +622,8 @@ pub struct Settings {
     #[serde(flatten)]
     pub rich_presence: RichPresenceSettings,
     #[serde(default)]
+    pub now_playing_files: crate::presence::files::Settings,
+    #[serde(default)]
     pub lastfm_api_key: String,
     #[serde(default = "default_true")]
     pub auto_dj_enabled: bool,
@@ -673,6 +683,7 @@ impl Default for Settings {
             type_to_search_enabled: true,
             input: super::shortcuts::InputSettings::default(),
             rich_presence: RichPresenceSettings::default(),
+            now_playing_files: crate::presence::files::Settings::default(),
             lastfm_api_key: String::new(),
             auto_dj_enabled: true,
             shuffle_enabled: false,
@@ -721,13 +732,31 @@ impl Settings {
             .unwrap_or_default()
     }
 
-    /// Whether nothing may go online: private mode is on, or the first run's setup is open.
+    /// Whether plays are told to nobody: private mode is on, or the first run's setup is open.
+    /// Plays then owe no scrobbles or server reports, now or later.
     pub fn private(&self) -> bool {
         self.application.private_mode || self.setup_pending
     }
 
+    /// Whether nothing but the user's own sources may be asked: private, or offline, where not
+    /// even they are.
+    pub fn no_third_parties(&self) -> bool {
+        self.private() || self.application.offline
+    }
+
+    /// Why a lookup or download beyond the sources may not go online now, while
+    /// [`Self::no_third_parties`] holds.
+    pub fn blocked_online(&self) -> Option<String> {
+        if self.application.offline {
+            Some(localization::tr("Rufin is offline"))
+        } else {
+            self.private()
+                .then(|| localization::tr("Private mode is on"))
+        }
+    }
+
     pub fn allows_external_metadata_lookup(&self) -> bool {
-        self.application.external_metadata_enabled && !self.private()
+        self.application.external_metadata_enabled && !self.no_third_parties()
     }
 
     /// What artwork reads may use beyond the source: cached and online covers as these
@@ -966,20 +995,24 @@ fn default_mobile_data_stream_cache_ahead() -> u32 {
     1
 }
 
-fn default_cover_providers() -> Vec<metadata_lookup::CoverProvider> {
-    metadata_lookup::CoverProvider::all().into()
+fn default_cover_providers() -> Vec<String> {
+    (metadata_lookup::own_cover_providers().iter())
+        .map(|provider| provider.id().to_owned())
+        .collect()
 }
 
-fn default_artist_image_providers() -> Vec<metadata_lookup::ArtistImageProvider> {
-    metadata_lookup::ArtistImageProvider::all().into()
+fn default_artist_image_providers() -> Vec<String> {
+    (metadata_lookup::own_artist_image_providers().iter())
+        .map(|provider| provider.id().to_owned())
+        .collect()
 }
 
 /// Keeps the first of each provider.
-fn dedupe<T: PartialEq + Copy>(providers: &mut Vec<T>) {
+fn dedupe<T: PartialEq + Clone>(providers: &mut Vec<T>) {
     let mut seen = Vec::with_capacity(providers.len());
     providers.retain(|provider| {
         let first = !seen.contains(provider);
-        seen.push(*provider);
+        seen.push(provider.clone());
         first
     });
 }

@@ -3,9 +3,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, SeekFrom, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::task::{Context, Poll};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use audio_processing::{TranscodeOptions, effects::ProcessingConfig};
 use axum::Router;
@@ -13,7 +16,7 @@ use axum::body::{Body, HttpBody};
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, Version};
 use axum::response::{IntoResponse, Response};
-use futures_util::TryStreamExt;
+use futures_util::{Stream, TryStreamExt};
 use library::AudioEncoding;
 use playback::{BackendEvent, CastNetwork, PreparedStream};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
@@ -23,6 +26,10 @@ use tokio_util::io::{ReaderStream, StreamReader};
 use url::Url;
 
 const PREFERRED_RELAY_PORT: u16 = 9_876;
+const MAX_MEDIA_REDIRECTS: usize = 10;
+
+static NEXT_RESOURCE: AtomicU64 = AtomicU64::new(1);
+static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RelayRepresentation {
@@ -56,6 +63,8 @@ struct GeneratedResource {
 
 #[derive(Clone)]
 struct RelayResource {
+    id: u64,
+    requests: Arc<AtomicU64>,
     stream: PreparedStream,
     artwork_path: Option<PathBuf>,
     content_type: String,
@@ -188,6 +197,8 @@ impl RelayServer {
                     start_offset_millis: logical_offset_millis,
                     duration_millis: resource_duration_millis,
                     visualizer_fft_size: Some(self.visualizer_fft_size),
+                    constant_bitrate: false,
+                    max_sample_rate: None,
                 },
                 cancelled: Arc::new(AtomicBool::new(false)),
                 generated: OnceCell::new(),
@@ -208,10 +219,13 @@ impl RelayServer {
             && direct_media_uri(&stream, transcode, self.target_is_local);
         let needs_relay_resource = !direct || artwork_path.is_some();
         let token = needs_relay_resource.then(random_token).transpose()?;
+        let id = NEXT_RESOURCE.fetch_add(1, Ordering::Relaxed);
         if let Some(token) = &token {
             self.resources.lock().insert(
                 token.clone(),
                 RelayResource {
+                    id,
+                    requests: Arc::new(AtomicU64::new(0)),
                     stream: stream.clone(),
                     artwork_path: artwork_path.clone(),
                     content_type: content_type.clone(),
@@ -231,6 +245,7 @@ impl RelayServer {
             )
         };
         tracing::debug!(
+            resource = id,
             upstream_transport = transport_scheme(stream.uri()),
             renderer_transport = transport_scheme(&uri),
             relayed = !direct,
@@ -258,6 +273,15 @@ impl RelayServer {
             native_seek: !transcode,
             relay_token: token,
         })
+    }
+
+    /// How many times the renderer has asked for the media; None when it reads the media
+    /// somewhere else.
+    pub(crate) fn requests(&self, resource: &PublishedResource) -> Option<u64> {
+        let resources = self.resources.lock();
+        resources
+            .get(resource.relay_token.as_ref()?)
+            .map(|resource| resource.requests.load(Ordering::Acquire))
     }
 
     pub(crate) fn source_seekable(&self, resource: &PublishedResource) -> Option<bool> {
@@ -433,7 +457,13 @@ fn stream_duration_millis(stream: &PreparedStream) -> Option<u64> {
 }
 
 fn direct_media_uri(stream: &PreparedStream, transcode: bool, target_is_local: bool) -> bool {
-    if transcode || stream.trust_invalid_certificate() || stream.window().is_some() {
+    // The renderer cannot use the stream's proxy or send its required request headers.
+    if transcode
+        || stream.trust_invalid_certificate()
+        || stream.proxy().is_some()
+        || !stream.headers().is_empty()
+        || stream.window().is_some()
+    {
         return false;
     }
     Url::parse(stream.uri()).is_ok_and(|uri| {
@@ -584,21 +614,104 @@ async fn respond(
     let token = segments.next().unwrap_or_default();
     let artwork = segments.next() == Some("artwork");
     let resource = resources.lock().get(token).cloned();
+    let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+    let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let resource_id = resource.as_ref().map(|resource| resource.id);
     tracing::debug!(
+        request,
+        resource = resource_id,
         ?method,
+        ?version,
         artwork,
-        range = headers.contains_key("range"),
+        range = header("range"),
+        time_seek = header("timeseekrange.dlna.org"),
+        connection = header("connection"),
+        user_agent = header("user-agent"),
         active = resource.is_some(),
         "received cast relay request"
     );
-    match resource {
+    if let Some(resource) = resource.as_ref().filter(|_| !artwork) {
+        resource.requests.fetch_add(1, Ordering::AcqRel);
+    }
+    let response = match resource {
         Some(resource) => resource_response(&method, version, &headers, resource, artwork).await,
         None => Ok(StatusCode::NOT_FOUND.into_response()),
     }
     .unwrap_or_else(|error| {
         tracing::debug!(%error, "cast relay request failed");
         StatusCode::BAD_GATEWAY.into_response()
-    })
+    });
+    let length = response
+        .headers()
+        .get("content-length")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    tracing::debug!(
+        request,
+        resource = resource_id,
+        status = response.status().as_u16(),
+        content_length = length,
+        content_range = response
+            .headers()
+            .get("content-range")
+            .and_then(|value| value.to_str().ok()),
+        "answered cast relay request"
+    );
+    if method == Method::HEAD {
+        return response;
+    }
+    let (parts, body) = response.into_parts();
+    Response::from_parts(
+        parts,
+        Body::from_stream(RelayTransfer {
+            body: body.into_data_stream(),
+            request,
+            length,
+            sent: 0,
+            started: Instant::now(),
+            ended: None,
+        }),
+    )
+}
+
+/// The body a renderer reads, reporting when the transfer ends and why.
+struct RelayTransfer {
+    body: axum::body::BodyDataStream,
+    request: u64,
+    length: Option<u64>,
+    sent: u64,
+    started: Instant,
+    ended: Option<String>,
+}
+
+impl Stream for RelayTransfer {
+    type Item = Result<axum::body::Bytes, axum::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let item = Pin::new(&mut self.body).poll_next(context);
+        match &item {
+            Poll::Ready(Some(Ok(bytes))) => self.sent += bytes.len() as u64,
+            Poll::Ready(Some(Err(error))) => self.ended = Some(format!("error: {error}")),
+            Poll::Ready(None) => {
+                self.ended.get_or_insert_with(|| "complete".to_string());
+            }
+            Poll::Pending => {}
+        }
+        item
+    }
+}
+
+impl Drop for RelayTransfer {
+    fn drop(&mut self) {
+        tracing::debug!(
+            request = self.request,
+            sent = self.sent,
+            content_length = self.length,
+            elapsed_ms = self.started.elapsed().as_millis(),
+            ended = self.ended.as_deref().unwrap_or("closed by receiver"),
+            "ended cast relay transfer"
+        );
+    }
 }
 
 async fn resource_response(
@@ -1074,24 +1187,56 @@ async fn remote_response(
     }
     // The device is given the server's bytes and their length as they are, so neither relay
     // client asks for compression.
-    let client = reqwest::Client::builder()
+    let mut client = reqwest::Client::builder()
         .no_gzip()
         .referer(false)
-        .danger_accept_invalid_certs(resource.stream.trust_invalid_certificate())
-        .build()
-        .map_err(|error| error.to_string())?;
-    let mut upstream = if *method == Method::HEAD {
-        client.head(resource.stream.uri())
-    } else {
-        client.get(resource.stream.uri())
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(resource.stream.trust_invalid_certificate());
+    if let Some(proxy) = resource.stream.proxy() {
+        client = client.proxy(reqwest::Proxy::all(proxy).map_err(|error| error.to_string())?);
+    }
+    let client = client.build().map_err(|error| error.to_string())?;
+    let mut url = Url::parse(resource.stream.uri()).map_err(|error| error.to_string())?;
+    let mut send_credentials = true;
+    let mut redirects = 0;
+    let response = loop {
+        let mut upstream = if *method == Method::HEAD {
+            client.head(url.clone())
+        } else {
+            client.get(url.clone())
+        };
+        for (name, value) in resource.stream.headers() {
+            if send_credentials || !sources::is_credential_header(name) {
+                upstream = upstream.header(name.as_str(), value.as_str());
+            }
+        }
+        if let Some(range) = range {
+            upstream = upstream.header(reqwest::header::RANGE, range);
+        }
+        let response = upstream.send().await.map_err(crate::private_http_error)?;
+        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            break response;
+        }
+        let Some(next) = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| url.join(value).ok())
+        else {
+            break response;
+        };
+        if !matches!(next.scheme(), "http" | "https") {
+            return Err("cast relay redirected to an unsupported URL".to_string());
+        }
+        if next.origin() != url.origin() {
+            send_credentials = false;
+        }
+        redirects += 1;
+        if redirects > MAX_MEDIA_REDIRECTS {
+            return Err("too many cast relay redirects".to_string());
+        }
+        url = next;
     };
-    for (name, value) in resource.stream.headers() {
-        upstream = upstream.header(name.as_str(), value.as_str());
-    }
-    if let Some(range) = range {
-        upstream = upstream.header(reqwest::header::RANGE, range);
-    }
-    let response = upstream.send().await.map_err(crate::private_http_error)?;
     tracing::debug!(
         method = ?method,
         range = range.is_some(),
@@ -1212,15 +1357,16 @@ fn stream_content_length(stream: &PreparedStream) -> Option<u64> {
             .map(|metadata| metadata.len());
     }
     let client = upstream_client(stream).ok()?;
-    let head = client.head(stream.uri()).send().ok();
-    if let Some(length) = head.as_ref().and_then(response_content_length) {
+    let head = send_blocking_media_request(&client, stream, Method::HEAD, None).ok();
+    if let Some(length) = head
+        .as_ref()
+        .filter(|response| response.status().is_success())
+        .and_then(response_content_length)
+    {
         return Some(length);
     }
-    let response = client
-        .get(stream.uri())
-        .header(reqwest::header::RANGE, "bytes=0-0")
-        .send()
-        .ok()?;
+    let response =
+        send_blocking_media_request(&client, stream, Method::GET, Some("bytes=0-0")).ok()?;
     response
         .headers()
         .get(reqwest::header::CONTENT_RANGE)
@@ -1243,12 +1389,64 @@ fn response_content_length(response: &reqwest::blocking::Response) -> Option<u64
 }
 
 fn upstream_client(stream: &PreparedStream) -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
+    let mut client = reqwest::blocking::Client::builder()
         .no_gzip()
         .referer(false)
-        .danger_accept_invalid_certs(stream.trust_invalid_certificate())
-        .build()
-        .map_err(|error| error.to_string())
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(stream.trust_invalid_certificate());
+    if let Some(proxy) = stream.proxy() {
+        client = client.proxy(reqwest::Proxy::all(proxy).map_err(|error| error.to_string())?);
+    }
+    client.build().map_err(|error| error.to_string())
+}
+
+fn send_blocking_media_request(
+    client: &reqwest::blocking::Client,
+    stream: &PreparedStream,
+    method: Method,
+    range: Option<&str>,
+) -> Result<reqwest::blocking::Response, String> {
+    let mut url = Url::parse(stream.uri()).map_err(|error| error.to_string())?;
+    let mut send_credentials = true;
+    let mut redirects = 0;
+    loop {
+        let mut request = if method == Method::HEAD {
+            client.head(url.clone())
+        } else {
+            client.get(url.clone())
+        };
+        for (name, value) in stream.headers() {
+            if send_credentials || !sources::is_credential_header(name) {
+                request = request.header(name.as_str(), value.as_str());
+            }
+        }
+        if let Some(range) = range {
+            request = request.header(reqwest::header::RANGE, range);
+        }
+        let response = request.send().map_err(|error| error.to_string())?;
+        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            return Ok(response);
+        }
+        let Some(next) = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| url.join(value).ok())
+        else {
+            return Ok(response);
+        };
+        if !matches!(next.scheme(), "http" | "https") {
+            return Err("cast relay redirected to an unsupported URL".to_string());
+        }
+        if next.origin() != url.origin() {
+            send_credentials = false;
+        }
+        redirects += 1;
+        if redirects > MAX_MEDIA_REDIRECTS {
+            return Err("too many cast relay redirects".to_string());
+        }
+        url = next;
+    }
 }
 
 fn header(name: &str, value: &str) -> Result<(HeaderName, HeaderValue), String> {
@@ -1702,6 +1900,138 @@ mod tests {
                 .all(|request| request.url.path() == "/audio.mp3"
                     && request.url.query() == Some("api_key=secret"))
         );
+        relay.shutdown();
+    }
+
+    #[test]
+    fn authenticated_media_redirects_are_followed_without_credentials() {
+        use wiremock::matchers::{header, path};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (upstream, other) = runtime.block_on(async {
+            let upstream = MockServer::start().await;
+            let other = MockServer::start().await;
+            Mock::given(path("/audio.mp3"))
+                .and(header("X-Emby-Token", "secret"))
+                .respond_with(
+                    ResponseTemplate::new(302)
+                        .insert_header("Location", format!("{}/redirected.mp3", other.uri())),
+                )
+                .mount(&upstream)
+                .await;
+            Mock::given(path("/redirected.mp3"))
+                .respond_with(ResponseTemplate::new(200).set_body_string("cdn audio"))
+                .mount(&other)
+                .await;
+            (upstream, other)
+        });
+        let address = *upstream.address();
+        let stream = PreparedStream::from(
+            audio_processing::ResolvedStream::new(format!("{}/audio.mp3", upstream.uri()))
+                .with_headers(vec![
+                    ("X-Emby-Token".into(), "secret".into()),
+                    ("Referer".into(), "https://music.example/".into()),
+                ]),
+        );
+        let mut relay =
+            RelayServer::start(address, Arc::new(AtomicBool::new(true)), None).expect("relay");
+        let published = relay
+            .publish(&stream, PublishRequest::default())
+            .expect("publish header-bound stream");
+        assert!(published.relay_token.is_some());
+
+        let response = reqwest::blocking::Client::new()
+            .get(published.uri)
+            .send()
+            .expect("renderer request");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(response.text().expect("relay body"), "cdn audio");
+        runtime.block_on(async {
+            let upstream_requests = upstream.received_requests().await.unwrap();
+            assert!(!upstream_requests.is_empty());
+            assert!(upstream_requests.iter().all(|request| {
+                request
+                    .headers
+                    .get("x-emby-token")
+                    .and_then(|value| value.to_str().ok())
+                    == Some("secret")
+            }));
+            let other_requests = other.received_requests().await.unwrap();
+            assert!(!other_requests.is_empty());
+            for request in other_requests {
+                assert!(request.headers.get("x-emby-token").is_none());
+                assert_eq!(
+                    request
+                        .headers
+                        .get("referer")
+                        .and_then(|value| value.to_str().ok()),
+                    Some("https://music.example/")
+                );
+            }
+        });
+        relay.shutdown();
+    }
+
+    #[test]
+    fn header_bound_remote_media_uses_the_relay_for_probes_and_playback() {
+        use wiremock::matchers::{header, path};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let upstream = runtime.block_on(async {
+            let server = MockServer::start().await;
+            Mock::given(path("/audio.mp3"))
+                .and(header("Referer", "https://music.example/"))
+                .respond_with(|request: &wiremock::Request| {
+                    if request.method.as_str() == "HEAD" {
+                        // The length of a rejected HEAD response is not the length of the track.
+                        return ResponseTemplate::new(405).set_body_string("HEAD unsupported");
+                    }
+                    match request
+                        .headers
+                        .get(reqwest::header::RANGE)
+                        .and_then(|value| value.to_str().ok())
+                    {
+                        Some("bytes=0-0") => ResponseTemplate::new(206)
+                            .insert_header("Content-Range", "bytes 0-0/10")
+                            .set_body_string("0"),
+                        Some("bytes=2-5") => ResponseTemplate::new(206)
+                            .insert_header("Content-Range", "bytes 2-5/10")
+                            .set_body_string("2345"),
+                        _ => ResponseTemplate::new(400),
+                    }
+                })
+                .expect(3)
+                .mount(&server)
+                .await;
+            server
+        });
+        let address = *upstream.address();
+        let stream = PreparedStream::from(
+            audio_processing::ResolvedStream::new(format!("http://{address}/audio.mp3"))
+                .with_headers(vec![("Referer".into(), "https://music.example/".into())]),
+        );
+        let mut relay =
+            RelayServer::start(address, Arc::new(AtomicBool::new(false)), None).expect("relay");
+        let published = relay
+            .publish(&stream, PublishRequest::default())
+            .expect("publish header-bound stream");
+        assert!(published.relay_token.is_some());
+        assert_ne!(published.uri, stream.uri());
+        assert_eq!(published.content_length, Some(10));
+
+        let response = reqwest::blocking::Client::new()
+            .get(published.uri)
+            .header(reqwest::header::RANGE, "bytes=2-5")
+            .send()
+            .expect("renderer request");
+        assert_eq!(response.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.text().expect("relay body"), "2345");
         relay.shutdown();
     }
 

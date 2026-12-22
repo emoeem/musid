@@ -112,11 +112,16 @@ function showPlayback(value) {
   state.playback = value;
   receivedAt = performance.now();
   const track = value?.current?.track;
-  $("player-menu").disabled = !track;
-  // The Video switch, on the fullscreen player's cover.
+  for (const id of ["player-menu", "fullscreen-more"]) $(id).disabled = !track;
+  // The Video switches, after More beside the bar's title and among the fullscreen player's buttons.
   const video = value?.current?.video;
-  $("fullscreen-video").hidden = video == null;
-  $("fullscreen-video").setAttribute("aria-pressed", String(video === true));
+  const label = video ? tr("Switch to track") : tr("Switch to video");
+  for (const id of ["player-video", "fullscreen-video"]) {
+    $(id).hidden = video == null;
+    $(id).setAttribute("aria-pressed", String(video === true));
+    $(id).title = label;
+    $(id).ariaLabel = label;
+  }
   for (const [id, text] of [
     ["player-title", track?.title || tr("Nothing playing")],
     ["player-artist", track?.artist || ""],
@@ -246,23 +251,21 @@ function showPlayback(value) {
   updatePosition();
 }
 
-// The Japanese dictionary's download, as GTK shows it: progress while it downloads, a failure
-// with Retry, and once that private mode keeps it from downloading.
+// The Japanese dictionary's download, as GTK shows it: a failure with Retry, and once that
+// private mode keeps it from downloading.
 let dictionaryStatus = null;
 
 function showDictionary(status) {
   const previous = dictionaryStatus;
   dictionaryStatus = status;
-  if (status === "downloading")
-    setSticky("japanese-dictionary", { title: tr("Downloading Japanese dictionary..."), progress: null });
-  else if (status === "failed")
+  if (status === "failed")
     setSticky("japanese-dictionary", {
       title: tr("Couldn’t download Japanese dictionary"),
       action: { label: tr("Retry"), run: () => api("/lyrics/dictionary", "POST") },
     });
   else clearSticky("japanese-dictionary");
   if (status === "private" && previous && previous !== "private")
-    notice(tr("Private mode is on, so Rufin does not download the Japanese dictionary"));
+    notice(tr("Private mode is on, so Musid does not download the Japanese dictionary"));
 }
 
 // The lyrics on show with how they show, as core prepared them, and the panes that draw them:
@@ -391,6 +394,7 @@ function renderLyrics(pane) {
     container.append(row);
     pane.rows.push({ lineIndex, row, highlights });
   }
+  if (lyricsValue.credit) container.append(el("p", "lyric-credit", lyricsValue.credit));
 }
 
 // One singer's part of a karaoke line.
@@ -800,11 +804,16 @@ function init() {
     openPopup(popover, $("fullscreen-customize"), "start");
   });
   // Video: every track with a video plays it, until it is turned off again.
-  $("fullscreen-video").addEventListener("click", () => run(async () => {
-    const video = state.playback?.current?.video;
-    if (video == null) return;
-    await api("/preferences", "POST", { operation: "set", path: "/playback/video_mode", value: !video });
-  }));
+  for (const id of ["player-video", "fullscreen-video"])
+    $(id).addEventListener("click", () => run(async () => {
+      const video = state.playback?.current?.video;
+      if (video == null) return;
+      await api("/preferences", "POST", { operation: "set", path: "/playback/video_mode", value: !video });
+    }));
+  $("fullscreen-more").addEventListener("click", () => {
+    if (state.playback?.current)
+      run(() => showQueueMenu(state.playback.current, $("fullscreen-more")));
+  });
   addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog[open], :popover-open"))
       closeFullscreen();

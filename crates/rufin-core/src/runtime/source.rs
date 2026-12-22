@@ -15,12 +15,40 @@ use std::sync::Arc;
 
 use sources::{CredentialPreset, SourceId, SourceProgress, SourceProgressStage};
 
+/// What a source's folder pairs hold, as the paths the server reports say.
 #[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct LocalAccessStatus {
+    /// The tracks whose path the server reports.
     pub total_track_count: usize,
+    /// The tracks some pair holds.
     pub matched_track_count: usize,
+    /// Each pair asked about, in its order.
+    pub pairs: Vec<LocalFolderPairStatus>,
+    /// The server folders to offer: the folder the paths share, then the folders it branches
+    /// into when there are few.
+    pub server_folders: Vec<ServerFolder>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct LocalFolderPairStatus {
+    /// The tracks this pair holds: those under its server folder and no longer one.
+    pub track_count: usize,
+    /// The first of them, as the server reports it.
     pub sample_source_path: Option<String>,
+    /// Where that track would be: a path, or under a document tree the path inside it.
+    pub sample_local_path: Option<String>,
+    /// Whether the local folder is there and holds something.
+    pub reachable: bool,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct ServerFolder {
+    /// The folder as the server reports paths; empty takes each path as it is reported.
+    pub path: String,
+    pub track_count: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
@@ -148,21 +176,37 @@ pub fn excluded_folder_title(folders: Vec<LocalFolder>, excluded: String) -> Str
         .unwrap_or(excluded)
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+/// One pair of a source's folder mapping: the server's files under `server_folder` are under
+/// `local_folder` on this device.
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
-pub struct SourceLocalAccess {
-    pub source_id: SourceId,
-    pub root_path: PathBuf,
-    pub server_prefix: Option<String>,
-    pub local_prefix: Option<String>,
-    pub sample_source_path: Option<String>,
+pub struct LocalFolderPair {
+    /// A folder as the server reports paths. Empty takes each path as the server reports it.
+    #[serde(default)]
+    pub server_folder: String,
+    /// A folder, or a document tree URI.
+    pub local_folder: String,
+    /// Under a document tree, the folder inside it, which a mapping saved with a local prefix
+    /// keeps; a folder chosen anew has none.
+    #[serde(default)]
+    pub subfolder: String,
+}
+
+impl LocalFolderPair {
+    pub(crate) fn library(&self) -> library::FolderPair {
+        library::FolderPair {
+            server_folder: self.server_folder.clone(),
+            local_folder: self.local_folder.clone(),
+            subfolder: self.subfolder.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct SourceLocalAccessSummary {
     pub source_id: SourceId,
-    pub access: Option<SourceLocalAccess>,
+    pub pairs: Vec<LocalFolderPair>,
     pub selected_music_folder_name: Option<String>,
     pub album_count: usize,
     pub track_count: usize,
@@ -181,6 +225,42 @@ pub struct ConfiguredSources {
     pub local_excluded_folders: Vec<PathBuf>,
     pub local_access: Vec<SourceLocalAccessSummary>,
     pub document_roots: Vec<sources::DocumentRoot>,
+    /// What the offline row shows for the selected source.
+    pub offline: OfflineState,
+}
+
+/// What the offline row shows: whether pages keep to what plays on this device, why, and the
+/// words for it.
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct OfflineState {
+    /// The switch: pages show only what plays here.
+    pub on: bool,
+    pub cause: OfflineCause,
+    /// What the row says under its title, or nothing.
+    pub subtitle: String,
+    /// The row's title where it has no second line, as a menu item.
+    pub label: String,
+    /// What an empty page says while pages show only what plays here, or nothing while they
+    /// show everything.
+    pub empty: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
+pub enum OfflineCause {
+    /// Online.
+    #[default]
+    None,
+    /// The person turned offline on: nothing leaves the device.
+    Manual,
+    /// The person turned offline off and the server is being asked.
+    Checking,
+    /// The server didn't answer and pages narrow by themselves.
+    Unreachable,
+    /// The server doesn't answer and the person shows the library whole.
+    ShowingAll,
 }
 
 /// Whether the track a URI names, or the given or selected source, rates in half stars.
@@ -486,7 +566,7 @@ mod tests {
             summary,
             Some(SourceLocalAccessSummary {
                 source_id: SourceId::new("musid:1"),
-                access: None,
+                pairs: Vec::new(),
                 selected_music_folder_name: None,
                 album_count: 12,
                 track_count: 60,
@@ -498,6 +578,66 @@ mod tests {
         assert!(subtitle.contains("musid"));
         assert!(!subtitle.contains("No local file mapping"));
         assert!(!subtitle.contains("Music Folder"));
+    }
+
+    #[test]
+    fn plugin_drive_subtitle_shows_its_local_mapping() {
+        let summary = SourceSummary {
+            id: SourceId::new("plugin:1"),
+            kind: "plugin".to_owned(),
+            name: "Drive".to_owned(),
+            half_stars_enabled: false,
+            owns_playlists: false,
+            smart_playlists: false,
+            supports_playlist_public: false,
+            file_library: true,
+            stores_lyrics_locally: false,
+            unreachable: false,
+        };
+        let subtitle = source_row_subtitle(
+            summary,
+            Some(SourceLocalAccessSummary {
+                source_id: SourceId::new("plugin:1"),
+                pairs: vec![LocalFolderPair {
+                    server_folder: "Music".to_owned(),
+                    local_folder: "/home/me/Music".to_owned(),
+                    subfolder: String::new(),
+                }],
+                selected_music_folder_name: None,
+                album_count: 1,
+                track_count: 2,
+            }),
+            None,
+            Some(LocalAccessStatus {
+                total_track_count: 2,
+                matched_track_count: 1,
+                ..LocalAccessStatus::default()
+            }),
+            0,
+        );
+        assert!(subtitle.contains("Plugin"));
+        assert!(subtitle.contains("Local file mapping"));
+        assert!(!subtitle.contains("No local file mapping"));
+    }
+
+    #[test]
+    fn plugin_service_subtitle_does_not_offer_file_mapping() {
+        let summary = SourceSummary {
+            id: SourceId::new("service:1"),
+            kind: "service".to_owned(),
+            name: "Plugin service".to_owned(),
+            half_stars_enabled: false,
+            owns_playlists: false,
+            smart_playlists: false,
+            supports_playlist_public: false,
+            file_library: false,
+            stores_lyrics_locally: false,
+            unreachable: false,
+        };
+        let subtitle = source_row_subtitle(summary, None, None, None, 0);
+        assert!(subtitle.contains("Plugin"));
+        assert!(!subtitle.contains("Local file mapping"));
+        assert!(!subtitle.contains("No local file mapping"));
     }
 }
 
@@ -534,12 +674,12 @@ pub fn source_row_subtitle(
             String::new(),
             cache,
         ]
-    } else if matches!(source.kind.as_str(), "musid" | "peer") {
+    } else if matches!(source.kind.as_str(), "musid" | "peer" | "service") {
         let provider = source_kind_title(&source.kind).map_or_else(|| source.kind.clone(), tr);
         [provider, String::new(), cache]
     } else {
         let mapping = match (
-            access.as_ref().and_then(|access| access.access.as_ref()),
+            access.as_ref().filter(|access| !access.pairs.is_empty()),
             status,
         ) {
             (None, _) => tr("No local file mapping"),
@@ -592,6 +732,7 @@ pub fn source_kind_title(kind: &str) -> Option<&'static str> {
         SourceKind::Smb => localization::msgid("SMB / Samba"),
         SourceKind::Peer => localization::msgid("Rufin Connect"),
         SourceKind::Musid => localization::msgid("musid"),
+        SourceKind::Plugin | SourceKind::Service => localization::msgid("Plugin"),
     })
 }
 
@@ -608,5 +749,6 @@ pub fn source_kind_icon_name(kind: &str) -> Option<&'static str> {
         SourceKind::Smb => "app.rufin.rufin.source.smb",
         SourceKind::Peer => "rufin-phonelink-symbolic",
         SourceKind::Musid => "app.rufin.rufin.source.musid",
+        SourceKind::Plugin | SourceKind::Service => "rufin-insert-object-symbolic",
     })
 }

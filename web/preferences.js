@@ -2,6 +2,7 @@ import { api, browserHeaders, state } from "./connection.js";
 import { qualityControls } from "./audio-quality.js";
 import { init as initController, refreshSessions } from "./controller.js";
 import { closeIntegration, init as initIntegrations, integrationOpen, loadIntegrations, showIntegrations } from "./integrations.js";
+import { closePlugin, init as initPlugins, loadPlugins } from "./plugins.js";
 import { openSource, ratings, sourceIcon, sources, updateSources } from "./sources.js";
 import { hideLyricsStage, previewLyricsDisplay, showLyricsStage } from "./player.js";
 import { showOutputs } from "./equalizer.js";
@@ -854,7 +855,7 @@ function showSource(item) {
     action(tr("Resync Library"), () => api("/sources/refresh", "POST", { id: item.id })),
     action(tr("Server Settings"), () => openSource(item)),
     action(tr("Forget Source"), async () => {
-      if (!confirm(tr("Remove everything Rufin keeps about {name}, including its favorites, ratings and lyrics?", { name: item.name }))) return;
+      if (!confirm(tr("Remove everything Musid keeps about {name}, including its favorites, ratings and lyrics?", { name: item.name }))) return;
       await api("/sources", "DELETE", { id: item.id });
       showPage("library");
     }, "destructive"),
@@ -893,6 +894,8 @@ function showPage(page, title = null) {
   $("preferences-dialog").classList.add("showing-page");
   $("preferences-dialog").classList.toggle("in-subpage", page === "source");
   closeIntegration();
+  closePlugin();
+  if (page === "plugins") run(loadPlugins);
   if (page === "storage") run(async () => showStorage(await api("/preferences/storage")));
   if (page === "library") run(renderLibrary);
   if (page === "integrations") loadIntegrations();
@@ -947,6 +950,7 @@ function init() {
   document.querySelector("[data-menu-rating]").addEventListener("click", (event) =>
     set("/context_menu/rating_visible", event.currentTarget.getAttribute("aria-pressed") !== "true"));
   initIntegrations();
+  initPlugins();
   initController();
   initLyricsSettings();
   for (const node of document.querySelectorAll(".pref-range input")) rangeControls(node);
@@ -1028,4 +1032,4 @@ function init() {
 // Shows the stored settings on every control that names one, outside Preferences too.
 const showSettings = async () => show(await api("/preferences"));
 
-export { init, listRows, openLyricsSettings, openPreferences, save, set, showRatingWrites, showSettings };
+export { init, listRows, openLyricsSettings, openPreferences, save, set, showRatingWrites, showSettings, sizeText };

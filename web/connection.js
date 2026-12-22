@@ -1,3 +1,5 @@
+import { showFound } from "./command.js";
+import { pluginsChanged } from "./plugins.js";
 import { showQueue } from "./queue.js";
 import { tr } from "./ui.js";
 import {
@@ -75,7 +77,7 @@ async function api(path, method = "GET", data, signal = session?.signal) {
     throw Object.assign(new Error(
       result.error ||
         tr("Request failed ({status})", { status: response.status }),
-    ), { conflict: result.conflict === true, confirmation: result.confirmation });
+    ), { conflict: result.conflict === true, confirmation: result.confirmation, localAccess: result.local_access });
   return result;
 }
 
@@ -245,6 +247,9 @@ async function connect() {
         showNotice({ ...download.operation, open: download.operation.opens_downloads ? () => openPreferences("downloads") : null });
       if (value.appearance) applyColors(value.appearance);
       if (value.pins_changed) run(refreshPins);
+      if (value.found) showFound();
+      if (value.plugin_notice) notice(value.plugin_notice);
+      if (value.plugins_changed) pluginsChanged();
       if (value.controller_sessions_changed) run(refreshSessions);
       if (value.catalog_acquired || value.sources_changed)
         run(async () => updateSources(await api("/sources")));
@@ -367,7 +372,7 @@ function init() {
     showQuickConnectTime();
   }
   $("disconnect").addEventListener("click", () => {
-    if (confirm(tr("Disconnect from Rufin?")))
+    if (confirm(tr("Disconnect from Musid?")))
       run(async () => {
         const response = await fetch("/session/logout", {
           method: "POST",

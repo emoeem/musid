@@ -160,6 +160,7 @@ fn playback(products: &ProductHandles) -> Vec<InformationRow> {
                 RemoteOutputProtocol::GoogleCast => "Google Cast",
                 RemoteOutputProtocol::PlexCompanion => "Plex",
                 RemoteOutputProtocol::RufinConnect => "Rufin Connect",
+                RemoteOutputProtocol::Plugin => "Plugin",
             }
             .to_string()],
         ),
@@ -342,8 +343,11 @@ fn library(products: &ProductHandles) -> Vec<InformationRow> {
             Some(SourceKind::Plex) => "Plex",
             Some(SourceKind::Navidrome) => "Navidrome",
             Some(SourceKind::Subsonic) => "Subsonic",
+            // Musid remains the product-facing name for both its aggregated services and Connect.
             Some(SourceKind::Musid) => "Musid",
             Some(SourceKind::Peer) => "Musid Connect",
+            Some(SourceKind::Plugin) => "Plugin",
+            Some(SourceKind::Service) => "Plugin music service",
             None => "other",
         };
         kinds.insert(kind.to_string());

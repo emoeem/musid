@@ -8,7 +8,7 @@ use sqlx::{QueryBuilder, Sqlite};
 use crate::catalog::snapshot::{AlbumRec, Packed, Snapshot, TrackRec};
 use crate::catalog::views::{Context, favorite, rating, year_of};
 use crate::{
-    AlbumKey, ArtistKey, Catalog, GenreKey, LibraryError, LibraryResult, PlaylistKey,
+    AlbumKey, ArtistKey, Catalog, FolderKey, GenreKey, LibraryError, LibraryResult, PlaylistKey,
     ReadCancellation, SourceKey, TrackKey,
 };
 
@@ -108,7 +108,7 @@ pub enum SameArtist {
     Many,
 }
 
-/// The user's say in what a radio draws.
+/// The user's say in what a radio draws, and whether it draws only from this device.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RadioTaste {
     pub same_artist: SameArtist,
@@ -116,6 +116,10 @@ pub struct RadioTaste {
     pub skip_low_rated: bool,
     /// Prefers tracks near the tempo this names. None gives tempo no say.
     pub steady_tempo: Option<SteadyTempo>,
+    /// Picks only tracks that play on this device.
+    pub here: bool,
+    /// Picks only the source's tracks in this music folder.
+    pub folder: Option<FolderKey>,
 }
 
 /// Whose tempo a radio's picks keep near.
@@ -183,13 +187,14 @@ impl Catalog {
     }
 
     /// Resolve provider recommendations in order, using the same queue and seed exclusions,
-    /// and leaving out low-rated tracks where the user skips them.
+    /// and leaving out low-rated tracks where the user skips them and tracks outside the
+    /// taste's music folder.
     pub async fn recommended_track_keys(
         &self,
         source: SourceKey,
         seed: &RadioSeed,
         object_ids: &[String],
-        skip_low_rated: bool,
+        taste: RadioTaste,
         cancellation: &ReadCancellation,
     ) -> LibraryResult<Vec<TrackKey>> {
         if object_ids.is_empty() {
@@ -203,7 +208,7 @@ impl Catalog {
         });
         query.push(") SELECT track.track_key FROM requested JOIN tracks track ON track.object_id=requested.object_id WHERE track.source_key=").push_bind(source)
             .push(" AND track.track_key NOT IN (SELECT track_key FROM queue_entries WHERE queue_key=(SELECT max(queue_key) FROM queues))");
-        if skip_low_rated {
+        if taste.skip_low_rated {
             query.push(" AND coalesce((SELECT state.rating FROM user_state state WHERE state.media_uri=track.media_uri),track.native_rating,0) NOT BETWEEN 1 AND ").push_bind(i64::from(LOW_RATING));
         }
         match seed {
@@ -225,11 +230,27 @@ impl Catalog {
             _ => {}
         }
         query.push(" GROUP BY track.track_key ORDER BY min(requested.position)");
-        Ok(query
+        let mut keys: Vec<TrackKey> = query
             .build_query_scalar()
             .persistent(false)
             .fetch_all(&mut *connection)
-            .await?)
+            .await?;
+        if taste.folder.is_some() {
+            drop(connection);
+            self.loaded().await;
+            let snapshot = self.snapshot();
+            let context = Context::new(&snapshot);
+            let Some(folder) = (snapshot.source_slot(source))
+                .and_then(|owner| context.folder_slot(taste.folder, Some(owner)))
+            else {
+                return Ok(Vec::new());
+            };
+            keys.retain(|key| {
+                (snapshot.tracks.get(key.raw()))
+                    .is_some_and(|track| context.in_source_folder(track, folder))
+            });
+        }
+        Ok(keys)
     }
 
     /// The names and MusicBrainz ids of a seed's artists in `source`, heaviest first: a
@@ -317,15 +338,18 @@ impl Catalog {
             let mut connection = self.acquire_cancellable(cancellation).await?;
             let track = seed_track(&mut connection, source, &seed).await?;
             // The source's artists a similar one can be: those with its id, and those without
-            // any, which go by their name.
+            // any, which go by their name. A similar artist named without an id can be any
+            // of them, by its name.
+            let unnamed = similar.iter().any(|artist| artist.mbid.is_empty());
             let named = if similar.is_empty() {
                 Vec::new()
             } else {
-                sqlx::query_as::<_, (i64, Option<String>, String)>("SELECT artist_key,musicbrainz_artist_id,name FROM artists WHERE source_key=?1 AND (coalesce(musicbrainz_artist_id,'')='' OR musicbrainz_artist_id IN (SELECT value FROM json_each(?2)))")
+                sqlx::query_as::<_, (i64, Option<String>, String)>("SELECT artist_key,musicbrainz_artist_id,name FROM artists WHERE source_key=?1 AND (?3 OR coalesce(musicbrainz_artist_id,'')='' OR musicbrainz_artist_id IN (SELECT value FROM json_each(?2)))")
                     .bind(source)
                     .bind(serde_json::to_string(
                         &similar.iter().map(|artist| &artist.mbid).collect::<Vec<_>>(),
                     )?)
+                    .bind(unnamed)
                     .fetch_all(&mut *connection)
                     .await?
             };
@@ -335,6 +359,9 @@ impl Catalog {
         let snapshot = self.snapshot();
         let context = Context::new(&snapshot);
         let Some(owner) = snapshot.source_slot(source) else {
+            return Ok(Vec::new());
+        };
+        let Some(folder) = context.folder_slot(taste.folder, Some(owner)) else {
             return Ok(Vec::new());
         };
         let profile = SeedProfile::new(&snapshot, &context, owner, &seed, seed_track);
@@ -363,16 +390,23 @@ impl Catalog {
         if !named.is_empty() {
             let by_id = similar
                 .iter()
+                .filter(|artist| !artist.mbid.is_empty())
                 .map(|artist| (artist.mbid.as_str(), artist.closeness))
                 .collect::<HashMap<_, _>>();
-            let mut by_name = HashMap::<String, f32>::new();
+            let (mut by_name, mut without_id) = (HashMap::<String, f32>::new(), HashMap::new());
             for artist in similar {
-                let close = by_name.entry(names::name_key(&artist.name)).or_default();
+                let key = names::name_key(&artist.name);
+                if artist.mbid.is_empty() {
+                    let close: &mut f32 = without_id.entry(key.clone()).or_default();
+                    *close = close.max(artist.closeness);
+                }
+                let close = by_name.entry(key).or_default();
                 *close = close.max(artist.closeness);
             }
             for (key, mbid, name) in named {
                 let close = match mbid.as_deref().filter(|mbid| !mbid.is_empty()) {
-                    Some(mbid) => by_id.get(mbid).copied(),
+                    Some(mbid) => (by_id.get(mbid).copied())
+                        .or_else(|| without_id.get(&names::name_key(&name)).copied()),
                     None => by_name.get(&names::name_key(&name)).copied(),
                 };
                 if let (Some(close), Some(slot)) = (close, snapshot.artists.slot(key)) {
@@ -421,6 +455,8 @@ impl Catalog {
                     && (!matches!(seed, RadioSeed::Album(_))
                         || seed_album.is_none_or(|album| track.album != album))
                     && !low_rated(track)
+                    && (!taste.here || context.plays_here(track))
+                    && context.in_source_folder(track, folder)
             });
             drawn.filter(move |(_, track)| fill || !own.contains(&track.key))
         };

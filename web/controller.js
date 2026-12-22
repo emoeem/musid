@@ -39,7 +39,7 @@ async function refreshSessions() {
 async function approve(code) {
   const device = await api(`/controller/quick-connect/${encodeURIComponent(code)}`);
   const question = `${tr("Approve this device?")}\n${tr(
-    "{name} at {address} will be able to control Rufin and manage your library.",
+    "{name} at {address} will be able to control Musid and manage your library.",
     device,
   )}`;
   if (!confirm(question)) return;

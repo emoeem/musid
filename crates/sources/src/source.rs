@@ -236,7 +236,7 @@ impl SelectedFeedChange {
         matches!(
             self,
             Self::Remote(RemoteItemChange::BoundaryLost)
-                | Self::Files(crate::file::remote::changes::FileChange::FullRefresh)
+                | Self::Files(crate::file::remote::changes::FileChange::FullRefresh { .. })
                 | Self::Local(LocalLiveChange::Rescan)
         )
     }
@@ -292,6 +292,16 @@ impl SelectedFeed {
             .is_some_and(SelectedFeedChange::lists)
     }
 
+    /// Keeps where a drive was followed to, now that its listing holds every change before it.
+    async fn followed_to(&self, catalog: &Catalog, cursor: Option<&str>) -> SourceResult<()> {
+        if let Some(cursor) = cursor {
+            (catalog
+                .set_changes_cursor(self.source.source_id.as_str(), Some(cursor))
+                .await)?;
+        }
+        Ok(())
+    }
+
     /// Applies the pending change. A change that lists the whole source runs through `list`,
     /// which says whether the listing ran; one that did not stays pending for the next check.
     pub async fn apply_pending(
@@ -324,12 +334,14 @@ impl SelectedFeed {
             SelectedFeedChange::Files(crate::file::remote::changes::FileChange::Paths {
                 paths,
                 renames,
+                cursor,
             }) => {
                 self.source
                     .apply_file_paths(catalog, &paths, &renames, &|| {
                         self.cancelled.load(Ordering::Acquire)
                     })
-                    .await
+                    .await?;
+                self.followed_to(catalog, cursor.as_deref()).await
             }
             SelectedFeedChange::Local(LocalLiveChange::Paths { paths, renames }) => {
                 let (paths, renames) = LocalLiveChange::path_strings(paths, renames);
@@ -346,10 +358,15 @@ impl SelectedFeed {
                     SelectedFeedChange::Remote(_) => Refresh::Check,
                     _ => Refresh::Changed,
                 };
+                let cursor = match &listing {
+                    SelectedFeedChange::Files(change) => change.cursor().map(str::to_owned),
+                    _ => None,
+                };
                 if !list(refresh).await {
                     self.keep(listing);
+                    return Ok(());
                 }
-                Ok(())
+                self.followed_to(catalog, cursor.as_deref()).await
             }
         }
     }
@@ -826,6 +843,20 @@ impl ConnectedSource {
         }
     }
 
+    pub(crate) fn service(
+        configuration: SourceConfiguration,
+        source: crate::service::ServiceSource,
+    ) -> Self {
+        Self {
+            source: Source::new(
+                configuration.source_id.clone(),
+                Implementation::Service(source),
+            ),
+            configuration,
+            credential: None,
+        }
+    }
+
     /// A musid source, which has no credential to carry.
     pub(crate) fn musid_with(
         configuration: SourceConfiguration,
@@ -868,6 +899,7 @@ pub(crate) enum Implementation {
     JellyfinEmby(crate::jellyfin_emby::JellyfinEmbySource),
     OpenSubsonic(crate::subsonic::SubsonicSource),
     Peer(crate::peer::PeerSource),
+    Service(crate::service::ServiceSource),
     /// Many music services searched at once. It holds no catalog and answers no server
     /// feature: it finds tracks and resolves the streams it finds.
     Musid(crate::musid::MusidSource),
@@ -879,6 +911,10 @@ pub struct Source {
     /// The albums and artists, by URI, that a live search admitted while the Catalog held
     /// none of them: it holds only what the search found of them until they are fetched whole.
     partial: Mutex<HashSet<String>>,
+    /// The albums and artists, by URI, a music service was asked for whole since Rufin
+    /// started: its library holds only what the person keeps, so one is fetched when it first
+    /// opens.
+    fetched: Mutex<HashSet<String>>,
     /// When the server last failed to connect, while that stands. Its watchers hear it become
     /// unreachable and answer again.
     unreachable: tokio::sync::watch::Sender<Option<std::time::Instant>>,
@@ -1017,6 +1053,7 @@ impl Source {
             source_id,
             retired: AtomicBool::new(false),
             partial: Mutex::default(),
+            fetched: Mutex::default(),
             unreachable: tokio::sync::watch::Sender::default(),
             told_unreachable: AtomicBool::new(false),
             chosen: AtomicU64::new(0),
@@ -1038,6 +1075,8 @@ impl Source {
 
     /// As [`Self::reach`], for a request that can end well without the server answering.
     async fn attempt<T>(&self, request: impl Future<Output = SourceResult<T>>) -> SourceResult<T> {
+        // Offline says nothing about the server: it is neither tried nor marked.
+        crate::offline::check()?;
         let mut passed = true;
         self.unreachable.send_if_modified(|unreachable| {
             if let Some(since) = unreachable {
@@ -1064,6 +1103,10 @@ impl Source {
     /// again, once for the requests that failed together, and the server is unreachable when
     /// no choice since that request began moved it.
     async fn failed(&self, chosen: u64) {
+        // Offline, nothing was asked: the server's state stays as it was.
+        if crate::offline::is_offline() {
+            return;
+        }
         let _choosing = self.choosing.lock().await;
         if self.chosen.load(Ordering::SeqCst) != chosen {
             return;
@@ -1110,19 +1153,51 @@ impl Source {
     /// or left its last one, where no server answers.
     pub async fn network_changed(&self, available: bool) {
         if available {
-            self.set_unreachable(None);
-            self.select_address().await;
+            self.probe().await;
         } else if !matches!(self.implementation, Implementation::Local(_)) {
             self.set_unreachable(Some(std::time::Instant::now()));
         }
     }
 
+    /// Asks whether the server answers now, as itself: a Subsonic ping, the id in Jellyfin's or
+    /// Emby's public system info, Plex's machine identifier, a share's or peer's freshness. The
+    /// answer marks it reachable or not. Offline, nothing is asked and its state stays.
+    pub async fn probe(&self) -> bool {
+        if crate::offline::is_offline() {
+            return !self.is_unreachable();
+        }
+        let answers = match &self.implementation {
+            // These implementations have no single server to probe.
+            Implementation::Local(_) | Implementation::Service(_) | Implementation::Musid(_) => {
+                true
+            }
+            Implementation::OpenSubsonic(source) => source.answers().await,
+            Implementation::JellyfinEmby(source) => source.answers().await,
+            Implementation::Plex(source) => source.answers().await,
+            Implementation::Files(_) | Implementation::Peer(_) => {
+                !matches!(self.freshness().await, Err(SourceError::Network(_)))
+            }
+        };
+        self.set_unreachable((!answers).then(std::time::Instant::now));
+        answers
+    }
+
+    /// Connects a new source. A plugin's drive or music service is reached through `plugins`.
     pub async fn connect(
         source_id: SourceId,
         input: SourceSetup,
         jellyfin_device_id: &str,
+        plugins: Option<Arc<dyn crate::PluginSources>>,
     ) -> SourceResult<ConnectedSource> {
         match input {
+            // A plugin adds one kind of source: a music service, or else a drive.
+            SourceSetup::Plugin { plugin, name } => {
+                if plugins.as_ref().is_some_and(|p| p.service(&plugin).is_ok()) {
+                    crate::service::connect(source_id, &plugin, name, plugins)
+                } else {
+                    crate::file::remote::connect_drive(source_id, &plugin, name, plugins).await
+                }
+            }
             SourceSetup::EmbyConnect {
                 server,
                 source_name,
@@ -1271,7 +1346,7 @@ impl Source {
             SourceSettingsChange::Musid { name, settings, .. } => {
                 crate::musid::edit(current, name, settings)
             }
-            SourceSettingsChange::Peer { name, .. } => {
+            SourceSettingsChange::Name { name, .. } => {
                 let name = name.trim();
                 if name.is_empty() {
                     return Err(SourceError::InvalidConfig("A source needs a name".into()));
@@ -1289,19 +1364,20 @@ impl Source {
     }
 
     /// Opens a configured source. A peer source reaches its device through `peer`, Rufin
-    /// Connect's link.
+    /// Connect's link, and a plugin's drive or music service through `plugins`.
     pub fn open(
         configuration: SourceConfiguration,
         credential: Option<String>,
         jellyfin_device_id: Option<String>,
         peer: Option<Arc<dyn crate::PeerLink>>,
+        plugins: Option<Arc<dyn crate::PluginSources>>,
     ) -> SourceResult<Self> {
         let implementation = match configuration.kind.as_str() {
             "plex" => Implementation::Plex(crate::plex::open(&configuration, credential)?),
-            "smb" | "webdav" => Implementation::Files(crate::file::remote::FileSource::open(
-                &configuration,
-                credential,
-            )?),
+            "smb" | "webdav" | "plugin" => Implementation::Files(
+                crate::file::remote::FileSource::open(&configuration, credential)?
+                    .with_drives(plugins),
+            ),
             crate::file::local::LOCAL_SOURCE_ID => Implementation::Local(
                 crate::file::local::LocalSource::from_configuration(&configuration)?,
             ),
@@ -1314,6 +1390,10 @@ impl Source {
                 Implementation::OpenSubsonic(crate::subsonic::open(&configuration, credential)?)
             }
             "peer" => Implementation::Peer(crate::peer::PeerSource::open(&configuration, peer)?),
+            "service" => Implementation::Service(crate::service::ServiceSource::open(
+                &configuration,
+                plugins,
+            )?),
             // musid asks the services it holds directly, so `credential` is unused:
             // none of them signs in through this source.
             crate::musid::KIND => Implementation::Musid(crate::musid::open(&configuration)?),
@@ -1336,7 +1416,7 @@ impl Source {
             Implementation::Local(_)
             | Implementation::Files(_)
             | Implementation::Peer(_)
-            // musid reaches the services behind it directly and keeps no address to choose.
+            | Implementation::Service(_)
             | Implementation::Musid(_) => false,
         };
         if moved {
@@ -1412,6 +1492,9 @@ impl Source {
         if cancelled.load(Ordering::Acquire) || self.is_retired() {
             return Err(SourceError::Cancelled);
         }
+        if matches!(self.implementation, Implementation::Musid(_)) {
+            crate::offline::check()?;
+        }
         // A refresh asks the server, and what it finds says whether the server answers. A
         // check that cannot ask what changed lists nothing of some sources and still ends well.
         let chosen = self.chosen.load(Ordering::SeqCst);
@@ -1422,6 +1505,7 @@ impl Source {
             .acquire(catalog, progress, cancelled, refresh, freshness)
             .await;
         match &result {
+            _ if crate::offline::is_offline() => {}
             Ok(_) if !unanswered => self.set_unreachable(None),
             Ok(_) | Err(SourceError::Network(_)) => self.failed(chosen).await,
             Err(_) => {}
@@ -1466,12 +1550,12 @@ impl Source {
                     (Implementation::OpenSubsonic(_), marker) => {
                         daily || marker.is_some() && !accepted
                     }
+                    // A music service has no change marker; Musid's charts are republished daily.
+                    (Implementation::Service(_) | Implementation::Musid(_), _) => daily,
                     (Implementation::Files(files), marker) => {
-                        files.rescan_due() || marker.is_some() && !accepted
+                        let followed = catalog.changes_cursor(source_id).await?;
+                        files.rescan_due(followed.as_deref()) || marker.is_some() && !accepted
                     }
-                    // musid's charts are republished daily and it holds no scan marker to
-                    // compare, so a day is the whole of its change detection.
-                    (Implementation::Musid(_), _) => daily,
                     (_, marker) => marker.is_some() && !accepted,
                 };
                 if !full {
@@ -1545,6 +1629,11 @@ impl Source {
                         .acquire_catalog(changes, &report, &cancelled_fn)
                         .await?
                 }
+                Implementation::Service(source) => {
+                    source
+                        .acquire_catalog(changes, &report, &cancelled_fn)
+                        .await?
+                }
                 // The sync time is the owner's clock, which its file times are compared with.
                 Implementation::Peer(source) => {
                     started = source
@@ -1557,17 +1646,21 @@ impl Source {
                 // Home. The charts are the whole of what musid publishes, so collecting
                 // them is a completed listing and earns the sync time that follows.
                 Implementation::Musid(source) => {
-                    let mut charts = source.charts(source_id, &report, &cancelled_fn).await?;
-                    let existing_playlists = catalog
-                        .source_playlist_object_ids(
-                            changes.source,
-                            &library::ReadCancellation::new(),
-                        )
-                        .await
-                        .unwrap_or_default();
-                    source
-                        .refresh_imported_playlists(source_id, &existing_playlists, &mut charts)
-                        .await;
+                    let charts = crate::offline::until_offline(async {
+                        let mut charts = source.charts(source_id, &report, &cancelled_fn).await?;
+                        let existing_playlists = catalog
+                            .source_playlist_object_ids(
+                                changes.source,
+                                &library::ReadCancellation::new(),
+                            )
+                            .await
+                            .unwrap_or_default();
+                        source
+                            .refresh_imported_playlists(source_id, &existing_playlists, &mut charts)
+                            .await;
+                        Ok(charts)
+                    })
+                    .await?;
                     let partial = self.unheld_collections(catalog, &charts.batch);
                     changes.apply_catalog(&charts.batch, true).await?;
                     self.partial.lock().extend(partial);
@@ -1605,13 +1698,14 @@ impl Source {
 
     async fn freshness(&self) -> SourceResult<Option<Freshness>> {
         match &self.implementation {
-            Implementation::Plex(_) | Implementation::JellyfinEmby(_) => Ok(None),
+            Implementation::Plex(_)
+            | Implementation::JellyfinEmby(_)
+            | Implementation::Service(_)
+            | Implementation::Musid(_) => Ok(None),
             Implementation::Local(source) => source.freshness().await,
             Implementation::Files(source) => source.freshness().await,
             Implementation::OpenSubsonic(source) => source.freshness().await,
             Implementation::Peer(source) => source.freshness().await,
-            // musid has no collection to number: nothing to compare file times against.
-            Implementation::Musid(_) => Ok(None),
         }
     }
 
@@ -1623,7 +1717,10 @@ impl Source {
             Implementation::JellyfinEmby(source) => source.on_local_address(),
             Implementation::OpenSubsonic(source) => source.on_local_address(),
             Implementation::Files(source) => source.on_local_network().await,
-            Implementation::Local(_) | Implementation::Peer(_) | Implementation::Musid(_) => false,
+            Implementation::Local(_)
+            | Implementation::Peer(_)
+            | Implementation::Service(_)
+            | Implementation::Musid(_) => false,
         }
     }
 
@@ -1670,6 +1767,14 @@ impl Source {
                         .await
                 }
                 Implementation::Peer(source) => source.audio_stream(playable, encoding).await,
+                Implementation::Service(source) => {
+                    source
+                        .resolve_stream(
+                            &self.track_object_id(&playable.media_uri)?,
+                            &playable.media_uri,
+                        )
+                        .await
+                }
                 Implementation::Musid(source) => {
                     let quality = request
                         .quality
@@ -1723,7 +1828,11 @@ impl Source {
                     )
                     .await
             }
-            Implementation::Files(_) | Implementation::Local(_) => self
+            // Download from the resolved stream, retaining its proxy, headers and resource.
+            Implementation::Files(_)
+            | Implementation::Local(_)
+            | Implementation::Service(_)
+            | Implementation::Musid(_) => self
                 .stream(
                     playable,
                     StreamRequest::original(playable.media_uri.clone()),
@@ -1741,17 +1850,10 @@ impl Source {
                     .await
             }
             Implementation::OpenSubsonic(source) => {
-                source.resolve_download(&self.track_object_id(&playable.media_uri)?, quality)
+                source
+                    .resolve_download(&self.track_object_id(&playable.media_uri)?, quality)
+                    .await
             }
-            // musid serves a URL and no bytes of its own: a download is the same resolve, and
-            // the engine fetches what it names.
-            Implementation::Musid(_) => self
-                .stream(
-                    playable,
-                    StreamRequest::original(playable.media_uri.clone()),
-                )
-                .await
-                .map(|stream| ResolvedDownload::encode(stream, quality)),
         }
     }
 
@@ -1782,6 +1884,13 @@ impl Source {
                     SourceImageRequest::Native { image_ref, size } => {
                         source.image(&image_ref, size).await
                     }
+                    SourceImageRequest::Local(_) => Err(SourceError::NotFound),
+                },
+                Implementation::Service(source) => match request {
+                    SourceImageRequest::Native { image_ref, .. } => Ok(ImageBytes {
+                        bytes: source.image(&image_ref.item_id).await?,
+                        content_type: None,
+                    }),
                     SourceImageRequest::Local(_) => Err(SourceError::NotFound),
                 },
                 // musid names artwork by URL on the hit itself, which the Catalog holds as
@@ -1839,6 +1948,10 @@ impl Source {
                     Implementation::Musid(source) => {
                         let found = source.live_search(source_id, query, offsets).await?;
                         (found.batch, found.shelves, found.more)
+                    }
+                    Implementation::Service(source) => {
+                        let (batch, more) = source.live_search(source_id, query, offsets).await?;
+                        (batch, Vec::new(), more)
                     }
                     Implementation::Local(_)
                     | Implementation::Files(_)
@@ -1983,6 +2096,7 @@ impl Source {
             | Implementation::Files(_)
             | Implementation::Peer(_)
             | Implementation::Musid(_) => Ok(()),
+            Implementation::Service(source) => source.set_favorite(object_id, favorite).await,
             Implementation::JellyfinEmby(source) => source.set_favorite(object_id, favorite).await,
             Implementation::OpenSubsonic(source) => {
                 source.set_favorite(kind, object_id, favorite).await
@@ -1999,6 +2113,7 @@ impl Source {
             Implementation::Local(_)
             | Implementation::Files(_)
             | Implementation::Peer(_)
+            | Implementation::Service(_)
             | Implementation::Musid(_) => Ok(()),
             Implementation::JellyfinEmby(source) => source.set_rating(object_id, rating).await,
             Implementation::OpenSubsonic(source) => source.set_rating(object_id, rating).await,
@@ -2087,6 +2202,7 @@ impl Source {
             Implementation::Local(_)
             | Implementation::Files(_)
             | Implementation::Peer(_)
+            | Implementation::Service(_)
             | Implementation::Musid(_) => false,
         }
     }
@@ -2207,7 +2323,11 @@ impl Source {
             Implementation::OpenSubsonic(source) => {
                 source.lyrics(&self.track_object_id(media_uri)?).await
             }
+            Implementation::Service(source) => {
+                source.lyrics(&self.track_object_id(media_uri)?).await
+            }
             Implementation::Musid(source) => {
+                crate::offline::check()?;
                 source
                     .lyrics(catalog, media_uri, &self.track_object_id(media_uri)?)
                     .await
@@ -2297,10 +2417,10 @@ impl Source {
                         .browse_folder(folder_object_id, music_folder_object_id)
                         .await
                 }
-                // A paired device's tracks carry no folders; its cached scope lists them.
-                // musid names no folders either: a search hit is a track, and there is no
-                // shelf above it to open.
-                Implementation::Peer(_) | Implementation::Musid(_) => Err(SourceError::NotFound),
+                // Neither a paired device nor a streaming source exposes folders here.
+                Implementation::Peer(_) | Implementation::Service(_) | Implementation::Musid(_) => {
+                    Err(SourceError::NotFound)
+                }
             }
         })
         .await
@@ -2313,11 +2433,10 @@ impl Source {
     ) -> SourceResult<Vec<String>> {
         match &self.implementation {
             Implementation::Plex(source) => source.generated_track_object_ids(seed, limit).await,
-            // Radio needs a collection to draw from; a live-search source has none, so the
-            // seed names nothing and the caller falls back to what it already knows.
             Implementation::Local(_)
             | Implementation::Files(_)
             | Implementation::Peer(_)
+            | Implementation::Service(_)
             | Implementation::Musid(_) => Ok(Vec::new()),
             Implementation::JellyfinEmby(source) => {
                 source.generated_track_object_ids(seed, limit).await
@@ -2584,12 +2703,13 @@ impl Source {
                 first.len(),
                 false,
             ),
-            // musid holds no playlists on any service: what it returns is found, not kept,
-            // and a playlist of it lives in rufin alone.
             Implementation::Local(_)
             | Implementation::Files(_)
             | Implementation::Peer(_)
-            | Implementation::Musid(_) => return Err(NO_SERVER_PLAYLISTS),
+            | Implementation::Service(_)
+            | Implementation::Musid(_) => {
+                return Err(NO_SERVER_PLAYLISTS);
+            }
         };
         let appended = self.append_playlist_tracks(&object, &tracks[sent..]).await;
         if !written {
@@ -2628,6 +2748,7 @@ impl Source {
             Implementation::Local(_)
             | Implementation::Files(_)
             | Implementation::Peer(_)
+            | Implementation::Service(_)
             | Implementation::Musid(_) => Err(NO_SERVER_PLAYLISTS),
         }
     }
@@ -2705,6 +2826,7 @@ impl Source {
             Implementation::Local(_)
             | Implementation::Files(_)
             | Implementation::Peer(_)
+            | Implementation::Service(_)
             | Implementation::Musid(_) => Err(NO_SERVER_PLAYLISTS),
         }
     }
@@ -2723,7 +2845,7 @@ impl Source {
         tracks: &[String],
         current: usize,
         position_millis: u64,
-    ) -> SourceResult<()> {
+    ) -> SourceResult<usize> {
         match &self.implementation {
             Implementation::OpenSubsonic(provider) => {
                 provider
@@ -2742,6 +2864,7 @@ impl Source {
             Implementation::Local(_)
             | Implementation::Files(_)
             | Implementation::Peer(_)
+            | Implementation::Service(_)
             | Implementation::Musid(_) => Err(NO_SERVER_PLAYLISTS),
         }
     }
@@ -2794,6 +2917,7 @@ impl Source {
                 Implementation::Local(_)
                 | Implementation::Files(_)
                 | Implementation::Peer(_)
+                | Implementation::Service(_)
                 | Implementation::Musid(_) => Err(NO_SERVER_PLAYLISTS),
             }
             .map_err(|error| (index * 256, error))?;
@@ -2837,6 +2961,7 @@ impl Source {
             Implementation::Local(_)
             | Implementation::Files(_)
             | Implementation::Peer(_)
+            | Implementation::Service(_)
             | Implementation::Musid(_) => Err(NO_SERVER_PLAYLISTS),
         }
     }
@@ -2884,6 +3009,7 @@ impl Source {
             Implementation::Local(_)
             | Implementation::Files(_)
             | Implementation::Peer(_)
+            | Implementation::Service(_)
             | Implementation::Musid(_) => Err(NO_SERVER_PLAYLISTS),
         }
     }
@@ -3318,14 +3444,17 @@ impl Source {
     }
 
     /// Fetches the album or artist `media_uri` whole when a live search admitted only part of
-    /// it; anything else the Catalog already holds whole.
+    /// it; anything else a server's Catalog already holds whole. A music service's are fetched
+    /// when they first open.
     pub async fn complete_collection(
         &self,
         catalog: &Catalog,
         media_uri: &str,
     ) -> SourceResult<()> {
         self.reach(async {
-            if !self.partial.lock().contains(media_uri) {
+            let unfetched = matches!(self.implementation, Implementation::Service(_))
+                && !self.fetched.lock().contains(media_uri);
+            if !unfetched && !self.partial.lock().contains(media_uri) {
                 return Ok(());
             }
             let Some((_, kind, object_id)) = library::source_entity_parts(media_uri) else {
@@ -3357,6 +3486,11 @@ impl Source {
                             .acquire_collection(changes, &collection, false, &|| self.is_retired())
                             .await?
                     }
+                    Implementation::Service(source) => {
+                        source
+                            .acquire_collection(changes, &collection, &|| self.is_retired())
+                            .await?
+                    }
                     Implementation::Musid(source) => {
                         source
                             .acquire_collection(changes, &collection, &|| self.is_retired())
@@ -3370,6 +3504,9 @@ impl Source {
             })
             .await?;
             self.partial.lock().remove(media_uri);
+            if matches!(self.implementation, Implementation::Service(_)) {
+                self.fetched.lock().insert(media_uri.to_owned());
+            }
             Ok(())
         })
         .await
@@ -3406,16 +3543,19 @@ impl Source {
             | Implementation::Local(_)
             | Implementation::Files(_)
             | Implementation::Peer(_)
-            // musid has no Home: it answers questions, it does not propose shelves.
+            | Implementation::Service(_)
             | Implementation::Musid(_) => Ok(Vec::new()),
             Implementation::JellyfinEmby(source) => source.home_section(section).await,
             Implementation::OpenSubsonic(source) => source.home_section(section).await,
         }
     }
 
+    /// Starts following what changes on the source. A source that says what changed goes on
+    /// from where `catalog` says it was followed to.
     pub fn start_selected_feed(
         self: &Arc<Self>,
         runtime: &tokio::runtime::Handle,
+        catalog: Arc<Catalog>,
         mut initial_scan_pending: bool,
         controls: Sender<(SourceId, ServerControl)>,
     ) -> Arc<SelectedFeed> {
@@ -3508,8 +3648,12 @@ impl Source {
                 let producer = Arc::clone(&feed);
                 let task = runtime.spawn(async move {
                     if let Implementation::Files(files) = &producer.source.implementation {
+                        let source = producer.source.source_id.as_str();
+                        let kept = catalog.changes_cursor(source).await.ok().flatten();
                         files
-                            .watch(|change| producer.submit(SelectedFeedChange::Files(change)))
+                            .watch(kept, |change| {
+                                producer.submit(SelectedFeedChange::Files(change))
+                            })
                             .await;
                     }
                 });
@@ -3551,7 +3695,9 @@ impl Source {
             }
             // No feed: the first check runs now unless a listing does, the next ones on the
             // owner's interval.
-            Implementation::OpenSubsonic(_) | Implementation::Files(_) => {
+            Implementation::OpenSubsonic(_)
+            | Implementation::Files(_)
+            | Implementation::Service(_) => {
                 if !initial_scan_pending {
                     feed.submit(SelectedFeedChange::Remote(RemoteItemChange::BoundaryLost));
                 }
@@ -3568,11 +3714,10 @@ impl Source {
             let object_id = self.track_object_id(&report.media_uri)?;
             match &self.implementation {
                 Implementation::Plex(source) => source.report_playback(&object_id, report).await,
-                // Nothing behind musid keeps a play report: a hit is a search result, and
-                // the services it came from are not told what was played.
                 Implementation::Local(_)
                 | Implementation::Files(_)
                 | Implementation::Peer(_)
+                | Implementation::Service(_)
                 | Implementation::Musid(_) => Ok(()),
                 Implementation::JellyfinEmby(source) => {
                     source.report_playback(&object_id, report).await
@@ -3600,179 +3745,31 @@ impl Source {
                 Implementation::Local(_)
                 | Implementation::Files(_)
                 | Implementation::Peer(_)
+                | Implementation::Service(_)
                 | Implementation::Musid(_) => Ok(()),
             }
         })
         .await
     }
-
-    /// Checks a mapping against a representative track: its root, and the server prefix that
-    /// maps the track to a file. Tracks resolve through the saved mapping when they are read.
-    pub async fn check_local_mapping(
-        &self,
-        catalog: &Catalog,
-        source: library::SourceKey,
-        root: &std::path::Path,
-        server_prefix: Option<&str>,
-        local_prefix: Option<&str>,
-        sample_source_path: Option<&str>,
-    ) -> SourceResult<(PathBuf, Option<String>)> {
-        let sample = catalog
-            .mapping_track_page(
-                source,
-                None,
-                sample_source_path,
-                1,
-                &library::ReadCancellation::new(),
-            )
-            .await?
-            .pop()
-            .ok_or(SourceError::InvalidRequest(
-                "No representative Track matches this mapping",
-            ))?;
-        let root = root.to_path_buf();
-        let server_prefix = server_prefix.map(str::to_owned);
-        let local_prefix = local_prefix.map(str::to_owned);
-        tokio::task::spawn_blocking(move || {
-            let root = mapping_root(&root)?;
-            let server_prefix = match_local_access_sample(
-                &root,
-                server_prefix.as_deref(),
-                local_prefix.as_deref(),
-                &sample.source_path,
-            )
-            .ok_or(SourceError::InvalidRequest(
-                "The representative Track does not map to a local file",
-            ))?;
-            Ok((root, server_prefix))
-        })
-        .await
-        .map_err(|error| SourceError::Other(error.to_string()))?
-    }
 }
 
-fn mapping_root(root: &std::path::Path) -> SourceResult<PathBuf> {
-    if root.to_string_lossy().starts_with("content:") {
-        let entry = crate::file::documents::stat_document(&root.to_string_lossy())?;
+/// A folder chosen for a mapping, as it is saved: a canonical folder, or a document tree that
+/// is a folder. This blocks on the file system.
+pub fn mapping_folder(folder: &str) -> SourceResult<String> {
+    if folder.starts_with("content:") {
+        let entry = crate::file::documents::stat_document(folder)?;
         return if entry.directory {
-            Ok(PathBuf::from(entry.uri))
+            Ok(entry.uri)
         } else {
             Err(SourceError::NotFound)
         };
     }
-    std::fs::canonicalize(root).map_err(|error| SourceError::Other(error.to_string()))
-}
-
-fn mapped_document_path(
-    server_prefix: Option<&str>,
-    local_prefix: Option<&str>,
-    path: &str,
-) -> Option<String> {
-    let relative = library::project_local_access_path(
-        std::path::Path::new(""),
-        server_prefix,
-        local_prefix,
-        path,
-    )?;
-    if relative.components().any(|part| {
-        !matches!(
-            part,
-            std::path::Component::Normal(_) | std::path::Component::CurDir
-        )
-    }) {
-        return None;
+    let path =
+        std::fs::canonicalize(folder).map_err(|error| SourceError::Other(error.to_string()))?;
+    if !path.is_dir() {
+        return Err(SourceError::NotFound);
     }
-    Some(relative.to_string_lossy().into_owned())
-}
-
-fn mapping_path_exists(
-    root: &std::path::Path,
-    server: Option<&str>,
-    local: Option<&str>,
-    path: &str,
-) -> bool {
-    if root.to_string_lossy().starts_with("content:") {
-        return mapped_document_path(server, local, path)
-            .and_then(|path| {
-                crate::file::documents::find_document(
-                    &root.to_string_lossy(),
-                    &path.split('/').map(str::to_owned).collect::<Vec<_>>(),
-                )
-                .ok()
-                .flatten()
-            })
-            .is_some_and(|entry| !entry.directory);
-    }
-    mapped_local_path(root, server, local, path).is_some()
-}
-
-fn mapped_local_path(
-    root: &std::path::Path,
-    server_prefix: Option<&str>,
-    local_prefix: Option<&str>,
-    source_path: &str,
-) -> Option<PathBuf> {
-    let candidate =
-        library::project_local_access_path(root, server_prefix, local_prefix, source_path)?;
-    mapped_file(root, candidate)
-}
-
-fn match_local_access_sample(
-    root: &std::path::Path,
-    server_prefix: Option<&str>,
-    local_prefix: Option<&str>,
-    source_path: &str,
-) -> Option<Option<String>> {
-    let root = mapping_root(root).ok()?;
-    let server_prefix = server_prefix
-        .map(str::trim)
-        .filter(|prefix| !prefix.is_empty());
-    if mapping_path_exists(&root, server_prefix, local_prefix, source_path) {
-        return Some(server_prefix.map(str::to_string));
-    }
-    if server_prefix.is_some() {
-        return None;
-    }
-    let inferred = infer_server_prefix(&root, local_prefix, source_path)?;
-    mapping_path_exists(&root, Some(&inferred), local_prefix, source_path).then_some(Some(inferred))
-}
-
-fn infer_server_prefix(
-    root: &std::path::Path,
-    local_prefix: Option<&str>,
-    source_path: &str,
-) -> Option<String> {
-    let starts = std::iter::once(0).chain(
-        source_path
-            .char_indices()
-            .filter(|(_, character)| *character == '/' || *character == '\\')
-            .map(|(index, character)| index + character.len_utf8()),
-    );
-    for start in starts {
-        let suffix = source_path.get(start..)?.trim_start_matches(['/', '\\']);
-        if suffix.is_empty() {
-            continue;
-        }
-        let prefix = source_path.get(..start)?.trim_end_matches(['/', '\\']);
-        let prefix = if prefix.is_empty() {
-            source_path
-                .chars()
-                .next()
-                .filter(|character| *character == '/' || *character == '\\')
-                .map_or_else(String::new, |character| character.to_string())
-        } else {
-            prefix.to_string()
-        };
-        if mapping_path_exists(root, Some(&prefix), local_prefix, source_path) {
-            return Some(prefix);
-        }
-    }
-    None
-}
-
-fn mapped_file(root: &std::path::Path, candidate: PathBuf) -> Option<PathBuf> {
-    let path = std::fs::canonicalize(candidate).ok()?;
-    (path.starts_with(root) && path.is_file()).then_some(path)
+    Ok(path.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
@@ -3844,7 +3841,7 @@ mod refresh_laws {
     use super::*;
 
     #[tokio::test]
-    async fn reload_infers_one_mapping_and_preserves_access_when_a_location_is_unavailable() {
+    async fn each_folder_pair_resolves_under_its_own_local_folder() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("mounted-share");
         std::fs::create_dir_all(root.join("Artist")).unwrap();
@@ -3855,12 +3852,6 @@ mod refresh_laws {
             .await
             .unwrap();
         let mut updates = catalog.changes();
-        let source = Source::new(
-            SourceId::new("mapping-test"),
-            Implementation::Local(
-                crate::file::local::LocalSource::from_roots(vec![root.clone()]).unwrap(),
-            ),
-        );
         catalog
             .reconcile_source(&library::SourceId::new("mapping-test"), "server", "Music")
             .await
@@ -3905,81 +3896,75 @@ mod refresh_laws {
         }
         let publication = crate::published(&mut updates).expect("catalog update");
         assert!(publication.1.intersects(sources::Shown::CATALOG));
-        let sample = Some("/server/music/Artist/one.flac");
-        let (mapped_root, prefix) = source
-            .check_local_mapping(&catalog, publication.0, &root, None, None, sample)
-            .await
-            .unwrap();
-        assert_eq!(prefix.as_deref(), Some("/server/music"));
-        catalog.set_local_access(
-            [(
-                "mapping-test".to_owned(),
-                library::LocalAccess {
-                    root: mapped_root.to_string_lossy().into_owned(),
-                    server_prefix: prefix.clone(),
-                    local_prefix: None,
-                },
-            )]
-            .into(),
-        );
-        let tracks = catalog
-            .mapping_track_page(
-                publication.0,
-                None,
-                None,
-                3,
-                &library::ReadCancellation::new(),
-            )
-            .await
-            .unwrap();
-        for track in &tracks {
-            assert_eq!(
-                crate::playable(&catalog, &track.media_uri)
-                    .await
-                    .mapped
-                    .and_then(|mapped| mapped.locate())
-                    .is_some(),
-                track.media_uri
-                    != library::source_entity_uri(&SourceId::new("mapping-test"), "track", "other")
+        let root_text = root.canonicalize().unwrap().to_string_lossy().into_owned();
+        let prefix = library::guess_server_folder(&root_text, &["/server/music/Artist/one.flac"])
+            .expect("guessed server folder");
+        assert_eq!(prefix, "/server/music");
+        let other_root = directory.path().join("other-share");
+        std::fs::create_dir_all(other_root.join("Artist")).unwrap();
+        std::fs::write(other_root.join("Artist").join("other.flac"), b"media").unwrap();
+        let other_text = other_root
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let pairs = vec![
+            library::FolderPair {
+                server_folder: prefix.clone(),
+                local_folder: root_text.clone(),
+                subfolder: String::new(),
+            },
+            library::FolderPair {
+                server_folder: "/different/root".into(),
+                local_folder: other_text.clone(),
+                subfolder: String::new(),
+            },
+        ];
+        let located = |unreachable: &[&str]| {
+            catalog.set_local_access(
+                [(
+                    "mapping-test".to_owned(),
+                    library::LocalAccess {
+                        pairs: pairs.clone(),
+                        unreachable: unreachable
+                            .iter()
+                            .map(|folder| (*folder).to_owned())
+                            .collect(),
+                    },
+                )]
+                .into(),
             );
-        }
-        assert!(
-            source
-                .check_local_mapping(
-                    &catalog,
-                    publication.0,
-                    &directory.path().join("unavailable-share"),
-                    prefix.as_deref(),
-                    None,
-                    sample,
-                )
-                .await
-                .is_err()
-        );
-        assert!(
-            source
-                .check_local_mapping(
-                    &catalog,
-                    publication.0,
-                    &root,
-                    Some("/wrong/prefix"),
-                    None,
-                    sample,
-                )
-                .await
-                .is_err()
-        );
-        for track in &tracks {
-            assert_eq!(
-                crate::playable(&catalog, &track.media_uri)
+            let catalog = catalog.clone();
+            async move {
+                let tracks = catalog
+                    .mapping_track_page(
+                        publication.0,
+                        None,
+                        None,
+                        3,
+                        &library::ReadCancellation::new(),
+                    )
                     .await
-                    .mapped
-                    .and_then(|mapped| mapped.locate())
-                    .is_some(),
-                track.media_uri
-                    != library::source_entity_uri(&SourceId::new("mapping-test"), "track", "other")
-            );
-        }
+                    .unwrap();
+                let mut located = Vec::new();
+                for track in &tracks {
+                    located.push(
+                        crate::playable(&catalog, &track.media_uri)
+                            .await
+                            .mapped
+                            .and_then(|mapped| mapped.locate())
+                            .is_some(),
+                    );
+                }
+                located
+            }
+        };
+        // Each server folder resolves under its own local folder.
+        assert_eq!(located(&[]).await, [true, true, true]);
+        assert!(catalog.mapping_reachable("mapping-test"));
+        // A folder the last check did not find is not looked in; the other still resolves.
+        assert_eq!(located(&[other_text.as_str()]).await, [true, true, false]);
+        assert!(!catalog.mapping_reachable("mapping-test"));
     }
 
     #[tokio::test]
@@ -3998,10 +3983,17 @@ mod refresh_laws {
         let source = Arc::new(Source::open(SourceConfiguration {
             source_id: SourceId::new("retired-jellyfin"), kind:"jellyfin".into(), name:"Music".into(),
             provider_payload:serde_json::json!({"version":1,"base_url":format!("http://{address}"),"server_id":"server","user_id":"user","username":"listener","trust_invalid_cert":false}).to_string(),
-        }, Some("token".into()), Some("device".into()), None).unwrap());
+        }, Some("token".into()), Some("device".into()), None, None).unwrap());
         let weak = Arc::downgrade(&source);
+        let directory = tempfile::tempdir().unwrap();
+        let catalog = Arc::new(
+            Catalog::open(directory.path().join("library.sqlite"))
+                .await
+                .unwrap(),
+        );
         let feed = source.start_selected_feed(
             &tokio::runtime::Handle::current(),
+            catalog,
             false,
             async_channel::unbounded().0,
         );
@@ -4079,75 +4071,5 @@ mod refresh_laws {
         ));
         assert!(receiver.try_recv().is_ok());
         assert!(receiver.try_recv().is_err());
-    }
-
-    #[test]
-    fn one_prefix_formula_projects_jellyfin_navidrome_and_subsonic_paths() {
-        let root = tempfile::tempdir().expect("local music root");
-        let track = root.path().join("Artist").join("Album").join("Track.flac");
-        std::fs::create_dir_all(track.parent().expect("Track parent")).expect("create Album");
-        std::fs::write(&track, b"media").expect("write Track");
-        let canonical_root = root.path().canonicalize().expect("canonical music root");
-        let canonical_track = track.canonicalize().expect("canonical Track");
-
-        assert_eq!(
-            mapped_local_path(
-                &canonical_root,
-                Some("/srv/navidrome/music"),
-                None,
-                "/srv/navidrome/music/Artist/Album/Track.flac",
-            ),
-            Some(canonical_track.clone())
-        );
-        assert_eq!(
-            match_local_access_sample(
-                &canonical_root,
-                None,
-                None,
-                "/srv/navidrome/music/Artist/Album/Track.flac",
-            ),
-            Some(Some("/srv/navidrome/music".to_string()))
-        );
-        assert_eq!(
-            library::project_local_access_path(
-                &canonical_root,
-                Some("/media/music"),
-                None,
-                "/media/music/Artist/Album/Track.flac",
-            ),
-            Some(canonical_track.clone())
-        );
-        assert_eq!(
-            library::project_local_access_path(
-                &canonical_root,
-                None,
-                None,
-                "Artist/Album/Track.flac",
-            ),
-            Some(canonical_track)
-        );
-        assert_eq!(
-            match_local_access_sample(&canonical_root, None, None, "Artist/Album/Track.flac",),
-            Some(None)
-        );
-    }
-
-    #[test]
-    fn mapping_without_a_prefix_does_not_search_for_a_different_formula_per_track() {
-        let root = tempfile::tempdir().expect("local music root");
-        let track = root.path().join("Artist").join("Album").join("Track.flac");
-        std::fs::create_dir_all(track.parent().expect("Track parent")).expect("create Album");
-        std::fs::write(&track, b"media").expect("write Track");
-        let canonical_root = root.path().canonicalize().expect("canonical music root");
-
-        assert_eq!(
-            mapped_local_path(
-                &canonical_root,
-                None,
-                None,
-                "/different/server/root/Artist/Album/Track.flac",
-            ),
-            None
-        );
     }
 }

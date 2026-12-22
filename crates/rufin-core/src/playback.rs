@@ -68,6 +68,16 @@ use crate::source::SourceOwner;
 use crate::video_previews::{VideoPreviewOwner, VideoPreviews};
 use crate::waveform::{WaveformMedia, WaveformOwner};
 
+/// Something that follows playback: it hears what plays now, and each listen once it is
+/// recorded.
+pub(crate) trait PlayListener: Send + Sync {
+    /// What plays changed: the track, or nothing.
+    fn now_playing(&self, track: Option<&library::TrackMetadata>);
+
+    /// A listen was recorded.
+    fn listened(&self, _listen: &ListenWrite) {}
+}
+
 #[cfg_attr(feature = "bindings", derive(uniffi::Object))]
 pub struct PlaybackOwner {
     /// This owner, for the work it hands out that comes back to it.
@@ -85,6 +95,9 @@ pub struct PlaybackOwner {
     pub(crate) lyrics: Arc<LyricsService>,
     audio_outputs: fn() -> Vec<playback::AudioOutput>,
     scrobbler: Arc<Scrobbler>,
+    /// Who hears what plays and what was listened to: the scrobbler and the plugins, each
+    /// told the same way.
+    pub(crate) listeners: Vec<Arc<dyn PlayListener>>,
     pub(crate) source: Arc<SourceOwner>,
     /// Takes commands from construction on; they wait until the restored queue is in place.
     active: Mutex<Option<Playback>>,
@@ -378,6 +391,10 @@ impl PlaybackOwner {
             video_previews,
             lyrics,
             audio_outputs,
+            listeners: vec![
+                Arc::clone(&scrobbler) as Arc<dyn PlayListener>,
+                Arc::clone(source.plugins()) as Arc<dyn PlayListener>,
+            ],
             scrobbler,
             source,
             active: Mutex::new(None),
@@ -459,12 +476,20 @@ impl PlaybackOwner {
                 let Some(owner) = weak.upgrade() else { break };
                 match work {
                     ServerWork::Report(source_id, report) => {
-                        if owner.settings.load().ui.private() {
+                        let settings = owner.settings.load();
+                        if settings.ui.private() {
                             continue;
                         }
                         let run = (report.media_uri.clone(), report.started_at_unix_seconds);
                         let started = report.phase == playback::SourceReportPhase::Started;
-                        if let Err(error) = owner.report_playback(source_id, report).await {
+                        // Offline, nothing is reported: a start counts as unreported, so the
+                        // play queues for its server once it qualifies.
+                        let sent = if settings.ui.application.offline {
+                            Err("offline".to_owned())
+                        } else {
+                            owner.report_playback(source_id, report).await
+                        };
+                        if let Err(error) = sent {
                             debug!(%error, "could not report playback to source");
                             if started {
                                 if unreported.len() == UNREPORTED_RUNS {
@@ -524,6 +549,20 @@ impl PlaybackOwner {
             Arc::downgrade(&owner),
             |owner, previous, current| {
                 owner.settings_changed(&previous.ui, &current.ui);
+                // Offline, a cast comes back to this device.
+                if !previous.ui.application.offline
+                    && current.ui.application.offline
+                    && matches!(*owner.output.lock(), playback::PlaybackOutput::Remote(_))
+                {
+                    std::thread::spawn(move || {
+                        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        if let Err(error) =
+                            owner.select_output(playback::PlaybackOutput::Local, cancelled)
+                        {
+                            warn!(%error, "could not bring the cast back to this device");
+                        }
+                    });
+                }
                 std::future::ready(())
             },
         );
@@ -798,6 +837,9 @@ impl PlaybackOwner {
     }
 
     async fn store_activity(&self, current_track: Option<library::TrackKey>, listen: ListenWrite) {
+        for listener in &self.listeners {
+            listener.listened(&listen);
+        }
         let deliveries = self.scrobbler.listen_delivery_targets(&listen);
         let key = match self
             .catalog
@@ -810,6 +852,10 @@ impl PlaybackOwner {
                 return;
             }
         };
+        // The listen waits in the Store for each account it is owed to: they are sent now.
+        if !deliveries.is_empty() {
+            self.scrobbler.wake();
+        }
         // A play of a server's track: the report task knows whether the server counted it,
         // once it sent the run's earlier reports.
         if !listen.skipped
@@ -1190,10 +1236,10 @@ impl PlaybackOwner {
         else {
             return;
         };
-        let song = (metadata.artist.clone(), metadata.title.clone());
-        if live.station == song.1 {
+        if !live.announced {
             return;
         }
+        let song = (metadata.artist.clone(), metadata.title.clone());
         let Some(binding) = library::station_song_cover(&song.0, &song.1) else {
             return;
         };
@@ -1839,6 +1885,10 @@ impl PlaybackOwner {
     pub fn available_audio_outputs(&self) -> Vec<playback::AudioOutput> {
         (self.audio_outputs)()
     }
+    /// The renderers plugins drive, which discovery lists beside the network's.
+    pub(crate) fn set_added_outputs(&self, outputs: Arc<playback_cast::AddedOutputs>) {
+        self.cast.set_added_outputs(outputs);
+    }
     pub fn available_cast_networks(&self) -> Vec<playback::CastNetwork> {
         self.cast.available_networks().unwrap_or_default()
     }
@@ -1846,6 +1896,10 @@ impl PlaybackOwner {
         self.output.lock().clone()
     }
     pub fn discover_remote_outputs(&self) -> Result<Vec<playback::RemoteOutput>, String> {
+        // Offline, nothing leaves the device: no renderer is looked for.
+        if self.settings.load().ui.application.offline {
+            return Ok(Vec::new());
+        }
         let mut outputs = self.cast.discover().unwrap_or_else(|error| {
             debug!(%error, "generic receiver discovery unavailable");
             Vec::new()
@@ -1865,6 +1919,11 @@ impl PlaybackOwner {
         output: playback::PlaybackOutput,
         cancelled: Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<(), String> {
+        if matches!(output, playback::PlaybackOutput::Remote(_))
+            && self.settings.load().ui.application.offline
+        {
+            return Err(localization::tr("Rufin is offline"));
+        }
         self.select_output(output, cancelled)
     }
     pub fn shutdown(&self) {

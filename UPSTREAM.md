@@ -10,8 +10,8 @@ as Musid.
 |---|---|
 | Upstream | `https://github.com/rufin-app/rufin` |
 | Forked from commit | `55d944fe` ("Merge pull request #1866 from weblate/weblate-rufin-app", 2026-12-07) |
-| Last merged | `origin/master` at `7a9c1a9ee` ("playback: keep a held Dolby or DTS output going into the same bursts (#2185)", 2026-12-19), the commit release `v0.22.0` was cut after |
-| What that merge brought | 490 commits (235 pull requests, 84 of them translations): +124265 / -33360 lines over 842 files |
+| Last merged | `origin/master` at `cc1a933c9` ("release: publish prep for v0.23.0 (#2263)", 2026-12-20) |
+| What that merge brought | 101 commits since `7a9c1a9ee`: Luau plugins, offline mode, multiple local paths per server library, playback and casting changes, and translations |
 
 ## Why a fork instead of tracking upstream
 
@@ -28,10 +28,10 @@ Measured at fork time, on the files this fork changes:
 | `crates/sources/src/config.rs` | 20 |
 | `crates/rufin-core/src/settings/sidebar.rs` | 17 |
 
-Adding `SourceKind::Musid` also forces a branch on every `Implementation` match in
-`crates/sources/src/source.rs`. Upstream has no third-party source plugin mechanism:
-`crates/sources/src/lib.rs` hardcodes its submodules and `SourceKind` is a closed enum, so "make
-it an upstream-acceptable plugin" is not an option.
+Musid remains a native source: `SourceKind::Musid` and its `Implementation` arms preserve its
+aggregated providers, discovery pages, and `TrackStore` behavior. Rufin 0.23.0 also accepts Luau
+plugins for services and drives. Keep those separate from both the native source and its optional
+LX Music scripts.
 
 ## How upstream is taken in
 
@@ -56,17 +56,17 @@ but a handful of them the same few kinds every time.
   updater follow `emoeem/musid` and its `musid-vX.Y.Z` tags.
 - **`crates/sources/src/source.rs`.** `SourceKind::Musid` adds an arm to each `Implementation`
   match; a new match from upstream gets its arm before it compiles.
-- **`crates/playback-gstreamer/src/pipeline.rs`.** The stream headers: `source_headers`,
-  `apply_source_headers`, and the parameter they add to `queue_stream`,
-  `queue_following_stream` and the `about-to-finish` closure. Keep the fork's side and re-apply
-  upstream's around it.
+- **`crates/playback-gstreamer/src/pipeline.rs`.** Keep the stream headers in the same
+  `SourceSetup` snapshot as the URI's connection settings. The `source-setup` callbacks need
+  the matching snapshot for initial playback, queued and gapless playback, and restarts.
 - **`Cargo.lock`, `packaging/linux/Cargo.lock`.** Take upstream's and let Cargo resolve them again
-  (`cargo metadata --format-version 1 > /dev/null` in each workspace).
+  (`cargo metadata --format-version 1 > /dev/null` in the root); the Flatpak generator then
+  prunes the Linux lockfile from that resolution and regenerates the vendoring manifest.
 - **`locales/*.po`.** Never merged by hand. First `python3 scripts/brand-builder-strings.py
   --ui-only`, which names the product Musid in the translatable strings of the `.ui` files
   upstream brought; then regenerate the template
   (`cargo run -p xtask -- generate i18n-template`); then run
-  `scripts/merge_catalogs.py . <forked-from> <fork-head> origin/master`, which builds each
+  `scripts/merge_catalogs.py . <merge-base> <fork-head> origin/master`, which builds each
   catalog entry by entry from the fork's, upstream's and the base's. A message is looked up
   under both spellings of the product's name, because the fork's builder strings say Musid where
   upstream's say Rufin.
@@ -79,22 +79,34 @@ but a handful of them the same few kinds every time.
 
 1. A stream's request headers (`ResolvedStream::headers()`) reach the HTTP source on every path
    that opens a stream: the playback pipeline's `source-setup`, `audio-processing` (decode,
-   transcode, video frames), `downloads/track_download.rs` and `playback-cast/src/relay.rs`. The
-   CDNs of several services refuse a request without them.
+   transcode, video frames), `downloads/track_download.rs`, `playback-cast/src/relay.rs` and
+   the range reader used to probe the next track. Several services refuse requests without
+   them.
 2. `Track.extra` (the stream address, lyrics and hashes that KuGou, QQ Music, Migu and Jamendo
    read) is kept by the `TrackStore` sidecar (`<cache>/musid/tracks.json`), fed on every search,
    chart and playlist admission.
-3. The update check follows Musid's releases and never installs in place.
+3. Manual offline mode also applies to Musid providers and LX network operations. Local
+   settings and sign-out stay available.
+4. The update check follows Musid's releases and never installs in place.
 
 ## Procedure
 
-```sh
+```bash
 git fetch origin
 git worktree add -b sync/upstream-<version> ../rufin-sync <development branch>
-git -C ../rufin-sync merge origin/master           # resolve as above
-git -C ../rufin-sync checkout --theirs -- locales/ # until the catalogs are rebuilt
+git -C ../rufin-sync merge --no-commit origin/master  # resolve as above
+git -C ../rufin-sync checkout --theirs -- locales/   # until the catalogs are rebuilt
+cd ../rufin-sync
 python3 scripts/brand-builder-strings.py --ui-only
-cargo run --locked -p xtask -- generate i18n-template
-python3 scripts/merge_catalogs.py . <forked-from> <fork-head> origin/master $(ls locales/*.po | xargs -n1 basename | sed 's/\.po$//')
-cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+cargo metadata --format-version 1 > /dev/null
+just generate
+langs=()
+for catalog in locales/*.po; do
+  lang=${catalog##*/}
+  langs+=("${lang%.po}")
+done
+python3 scripts/merge_catalogs.py . "$(git merge-base HEAD MERGE_HEAD)" HEAD MERGE_HEAD "${langs[@]}"
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo check --locked -p rufin-core --features bindings
 ```

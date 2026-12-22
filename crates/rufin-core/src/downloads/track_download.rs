@@ -140,33 +140,41 @@ impl TransferClients {
         paths: &DownloadPaths,
         cancellation: &mut oneshot::Receiver<()>,
     ) -> SourceResult<()> {
-        let clients = if stream.trust_invalid_certificate() {
-            &self.insecure
-        } else {
-            &self.strict
-        };
         let trust_invalid_certificate = stream.trust_invalid_certificate();
-        let client = clients
-            .get_or_try_init(|| async move {
-                reqwest::Client::builder()
-                    .referer(false)
-                    .danger_accept_invalid_certs(trust_invalid_certificate)
-                    .connect_timeout(Duration::from_secs(15))
-                    // A server that sends no response or bytes for a minute has stalled.
-                    .read_timeout(Duration::from_secs(60))
+        let builder = move || {
+            reqwest::Client::builder()
+                .referer(false)
+                .danger_accept_invalid_certs(trust_invalid_certificate)
+                .connect_timeout(Duration::from_secs(15))
+                // A server that sends no response or bytes for a minute has stalled.
+                .read_timeout(Duration::from_secs(60))
+        };
+        // A stream with a proxy is a plugin's, held to what the plugin may reach.
+        let proxied;
+        let client = match stream.proxy() {
+            Some(proxy) => {
+                let proxy = reqwest::Proxy::all(proxy).map_err(download_request_error)?;
+                proxied = builder()
+                    .proxy(proxy)
                     .build()
-                    .map_err(download_request_error)
-            })
-            .await?;
+                    .map_err(download_request_error)?;
+                &proxied
+            }
+            None => {
+                let clients = if trust_invalid_certificate {
+                    &self.insecure
+                } else {
+                    &self.strict
+                };
+                clients
+                    .get_or_try_init(
+                        || async move { builder().build().map_err(download_request_error) },
+                    )
+                    .await?
+            }
+        };
         let resume = read_checkpoint(paths, Some(representation)).await?;
-        let response = send_request(
-            client,
-            stream.uri(),
-            stream.headers(),
-            resume.as_ref(),
-            cancellation,
-        )
-        .await?;
+        let response = send_request(client, stream, resume.as_ref(), cancellation).await?;
         let status = response.status();
         if status == reqwest::StatusCode::OK {
             return download_full(response, paths, representation, cancellation).await;
@@ -186,8 +194,7 @@ impl TransferClients {
         }
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && resume.is_some() {
             discard_staging(paths).await?;
-            let response =
-                send_request(client, stream.uri(), stream.headers(), None, cancellation).await?;
+            let response = send_request(client, stream, None, cancellation).await?;
             if response.status() == reqwest::StatusCode::OK {
                 return download_full(response, paths, representation, cancellation).await;
             }
@@ -229,13 +236,12 @@ fn representation_key(
 
 async fn send_request(
     client: &reqwest::Client,
-    uri: &str,
-    headers: &[(String, String)],
+    stream: &ResolvedStream,
     resume: Option<&(TransferCheckpoint, u64)>,
     cancellation: &mut oneshot::Receiver<()>,
 ) -> SourceResult<reqwest::Response> {
-    let mut request = client.get(uri).header(ACCEPT_ENCODING, "identity");
-    for (name, value) in headers {
+    let mut request = client.get(stream.uri()).header(ACCEPT_ENCODING, "identity");
+    for (name, value) in stream.headers() {
         request = request.header(name.as_str(), value.as_str());
     }
     if let Some((checkpoint, offset)) = resume {
@@ -1589,6 +1595,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn download_sends_stream_headers_when_retrying_a_rejected_resume() {
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{header, method},
+        };
+
+        let server = MockServer::start().await;
+        let body = "complete audio bytes";
+        Mock::given(method("GET"))
+            .and(header("Referer", "https://music.example/"))
+            .and(header("Range", "bytes=8-"))
+            .respond_with(ResponseTemplate::new(416))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(header("Referer", "https://music.example/"))
+            .and(|request: &wiremock::Request| !request.headers.contains_key(RANGE))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let directory = tempfile::tempdir().unwrap();
+        let paths = download_paths(directory.path(), None, "track");
+        std::fs::create_dir_all(&paths.directory).unwrap();
+        std::fs::write(&paths.audio_part, b"old data").unwrap();
+        write_checkpoint(
+            &paths,
+            &TransferCheckpoint {
+                representation: "test-stream".into(),
+                validator: "\"first\"".into(),
+                length: body.len() as u64,
+            },
+        )
+        .await
+        .unwrap();
+        let stream = ResolvedStream::new(server.uri())
+            .with_headers(vec![("Referer".into(), "https://music.example/".into())]);
+        let (_cancel, mut cancellation) = oneshot::channel();
+        TransferClients::default()
+            .download_cancellable(&stream, "test-stream", &paths, &mut cancellation)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&paths.audio_part).unwrap(), body);
     }
 
     fn record(

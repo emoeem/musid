@@ -71,6 +71,11 @@ msgid "Choose which platforms participate in aggregated search, charts, and link
 msgstr ""
 
 msgid ""
+"Commit and push your changes first: the entry names the commit its folder "
+"has checked out."
+msgstr ""
+
+msgid ""
 "Connecting an existing profile will remove all data in this device, do you "
 "really want to continue?"
 msgstr ""
@@ -147,6 +152,11 @@ msgid "Import LX Music (.js) custom audio source scripts to unlock high-bitrate 
 msgstr ""
 
 msgid ""
+"Its entry opens to be edited: put this in it, for commit {commit}, then "
+"press Propose changes and Create pull request."
+msgstr ""
+
+msgid ""
 "Leave out the silence before and after each track's sound; albums keep their "
 "own pauses"
 msgstr ""
@@ -208,14 +218,15 @@ msgstr ""
 "Musid, çaldığınız müzikle ilgili olarak bu hizmetlere danışır. Bunların tümü "
 "daha sonra Tercihler'den değiştirilebilir."
 
+msgid "Musid forgets {name} here and on your paired devices. Files on it stay where they are, and a sync folder on it turns off."
+msgstr ""
+
 msgid ""
 "Names ending in .local only resolve on the renderer’s own network, so paired "
 "devices elsewhere may not reach it."
 msgstr ""
 
-msgid ""
-"No browser has signed in to this Rufin yet. The first one needs no access "
-"token."
+msgid "No browser has signed in to this Musid yet. The first one needs no access token."
 msgstr ""
 
 msgid "No results ¯\\_(°╭╮°)_/¯"
@@ -264,11 +275,13 @@ msgstr ""
 "kopyalayarak bağlanın"
 
 msgid ""
-"Open Rufin Connect on another device, connect via Join button or by copying "
-"invitation code"
+"Optional, if you entered a public address and want faster connection on LAN."
 msgstr ""
-"Rufin Connect'i başka bir cihazda açın, Katıl düğmesiyle veya davet kodunu "
-"kopyalayarak bağlanın"
+
+msgid ""
+"Plugins are programs written by other people. Rufin shows what each one may "
+"reach before you install it, but it cannot vouch for what they do."
+msgstr ""
 
 msgid ""
 "Prefer tracks near the tempo of the one before; tracks without a tempo are "
@@ -323,6 +336,9 @@ msgstr ""
 "Musid'in Yerel hakkında tuttuğu her şey, favorileri, puanlamaları ve şarkı "
 "sözleri dahil kaldırılsın mı? Müzik dosyalarınız silinmeyecek."
 
+msgid "Remove everything Musid keeps about {name}, including its favorites, ratings and lyrics?"
+msgstr "Musid'in {name} hakkında tuttuğu her şey, favorileri, puanlamaları ve şarkı sözleri dahil kaldırılsın mı?"
+
 msgid ""
 "Remove everything Rufin keeps about {name}, including its favorites, ratings "
 "and lyrics?"
@@ -364,17 +380,20 @@ msgstr ""
 
 msgid ""
 "Rufin asks these services about the music you play. All of this can be "
-"changed later in Preferences."
-msgstr ""
-"Rufin, çaldığınız müzikle ilgili olarak bu hizmetlere danışır. Bunların tümü "
-"daha sonra Tercihler'den değiştirilebilir."
-
-msgid ""
-"Rufin asks these services about the music you play. All of this can be "
 "changed later in Settings."
 msgstr ""
 "Rufin, çaldığınız müzikle ilgili olarak bu hizmetlere danışır. Bunların tümü "
 "daha sonra Ayarlar'dan değiştirilebilir."
+
+msgid ""
+"Rufin forgets {name} here and on your paired devices. Files on it stay where "
+"they are, and a sync folder on it turns off."
+msgstr ""
+
+msgid ""
+"Rufin's plugin repository opens with an entry for it at commit {commit}: "
+"press Propose new file, then Create pull request."
+msgstr ""
 
 msgid ""
 "Run by the Iroh project. They see who connects to whom, never what is sent."
@@ -413,11 +432,19 @@ msgid ""
 msgstr "Uygulama vurgusunu daha açık ve koyu tonlarla takip et"
 
 msgid ""
+"This Rufin came from F-Droid. Plugins are downloaded from elsewhere, so they "
+"bypass F-Droid's checks."
+msgstr ""
+
+msgid ""
 "This is a fallback artwork Musid uses, do you want to set this as the item "
 "artwork?"
 msgstr ""
 "Bu, Musid'in kullandığı yedek kapak görseli; bunu öğe kapak görseli olarak "
 "ayarlamak ister misiniz?"
+
+msgid "This is owned by Musid. It can include entries from all configured sources but it is not synced to remotes."
+msgstr "Bu Musid'e aittir. Yapılandırılmış tüm kaynaklardan girişler içerebilir ancak uzaklarla eşitlenmez."
 
 msgid ""
 "This is owned by Rufin. It can include entries from all configured sources "
@@ -512,6 +539,9 @@ msgstr ""
 "Yeni API anahtarıyla kullandığınız istemciler üzerinden yeniden bağlanmanız "
 "gerekecek."
 
+msgid "{name} at {address} will be able to control Musid and manage your library."
+msgstr "{address} adresindeki {name}, Musid'i denetleyebilecek ve kitaplığınızı yönetebilecek."
+
 msgid ""
 "{name} at {address} will be able to control Rufin and manage your library."
 msgstr ""
@@ -563,6 +593,9 @@ msgstr "6 saat"
 msgid "A device on another network needs a relay and an invitation"
 msgstr "Başka bir ağdaki cihaz için bir aktarıcı ve davet gerekir"
 
+msgid "A music service in Add Source"
+msgstr ""
+
 msgid "A new update is available, restart to apply"
 msgstr "Yeni bir güncelleme mevcut, uygulamak için yeniden başlatın"
 
@@ -573,6 +606,14 @@ msgstr ""
 #| msgid "A server reached at its local address is not cached"
 msgid "A server or share on the local network is not cached"
 msgstr "Yerel adresi üzerinden erişilen bir sunucu önbelleğe alınmaz"
+
+#, fuzzy
+#| msgid "Add Source"
+msgid "A source in Add Source"
+msgstr "Kaynak Ekle"
+
+msgid "A source lists plugins."
+msgstr ""
 
 msgid "A track's synced lyrics show as the subtitle on its video"
 msgstr ""
@@ -588,6 +629,9 @@ msgstr "API anahtarı"
 
 msgid "ASIN"
 msgstr ""
+
+msgid "About Musid"
+msgstr "Musid Hakkında"
 
 msgid "About Rufin"
 msgstr "Rufin Hakkında"
@@ -644,6 +688,11 @@ msgstr "Etkinlik"
 msgid "Adaptive"
 msgstr "Etkin"
 
+#, fuzzy
+#| msgid "Add folder"
+msgid "Add Folder"
+msgstr "Klasör ekle"
+
 msgid "Add Manually"
 msgstr "Elle Ekle"
 
@@ -663,9 +712,6 @@ msgstr "Klasör ekle"
 
 msgid "Add WebDAV folder"
 msgstr "WebDAV klasörü ekle"
-
-msgid "Add a matching server prefix"
-msgstr "Eşleşen bir sunucu öneki ekle"
 
 msgid "Add a music folder"
 msgstr "Müzik klasörü ekle"
@@ -722,6 +768,11 @@ msgstr "Sunucu ekle"
 msgid "Add sort"
 msgstr "Sunucu ekle"
 
+#, fuzzy
+#| msgid "Add to folder"
+msgid "Add text file"
+msgstr "Klasöre ekle"
+
 msgid "Add them from your launcher's widget list"
 msgstr ""
 
@@ -762,8 +813,23 @@ msgstr "Kalan parça bu sayıdan azaldığında parça ekle"
 msgid "Add up to 50 songs at once and vote to skip. More asks the host."
 msgstr ""
 
+#, fuzzy
+#| msgid "Add a music folder"
+msgid "Add {name} folder"
+msgstr "Müzik klasörü ekle"
+
 msgid "Add"
 msgstr "Ekle"
+
+#, fuzzy
+#| msgid "Added by {name}"
+msgid "Added by hand"
+msgstr "{name} ekledi"
+
+#, fuzzy
+#| msgid "Added to"
+msgid "Added by you"
+msgstr "Şuraya eklendi"
 
 msgid "Added by {name}"
 msgstr "{name} ekledi"
@@ -925,11 +991,27 @@ msgstr "Tüm zamanlar"
 msgid "All"
 msgstr "Tümü"
 
+msgid "Allow Plugins..."
+msgstr ""
+
+msgid "Allow Plugins?"
+msgstr ""
+
+#, fuzzy
+#| msgid "Now playing updates"
+msgid "Allow and Update"
+msgstr "Şimdi çalıyor güncellemeleri"
+
 msgid "Allow downloading"
 msgstr "İndirmeye izin ver"
 
 msgid "Allow permanently deleting tracks"
 msgstr "Parçaların kalıcı olarak silinmesine izin ver"
+
+#, fuzzy
+#| msgid "Music on this device"
+msgid "Allow plugins to use it on this device"
+msgstr "Bu cihazdaki müzik"
 
 msgid "Allow remote connections"
 msgstr "Uzak bağlantılara izin ver"
@@ -1017,6 +1099,9 @@ msgstr "Kenar çubuğu ve tam ekrana ayrı ayrı uygulanır"
 
 msgid "Apply"
 msgstr "Uygula"
+
+msgid "Approve it in the desktop app"
+msgstr ""
 
 msgid "Approve sign-in in your browser"
 msgstr "Tarayıcınızda oturum açmayı onaylayın"
@@ -1386,6 +1471,9 @@ msgstr "Şarkı Sözlerine Göre"
 msgid "By Title"
 msgstr "Başlığa Göre"
 
+msgid "By {author}, from {source}."
+msgstr ""
+
 msgid "C"
 msgstr "C"
 
@@ -1433,6 +1521,14 @@ msgstr "Yayınlama ağı"
 
 msgid "Casting"
 msgstr "Yayınlama"
+
+msgid "Catalog address or folder"
+msgstr ""
+
+#, fuzzy
+#| msgid "Stream address"
+msgid "Catalog address"
+msgstr "Akış adresi"
 
 #, fuzzy
 #| msgid "Track number"
@@ -1524,6 +1620,11 @@ msgstr "Kullanıcı token'ı kontrol ediliyor..."
 
 #, fuzzy
 #| msgid "Connecting..."
+msgid "Checking {server}..."
+msgstr "Bağlanılıyor..."
+
+#, fuzzy
+#| msgid "Connecting..."
 msgid "Checking..."
 msgstr "Bağlanılıyor..."
 
@@ -1541,6 +1642,11 @@ msgstr "Sunucu Seç"
 
 #, fuzzy
 #| msgid "Choose Folder"
+msgid "Choose a File"
+msgstr "Klasör Seç"
+
+#, fuzzy
+#| msgid "Choose Folder"
 msgid "Choose a Folder"
 msgstr "Klasör Seç"
 
@@ -1551,6 +1657,11 @@ msgstr ""
 #| msgid "Choose at least one local music folder"
 msgid "Choose a folder inside a music folder"
 msgstr "En az bir yerel müzik klasörü seçin"
+
+#, fuzzy
+#| msgid "Choose Folder"
+msgid "Choose a folder"
+msgstr "Klasör Seç"
 
 msgid "Choose a local .js custom source file from disk"
 msgstr ""
@@ -1613,9 +1724,6 @@ msgstr "EBU R128 önbelleğini temizle"
 
 msgid "Clear Japanese dictionary"
 msgstr "Japonca sözlüğü temizle"
-
-msgid "Clear Mapping"
-msgstr "Eşlemeyi Temizle"
 
 msgid "Clear album"
 msgstr "Albümü temizle"
@@ -1718,6 +1826,9 @@ msgstr "Tam ekran oynatıcıyı kapat"
 
 msgid "Close"
 msgstr "Kapat"
+
+msgid "Cloud"
+msgstr ""
 
 msgid "Club"
 msgstr "Kulüp"
@@ -2321,8 +2432,8 @@ msgstr "At"
 msgid "Discography"
 msgstr "Diskografi"
 
-msgid "Disconnect from Rufin?"
-msgstr "Rufin bağlantısı kesilsin mi?"
+msgid "Disconnect from Musid?"
+msgstr "Musid bağlantısı kesilsin mi?"
 
 msgid "Disconnect this device"
 msgstr "Bu cihazın bağlantısını kes"
@@ -2401,9 +2512,6 @@ msgstr "İndir"
 msgid "Downloaded"
 msgstr "İndirildi"
 
-msgid "Downloading Japanese dictionary..."
-msgstr "Japonca sözlük indiriliyor..."
-
 msgid "Downloading artwork... {count} checked"
 msgstr "Kapak görseli indiriliyor... {count} kontrol edildi"
 
@@ -2457,6 +2565,9 @@ msgstr "EP'ler"
 
 msgid "ERB"
 msgstr "ERB"
+
+msgid "Each file is written again when the track changes"
+msgstr ""
 
 msgid "Each plays whole"
 msgstr "Her biri tamamını oynatır"
@@ -2601,14 +2712,17 @@ msgstr "Bir sunucu adresi ve API anahtarı girin"
 msgid "Enter a server address, username, and password"
 msgstr "Bir sunucu adresi, kullanıcı adı ve parola girin"
 
+msgid "Enter the address of a plugin source"
+msgstr ""
+
 msgid "Enter the code shown on the new device."
 msgstr "Yeni cihazda gösterilen kodu girin."
 
 msgid "Enter the renderer’s IP address, hostname or description URL."
 msgstr ""
 
-msgid "Enter this code in Rufin on a device that is already signed in."
-msgstr "Bu kodu, zaten oturum açılmış bir cihazdaki Rufin'e girin."
+msgid "Enter this code in Musid on a device that is already signed in."
+msgstr "Bu kodu, zaten oturum açılmış bir cihazdaki Musid'e girin."
 
 msgid "Enter your Nextcloud server address to sign in through your browser"
 msgstr ""
@@ -2798,8 +2912,10 @@ msgstr "Dosya bağlantısı"
 msgid "File format"
 msgstr "Dosya formatı"
 
-msgid "File is larger than 10 MiB: {name}"
-msgstr ""
+#, fuzzy
+#| msgid "Filename"
+msgid "File name"
+msgstr "Dosya adı"
 
 msgid "File path"
 msgstr "Dosya yolu"
@@ -2819,6 +2935,11 @@ msgid "Files need Mood/BPM tags written on them. Not supported for Jellyfin"
 msgstr ""
 "Dosyalarda Mood/BPM etiketlerinin yazılı olması gerekir. Jellyfin için "
 "desteklenmez"
+
+#, fuzzy
+#| msgid "Filter type"
+msgid "Files you pick"
+msgstr "Filtre türü"
 
 #, fuzzy
 #| msgid "File size"
@@ -2881,11 +3002,19 @@ msgstr "Düz"
 msgid "Folder name"
 msgstr "Klasör adı"
 
+msgid "Folder not found"
+msgstr ""
+
 msgid "Folder path"
 msgstr "Klasör yolu"
 
 msgid "Folder"
 msgstr "Klasör"
+
+#, fuzzy
+#| msgid "Folders"
+msgid "Folders you pick"
+msgstr "Klasörler"
 
 msgid "Folders"
 msgstr "Klasörler"
@@ -2906,6 +3035,11 @@ msgid "For {device}"
 msgstr "{device} cihazından devam et"
 
 msgid "Forget Source"
+msgstr "Kaynağı Unut"
+
+#, fuzzy
+#| msgid "Forget Source"
+msgid "Forget"
 msgstr "Kaynağı Unut"
 
 msgid "Forgotten favorites"
@@ -2954,6 +3088,11 @@ msgstr "Frekans"
 msgid "Friday"
 msgstr "Cuma"
 
+#, fuzzy
+#| msgid "No source"
+msgid "From {source}."
+msgstr "Kaynak yok"
+
 msgid "From {year}"
 msgstr "{year} yılından itibaren"
 
@@ -2995,9 +3134,6 @@ msgstr "Genel"
 msgid "Generating QR code..."
 msgstr ""
 
-msgid "Genius"
-msgstr "Genius"
-
 msgid "Genre radio"
 msgstr "Tür radyosu"
 
@@ -3017,6 +3153,14 @@ msgstr "Kişisel anahtar al"
 #| msgid "Keyboard Shortcuts"
 msgid "Global shortcuts"
 msgstr "Klavye Kısayolları"
+
+#, fuzzy
+#| msgid "Offline"
+msgid "Go offline"
+msgstr "Çevrimdışı"
+
+msgid "Go online"
+msgstr ""
 
 msgid "Go to Album"
 msgstr "Albüme Git"
@@ -3168,6 +3312,9 @@ msgstr ""
 msgid "Hz"
 msgstr "Hz"
 
+msgid "I understand the risks"
+msgstr ""
+
 msgid "ISRC"
 msgstr ""
 
@@ -3208,6 +3355,9 @@ msgid "Import"
 msgstr "İçe Aktar"
 
 msgid "Imported LX source"
+msgstr ""
+
+msgid "Imported from the web controller. Enable it here to approve and run it."
 msgstr ""
 
 msgid "Imported {count} listen."
@@ -3259,6 +3409,11 @@ msgstr ""
 msgid "Install available updates when Musid starts"
 msgstr "Musid başladığında mevcut güncellemeleri yükle"
 
+#, fuzzy
+#| msgid "Installed"
+msgid "Install"
+msgstr "Kurulu"
+
 msgid "Installed"
 msgstr "Kurulu"
 
@@ -3273,6 +3428,17 @@ msgstr "Entegrasyonlar"
 msgid "Integrity"
 msgstr "Entegrasyonlar"
 
+msgid "Internet: any site"
+msgstr ""
+
+#, fuzzy
+#| msgid "Enter a server address and API key"
+msgid "Internet: the server address you enter"
+msgstr "Bir sunucu adresi ve API anahtarı girin"
+
+msgid "Internet: {sites}"
+msgstr ""
+
 msgid "Invite link"
 msgstr "Davet bağlantısı"
 
@@ -3281,6 +3447,33 @@ msgstr "Davet et"
 
 msgid "Iroh relay"
 msgstr "Iroh aktarıcısı"
+
+#, fuzzy
+#| msgid "Add a source to configure downloads."
+msgid "Is told of downloads"
+msgstr "İndirmeleri yapılandırmak için bir kaynak ekleyin."
+
+#, fuzzy
+#| msgid "Favorites and ratings"
+msgid "Is told of favorites and ratings"
+msgstr "Favoriler ve puanlamalar"
+
+msgid "Is told what plays"
+msgstr ""
+
+msgid "Is told what you listened to"
+msgstr ""
+
+msgid "Is told when the library changes"
+msgstr ""
+
+#, fuzzy
+#| msgid "Show paused status"
+msgid "It answered {status}"
+msgstr "Duraklatıldı durumunu göster"
+
+msgid "It keeps working as it is until you decide."
+msgstr ""
 
 msgid "Item ID"
 msgstr "Öğe kimliği"
@@ -3294,7 +3487,25 @@ msgstr "Öğe menüleri"
 msgid "Items"
 msgstr "Ürünler"
 
+msgid "Its folder is not in a git repository"
+msgstr ""
+
+msgid "Its git repository has no commit yet"
+msgstr ""
+
 msgid "Its level is fixed: set the volume on your amplifier or headphones."
+msgstr ""
+
+msgid "Its sign-in stopped working: check its settings"
+msgstr ""
+
+msgid "Its source does not offer this plugin"
+msgstr ""
+
+msgid "Its source offers nothing newer"
+msgstr ""
+
+msgid "Its update asks for more access"
 msgstr ""
 
 msgid "January {year}"
@@ -3359,6 +3570,9 @@ msgstr ""
 msgid "Keep running in the background"
 msgstr "Arka planda çalışmaya devam et"
 
+msgid "Keeps installed plugins current from the sources that are on"
+msgstr ""
+
 msgid "Keeps your devices in sync"
 msgstr "Cihazlarınızı eşitler"
 
@@ -3387,9 +3601,6 @@ msgstr "LED spektrum"
 
 msgid "LIVE"
 msgstr "CANLI"
-
-msgid "LRCLIB"
-msgstr "LRCLIB"
 
 msgid "LX Music Custom Sources"
 msgstr ""
@@ -3545,8 +3756,19 @@ msgstr "Bağlantı"
 msgid "Linked file"
 msgstr "Bağlı dosya"
 
+#, fuzzy
+#| msgid "Link to file..."
+msgid "Links to {site}"
+msgstr "Dosyaya bağlantı ver..."
+
 msgid "Links"
 msgstr "Bağlantılar"
+
+msgid "List it in Musid's plugin repository"
+msgstr ""
+
+msgid "List it in Rufin's plugin repository"
+msgstr ""
 
 msgid "ListenBrainz API"
 msgstr "ListenBrainz API"
@@ -3596,14 +3818,13 @@ msgstr "Yerel Dosya Erişimi"
 msgid "Local File Mapping"
 msgstr "Yerel Dosya Eşlemesi"
 
-msgid "Local Folders"
+#, fuzzy
+#| msgid "Local Folders"
+msgid "Local Folder"
 msgstr "Yerel Klasörler"
 
-msgid "Local Prefix"
-msgstr "Yerel Önek"
-
-msgid "Local file access configured"
-msgstr "Yerel dosya erişimi yapılandırıldı"
+msgid "Local Folders"
+msgstr "Yerel Klasörler"
 
 msgid "Local file access is required before these tags can be saved."
 msgstr "Bu etiketler kaydedilmeden önce yerel dosya erişimi gerekir."
@@ -3620,9 +3841,6 @@ msgstr "Yerel dosyalar ve klasörler"
 
 msgid "Local library"
 msgstr "Yerel kitaplık"
-
-msgid "Local music folder"
-msgstr "Yerel müzik klasörü"
 
 msgid "Local network permission is required for remote connections"
 msgstr "Uzak bağlantılar için yerel ağ izni gerekir"
@@ -3716,9 +3934,17 @@ msgstr "Şarkı sözleri"
 msgid "Lyrics and visualizer under the cover"
 msgstr "Kapağın altında şarkı sözleri ve görselleştirici"
 
-msgid "Lyrics from LRCLIB, NetEase, Genius and SimpMusic when a track has none"
+#, fuzzy
+#| msgid ""
+#| "Lyrics from LRCLIB, NetEase, Genius and SimpMusic when a track has none"
+msgid "Lyrics from LRCLIB when a track has none"
 msgstr ""
 "Bir parçada yoksa LRCLIB, NetEase, Genius ve SimpMusic'ten şarkı sözleri"
+
+#, fuzzy
+#| msgid "No source"
+msgid "Lyrics from {source}"
+msgstr "Kaynak yok"
 
 msgid "Lyrics loaded"
 msgstr "Şarkı sözleri yüklendi"
@@ -3728,6 +3954,11 @@ msgstr "Şarkı sözü kayması (ms)"
 
 msgid "Lyrics on the picture"
 msgstr ""
+
+#, fuzzy
+#| msgid "Lyrics loaded"
+msgid "Lyrics provider"
+msgstr "Şarkı sözleri yüklendi"
 
 msgid "Lyrics storage"
 msgstr "Şarkı sözü depolaması"
@@ -3802,6 +4033,11 @@ msgstr ""
 
 msgid "Members can control playback"
 msgstr ""
+
+#, fuzzy
+#| msgid "Select {title}"
+msgid "Menu action: {title}"
+msgstr "{title} seç"
 
 msgid "Menu"
 msgstr "Menü"
@@ -3936,11 +4172,15 @@ msgstr "En çok atlananlar"
 msgid "Motion"
 msgstr "Hareket"
 
+#, fuzzy
+#| msgid "Move down"
 msgid "Move Down"
-msgstr ""
+msgstr "Aşağı taşı"
 
+#, fuzzy
+#| msgid "Move up"
 msgid "Move Up"
-msgstr ""
+msgstr "Yukarı taşı"
 
 msgid "Move down"
 msgstr "Aşağı taşı"
@@ -3996,8 +4236,8 @@ msgstr "Müzik klasörü kullanılamıyor: {klasör}"
 msgid "Music folder"
 msgstr "Müzik klasörü"
 
-msgid "Music folders on the Rufin machine"
-msgstr "Rufin makinesindeki müzik klasörleri"
+msgid "Music folders on the Musid machine"
+msgstr "Musid makinesindeki müzik klasörleri"
 
 msgid "Music on this device"
 msgstr "Bu cihazdaki müzik"
@@ -4110,8 +4350,21 @@ msgstr "Musid Bağlan"
 msgid "Musid JSON"
 msgstr "Musid JSON"
 
+#, fuzzy
+#| msgid "Couldn't load this folder"
+msgid "Musid can't read this folder"
+msgstr "Bu klasör yüklenemedi"
+
 msgid "Musid data folder"
 msgstr "Musid veri klasörü"
+
+msgid "Musid host"
+msgstr "Musid ana bilgisayarı"
+
+#, fuzzy
+#| msgid "Rufin host"
+msgid "Musid icon"
+msgstr "Musid ana bilgisayarı"
 
 msgid "Musid stores lyrics in its data folder. This will duplicate the lyrics."
 msgstr ""
@@ -4158,6 +4411,9 @@ msgstr "Yakındaki keşif"
 msgid "Needed to keep running in the background"
 msgstr "Arka planda çalışmaya devam etmesi gerekiyor"
 
+msgid "Needs a newer Rufin"
+msgstr ""
+
 msgid "Needs attention"
 msgstr "Dikkat gerekiyor"
 
@@ -4166,9 +4422,6 @@ msgstr "İnceleme gerekiyor"
 
 msgid "NetEase Cloud Music"
 msgstr ""
-
-msgid "NetEase"
-msgstr "NetEase"
 
 msgid "Network used to send local and proxied media to casting devices"
 msgstr ""
@@ -4187,7 +4440,19 @@ msgstr "GitHub'daki yeni Musid sürümleri"
 msgid "New Playlist"
 msgstr "Yeni Çalma Listesi"
 
-msgid "New Rufin releases from GitHub"
+#, fuzzy
+#| msgid "New Rufin releases from GitHub"
+msgid "New Rufin releases in nixos-unstable"
+msgstr "GitHub'daki yeni Rufin sürümleri"
+
+#, fuzzy
+#| msgid "New Rufin releases from GitHub"
+msgid "New Rufin releases on F-Droid"
+msgstr "GitHub'daki yeni Rufin sürümleri"
+
+#, fuzzy
+#| msgid "New Rufin releases from GitHub"
+msgid "New Rufin releases on Flathub"
 msgstr "GitHub'daki yeni Rufin sürümleri"
 
 msgid "New Smart Playlist"
@@ -4248,9 +4513,6 @@ msgstr "Bu sanatçıdan henüz albüm yok"
 msgid "No artwork found"
 msgstr "Kapak görseli bulunamadı"
 
-msgid "No cached server path yet"
-msgstr "Henüz önbelleğe alınmış sunucu yolu yok"
-
 msgid "No downloads queued"
 msgstr "Kuyrukta indirme yok"
 
@@ -4299,6 +4561,9 @@ msgstr "Yerel dosya eşlemesi yok"
 msgid "No local files or folders configured"
 msgstr "Yapılandırılmış yerel dosya veya klasör yok"
 
+msgid "No longer offered by {source}. It keeps working and gets no updates."
+msgstr ""
+
 msgid "No lyrics available."
 msgstr "Şarkı sözü yok."
 
@@ -4332,20 +4597,31 @@ msgstr "Oynatılabilir giriş bulunamadı"
 msgid "No playlists yet"
 msgstr "Henüz çalma listesi yok"
 
+msgid "No plugin is downloaded or run here until you allow plugins."
+msgstr ""
+
+msgid "No plugins offered"
+msgstr ""
+
 msgid "No results for \"{query}\""
 msgstr "\"{query}\" için sonuç yok"
 
 msgid "No results"
 msgstr "Sonuç yok"
 
+#, fuzzy
+#| msgid "Nothing in this folder"
+msgid "No server path is under this folder"
+msgstr "Bu klasörde hiçbir şey yok"
+
+msgid "No server path is under {folder}"
+msgstr ""
+
 msgid "No servers found, add one manually or try again"
 msgstr "Sunucu bulunamadı; elle ekleyin veya tekrar deneyin"
 
 msgid "No smart playlists yet"
 msgstr "Henüz akıllı çalma listesi yok"
-
-msgid "No source"
-msgstr "Kaynak yok"
 
 msgid "No sources configured"
 msgstr "Yapılandırılmış kaynak yok"
@@ -4366,11 +4642,17 @@ msgstr "Sağlayıcılar"
 msgid "No"
 msgstr "Hayır"
 
+msgid "None chosen"
+msgstr ""
+
 msgid "None"
 msgstr "Yok"
 
 msgid "Normalization scope"
 msgstr "Normalleştirme kapsamı"
+
+msgid "Not Now"
+msgstr ""
 
 msgid "Not available while listening together"
 msgstr "Birlikte dinlerken kullanılamaz"
@@ -4397,8 +4679,16 @@ msgstr "Kitaplığınızda yok"
 msgid "Not in your library. Sitting this one out."
 msgstr "Kitaplığınızda yok. Bu parçayı pas geçiyorsunuz."
 
+msgid "Not known until its source is read"
+msgstr ""
+
 msgid "Not needed for most servers"
 msgstr "Çoğu sunucu için gerekli değil"
+
+#, fuzzy
+#| msgid "Music on this device"
+msgid "Not on this device yet"
+msgstr "Bu cihazdaki müzik"
 
 msgid "Not played recently"
 msgstr "Son zamanlarda çalınmadı"
@@ -4420,16 +4710,34 @@ msgstr "Geçerli değil"
 msgid "Notch"
 msgstr ""
 
+msgid "Nothing from {server} is downloaded"
+msgstr ""
+
 msgid "Nothing here yet"
 msgstr "Burada henüz bir şey yok"
 
 msgid "Nothing in this folder"
 msgstr "Bu klasörde hiçbir şey yok"
 
+#, fuzzy
+#| msgid "Nothing queued"
+msgid "Nothing outside Musid"
+msgstr "Kuyrukta bir şey yok"
+
+#, fuzzy
+#| msgid "Nothing queued"
+msgid "Nothing outside Rufin"
+msgstr "Kuyrukta bir şey yok"
+
 msgid "Nothing played yet"
 msgstr "Henüz bir şey çalınmadı"
 
 msgid "Nothing playing"
+msgstr "Çalan bir şey yok"
+
+#, fuzzy
+#| msgid "Nothing playing"
+msgid "Nothing plays now"
 msgstr "Çalan bir şey yok"
 
 msgid "Nothing queued"
@@ -4457,11 +4765,21 @@ msgstr "Kasım {year}"
 msgid "Now Playing"
 msgstr "Şimdi Çalıyor"
 
+#, fuzzy
+#| msgid "Now playing updates"
+msgid "Now playing files"
+msgstr "Şimdi çalıyor güncellemeleri"
+
 msgid "Now playing notifications"
 msgstr "Şimdi çalıyor bildirimleri"
 
 msgid "Now playing updates"
 msgstr "Şimdi çalıyor güncellemeleri"
+
+#, fuzzy
+#| msgid "No"
+msgid "Now"
+msgstr "Hayır"
 
 msgid "Number of backups"
 msgstr "Yedek sayısı"
@@ -4485,6 +4803,22 @@ msgid "Off"
 msgstr "Kapalı"
 
 msgid "Off: they add up to 50 songs and vote to skip"
+msgstr ""
+
+msgid "Offline (checking {server}...)"
+msgstr ""
+
+#, fuzzy
+#| msgid "Offline"
+msgid "Offline is off"
+msgstr "Çevrimdışı"
+
+#, fuzzy
+#| msgid "Offline"
+msgid "Offline is on"
+msgstr "Çevrimdışı"
+
+msgid "Offline until {server} answers"
 msgstr ""
 
 msgid "Offline"
@@ -4533,6 +4867,9 @@ msgstr "Tek satır, albümleri ve sanatçıları kart olarak gösterir"
 
 msgid "Online Lookups"
 msgstr "Çevrimiçi Aramalar"
+
+msgid "Only a plugin from a folder source is submitted"
+msgstr ""
 
 msgid "Only fill missing information"
 msgstr "Yalnızca eksik bilgileri doldur"
@@ -4604,6 +4941,11 @@ msgstr "Sunucuda aç"
 
 msgid "Open on service"
 msgstr ""
+
+#, fuzzy
+#| msgid "Open on server"
+msgid "Open on {site}"
+msgstr "Sunucuda aç"
 
 msgid "Open release notes"
 msgstr "Sürüm notlarını aç"
@@ -4689,6 +5031,11 @@ msgstr "Çıkış kazancı"
 msgid "Output"
 msgstr "Çıkış"
 
+#, fuzzy
+#| msgid "Play count"
+msgid "Outputs to play on"
+msgstr "Çalma sayısı"
+
 msgid "Overview"
 msgstr "Özet"
 
@@ -4743,6 +5090,9 @@ msgstr "Kaynaktaki yol"
 
 msgid "Path"
 msgstr "Yol"
+
+msgid "Paths as the server reports them"
+msgstr ""
 
 msgid "Pause"
 msgstr "Duraklat"
@@ -4945,6 +5295,25 @@ msgstr "Plex Hesabı"
 msgid "Plex"
 msgstr "Plex"
 
+msgid "Plugin"
+msgstr ""
+
+#, fuzzy
+#| msgid "Playing on this device"
+msgid "Plugins are not allowed on this device"
+msgstr "Bu cihazda çalınıyor"
+
+#, fuzzy
+#| msgid "Playing on this device"
+msgid "Plugins are off on this device"
+msgstr "Bu cihazda çalınıyor"
+
+msgid "Plugins"
+msgstr ""
+
+msgid "Podcasts"
+msgstr ""
+
 msgid "Pop"
 msgstr "Pop"
 
@@ -5024,6 +5393,11 @@ msgstr "Gizli mod kapalı"
 
 msgid "Private mode is on"
 msgstr "Gizli mod açık"
+
+#, fuzzy
+#| msgid "Couldn’t download Japanese dictionary"
+msgid "Private mode is on, so Musid does not download the Japanese dictionary"
+msgstr "Japonca sözlük indirilemedi"
 
 #, fuzzy
 #| msgid "Couldn’t download Japanese dictionary"
@@ -5151,6 +5525,9 @@ msgstr "Puanlama"
 
 msgid "Reading tags..."
 msgstr "Etiketler okunuyor..."
+
+msgid "Ready to submit."
+msgstr ""
 
 msgid "Ready"
 msgstr "Hazır"
@@ -5295,6 +5672,11 @@ msgstr "Remiksler"
 msgid "Remote folders on a Windows share or NAS"
 msgstr "Windows paylaşımı veya NAS üzerindeki uzak klasörler"
 
+#, fuzzy
+#| msgid "Remote folders"
+msgid "Remote folders on {name}"
+msgstr "Uzak klasörler"
+
 msgid "Remote folders over WebDAV"
 msgstr "WebDAV üzerinden uzak klasörler"
 
@@ -5307,11 +5689,21 @@ msgstr "Uzak şarkı sözleri"
 msgid "Remove All Downloads"
 msgstr "Tüm İndirmeleri Kaldır"
 
+#, fuzzy
+#| msgid "Connection"
+msgid "Remove Connection"
+msgstr "Bağlantı"
+
 msgid "Remove Download"
 msgstr "İndirmeyi Kaldır"
 
 msgid "Remove Downloads"
 msgstr "İndirmeleri Kaldır"
+
+#, fuzzy
+#| msgid "Remove folder"
+msgid "Remove Folder"
+msgstr "Klasörü kaldır"
 
 msgid "Remove Rule and Delete Downloads"
 msgstr "Kuralı Kaldır ve İndirmeleri Sil"
@@ -5325,6 +5717,11 @@ msgstr "Kuralı Kaldır, İndirmeleri Koru"
 #, fuzzy
 #| msgid "Remove rule"
 msgid "Remove Shortcut"
+msgstr "Kuralı kaldır"
+
+#, fuzzy
+#| msgid "Remove rule"
+msgid "Remove Source"
 msgstr "Kuralı kaldır"
 
 msgid "Remove all downloads"
@@ -5393,6 +5790,11 @@ msgstr "Kullanılamayan parçaları kaldır"
 #| msgid "Remove device"
 msgid "Remove video"
 msgstr "Cihazı kaldır"
+
+#, fuzzy
+#| msgid "Remove image"
+msgid "Remove {name}?"
+msgstr "Görseli kaldır"
 
 msgid "Remove"
 msgstr "Kaldır"
@@ -5507,6 +5909,11 @@ msgstr "Yanıt"
 msgid "Restart now"
 msgstr "Şimdi yeniden başlat"
 
+#, fuzzy
+#| msgid "Restart now"
+msgid "Restart"
+msgstr "Şimdi yeniden başlat"
+
 msgid "Restore User State"
 msgstr "Kullanıcı Durumunu Geri Yükle"
 
@@ -5531,8 +5938,15 @@ msgstr "Geri yükle"
 msgid "Restoring by itself always loads it paused"
 msgstr ""
 
-msgid "Results from radio-browser.info."
+#, fuzzy
+#| msgid "Results from radio-browser.info."
+msgid "Results from {directory}."
 msgstr "Radio-browser.info sonuçları."
+
+#, fuzzy
+#| msgid "Results per section"
+msgid "Results in Search"
+msgstr "Bölüm başına sonuç"
 
 msgid "Results per section"
 msgstr "Bölüm başına sonuç"
@@ -5604,11 +6018,6 @@ msgstr "Rufin JSON"
 msgid "Rufin can't have this output to itself now."
 msgstr ""
 
-#, fuzzy
-#| msgid "Couldn't load this folder"
-msgid "Rufin can't read this folder"
-msgstr "Bu klasör yüklenemedi"
-
 msgid "Rufin data folder"
 msgstr "Rufin veri klasörü"
 
@@ -5617,12 +6026,14 @@ msgstr "Rufin veri klasörü"
 msgid "Rufin has no access to this sound card."
 msgstr "Rufin'in {path} için yerel erişime ihtiyacı var"
 
-msgid "Rufin host"
+#, fuzzy
+#| msgid "Rufin host"
+msgid "Rufin icon"
 msgstr "Rufin ana bilgisayarı"
 
 #, fuzzy
 #| msgid "Rufin host"
-msgid "Rufin icon"
+msgid "Rufin is offline"
 msgstr "Rufin ana bilgisayarı"
 
 msgid "Rufin lets go of it after 10 seconds paused."
@@ -5635,6 +6046,12 @@ msgid "Rufin stores lyrics in its data folder. This will duplicate the lyrics."
 msgstr ""
 
 msgid "Rufin's library of every source"
+msgstr ""
+
+msgid "Rufin's plugin repository cannot list it yet:"
+msgstr ""
+
+msgid "Rufin's plugin repository"
 msgstr ""
 
 msgid "Rufin's volume sets this device's own level."
@@ -5786,6 +6203,11 @@ msgstr ""
 msgid "Scrobble plays"
 msgstr "Çalmaları scrobble et"
 
+#, fuzzy
+#| msgid "Scrobbling"
+msgid "Scrobbler"
+msgstr "Scrobbling"
+
 msgid "Scrobbling"
 msgstr "Scrobbling"
 
@@ -5833,6 +6255,11 @@ msgstr "Çalma listelerinde ara"
 
 msgid "Search playlists..."
 msgstr ""
+
+#, fuzzy
+#| msgid "Search Again"
+msgid "Search plugins"
+msgstr "Tekrar Ara"
 
 msgid "Search preferences"
 msgstr "Tercihlerde ara"
@@ -5976,11 +6403,13 @@ msgstr "Sunucu Adresi Geçersiz Kılma"
 msgid "Server Address"
 msgstr "Sunucu Adresi"
 
+#, fuzzy
+#| msgid "Open Folder"
+msgid "Server Folder"
+msgstr "Klasörü Aç"
+
 msgid "Server Library"
 msgstr "Sunucu Kitaplığı"
-
-msgid "Server Prefix"
-msgstr "Sunucu Öneki"
 
 msgid "Server Sample"
 msgstr "Sunucu Örneği"
@@ -5999,9 +6428,6 @@ msgstr "Sunucu keşfi başarısız: {error}"
 
 msgid "Server is unreachable"
 msgstr "Sunucuya ulaşılamıyor"
-
-msgid "Server prefix doesn't match"
-msgstr "Sunucu öneki eşleşmiyor"
 
 #, fuzzy
 #| msgid "Override server recommendations"
@@ -6041,6 +6467,11 @@ msgid "Set {count} play count."
 msgid_plural "Set {count} play counts."
 msgstr[0] "{count} çalma sayısı ayarla."
 msgstr[1] "{count} çalma sayıları ayarla."
+
+#, fuzzy
+#| msgid "Selected"
+msgid "Set"
+msgstr "Seçildi"
 
 msgid "Settings and sources"
 msgstr "Ayarlar ve kaynaklar"
@@ -6120,6 +6551,12 @@ msgstr "Sağ kenar çubuğunu göster/gizle"
 
 msgid "Show lyrics"
 msgstr "Şarkı sözlerini göster"
+
+msgid "Show only downloads and send nothing"
+msgstr ""
+
+msgid "Show only downloads until it answers"
+msgstr ""
 
 msgid "Show paused status"
 msgstr "Duraklatıldı durumunu göster"
@@ -6245,14 +6682,16 @@ msgstr "Oturum açılıyor..."
 msgid "Silence before playback, for receivers slow to lock"
 msgstr ""
 
+#, fuzzy
+#| msgid "Similar artists from ListenBrainz"
+msgid "Similar artists for Radio and Auto DJ"
+msgstr "ListenBrainz benzer sanatçılar"
+
 msgid "Similar artists from ListenBrainz"
 msgstr "ListenBrainz benzer sanatçılar"
 
 msgid "Similar artists"
 msgstr "Benzer sanatçılar"
-
-msgid "SimpMusic"
-msgstr "SimpMusic"
 
 msgid "Single"
 msgstr "Tekli"
@@ -6320,6 +6759,9 @@ msgstr "Akıllı çalma listeleri"
 
 msgid "Smart playlists"
 msgstr "Akıllı çalma listeleri"
+
+msgid "Social"
+msgstr ""
 
 msgid "Soft spectrum"
 msgstr "Yumuşak spektrum"
@@ -6402,6 +6844,11 @@ msgstr "Film müzikleri"
 msgid "Source Settings"
 msgstr ""
 
+#, fuzzy
+#| msgid "Source type"
+msgid "Source code"
+msgstr "Kaynak türü"
+
 msgid "Source is no longer available"
 msgstr "Kaynak artık kullanılamıyor"
 
@@ -6471,8 +6918,14 @@ msgstr "Başlatılıyor..."
 msgid "Static"
 msgstr "Statik"
 
+msgid "Station search in Add Station"
+msgstr ""
+
 msgid "Stations are saved on {saved_on}."
 msgstr "İstasyonlar {saved_on} üzerinde kaydedilir."
+
+msgid "Stations on the Radio page"
+msgstr ""
 
 msgid "Stations"
 msgstr "İstasyonlar"
@@ -6494,6 +6947,9 @@ msgstr "Birlikte dinlemek için yansıtmayı durdurun"
 
 msgid "Stop"
 msgstr "Durdur"
+
+msgid "Stopped: {why}"
+msgstr ""
 
 msgid "Storage"
 msgstr "Depolama"
@@ -6521,6 +6977,14 @@ msgstr "Stüdyolar"
 
 msgid "Style"
 msgstr "Stil"
+
+#, fuzzy
+#| msgid "Sort name"
+msgid "Submit {name}"
+msgstr "Sıralama adı"
+
+msgid "Submit"
+msgstr ""
 
 #, fuzzy
 #| msgid "Disc subtitle"
@@ -6584,9 +7048,6 @@ msgstr "Eşzamanlı ve düz şarkı sözleri"
 msgid "Synced lyrics"
 msgstr "Eşzamanlı şarkı sözleri"
 
-msgid "Synced lyrics, some word by word"
-msgstr "Eşzamanlı şarkı sözleri, bazıları kelime kelime"
-
 msgid "System default"
 msgstr "Sistem varsayılanı"
 
@@ -6600,6 +7061,9 @@ msgid "System"
 msgstr "Sistem"
 
 msgid "Tab"
+msgstr ""
+
+msgid "Tag lookup in the metadata review"
 msgstr ""
 
 msgid "Tags"
@@ -6635,6 +7099,16 @@ msgstr "Bağlantıyı test et"
 #| msgid "Test connection"
 msgid "Test tone"
 msgstr "Bağlantıyı test et"
+
+#, fuzzy
+#| msgid "New file"
+msgid "Text file"
+msgstr "Yeni dosya"
+
+#, fuzzy
+#| msgid "Image files"
+msgid "Text files"
+msgstr "Görsel dosyaları"
 
 msgid "Text"
 msgstr "Metin"
@@ -6723,13 +7197,21 @@ msgstr ""
 msgid "There is no playback to continue"
 msgstr ""
 
+msgid "There is no plugin {id}"
+msgstr ""
+
+#, fuzzy
+#| msgid "Saves lyrics to your source"
+msgid "There is no such source"
+msgstr "Şarkı sözlerini kaynağınıza kaydeder"
+
 msgid "These emoji match"
 msgstr "Bu emojiler eşleşiyor"
 
 msgid "They go at the end of the queue."
 msgstr ""
 
-msgid "This browser can't play Rufin's stream"
+msgid "This browser can't play Musid's stream"
 msgstr ""
 
 msgid "This browser"
@@ -6785,6 +7267,23 @@ msgid "This playlist only accepts {source} tracks"
 msgstr "Bu çalma listesi yalnızca {source} parçalarını kabul eder"
 
 #, fuzzy
+#| msgid "This device is not signed in"
+msgid "This plugin has no sign-in"
+msgstr "Bu cihazda oturum açılmamış"
+
+msgid "This plugin has no such action"
+msgstr ""
+
+msgid "This plugin has no such button"
+msgstr ""
+
+msgid "This plugin has no such setting"
+msgstr ""
+
+msgid "This plugin is off"
+msgstr ""
+
+#, fuzzy
 #| msgid "This invite is no longer valid"
 msgid "This queue is no longer kept"
 msgstr "Bu davet artık geçerli değil"
@@ -6801,6 +7300,9 @@ msgstr ""
 
 msgid "This source cannot edit this field"
 msgstr "Bu kaynak bu alanı düzenleyemez"
+
+msgid "This source is added already"
+msgstr ""
 
 msgid "This time last year"
 msgstr "Geçen yıl bu zamanlar"
@@ -6983,6 +7485,9 @@ msgstr ""
 "Aramaları, scrobbling'i, çalma raporlamayı ve güncelleme kontrollerini "
 "kapatır"
 
+msgid "Turns on by itself when the server doesn't answer"
+msgstr ""
+
 #, fuzzy
 #| msgid "Any time"
 msgid "Type a time"
@@ -7044,6 +7549,11 @@ msgstr "Başlıksız"
 
 msgid "Up next"
 msgstr ""
+
+#, fuzzy
+#| msgid "Open automatically"
+msgid "Update automatically"
+msgstr "Otomatik aç"
 
 msgid "Update check interval"
 msgstr "Güncelleme kontrol aralığı"
@@ -7147,6 +7657,9 @@ msgstr "Kullanıcı adı"
 msgid "Uses available karaoke lyrics or fetches them from the internet"
 msgstr "Mevcut karaoke şarkı sözlerini kullanır veya internetten getirir"
 
+msgid "Value"
+msgstr ""
+
 msgid "Values are written as they change"
 msgstr ""
 
@@ -7158,6 +7671,17 @@ msgstr "Sunucu sertifikasını doğrula"
 
 msgid "Version History"
 msgstr "Sürüm Geçmişi"
+
+msgid "Version {version} asks for more access"
+msgstr ""
+
+#, fuzzy
+#| msgid "New release is available"
+msgid "Version {version} is available"
+msgstr "Yeni sürüm mevcut"
+
+msgid "Version {version} needs a newer Rufin."
+msgstr ""
 
 msgid "Via relay"
 msgstr "Aktarma yoluyla"
@@ -7244,6 +7768,11 @@ msgstr "Dalga biçimleri"
 msgid "WeChat QR"
 msgstr ""
 
+#, fuzzy
+#| msgid "Next page"
+msgid "Web page"
+msgstr "Sonraki sayfa"
+
 msgid "WebDAV / Nextcloud"
 msgstr "WebDAV / Nextcloud"
 
@@ -7274,11 +7803,22 @@ msgstr "Rufin'e Hoş Geldiniz"
 msgid "What Auto DJ and radio pick"
 msgstr "Auto DJ ve radyo seçimi nedir"
 
+msgid "What it adds"
+msgstr ""
+
+msgid "What it may reach"
+msgstr ""
+
 msgid "What plays and what comes next"
 msgstr ""
 
 msgid "When Rufin starts"
 msgstr ""
+
+#, fuzzy
+#| msgid "Enter a server address and API key"
+msgid "When the server doesn’t answer"
+msgstr "Bir sunucu adresi ve API anahtarı girin"
 
 msgid "Where are your devices?"
 msgstr "Cihazlarınız nerede?"
@@ -7327,6 +7867,16 @@ msgid "Write Stored Values to Files?"
 msgstr "Puanlar dosyalara yazılsın mı?"
 
 #, fuzzy
+#| msgid "Remove image"
+msgid "Write cover image"
+msgstr "Görseli kaldır"
+
+#, fuzzy
+#| msgid "Write to Files"
+msgid "Write now playing files"
+msgstr "Dosyalara yaz"
+
+#, fuzzy
 #| msgid "Write to Files"
 msgid "Write stored values"
 msgstr "Dosyalara yaz"
@@ -7343,6 +7893,10 @@ msgstr "Dosyalara yaz"
 msgid "Write"
 msgstr "Favori"
 
+msgid ""
+"Writes what plays into files that streaming software such as OBS can show"
+msgstr ""
+
 msgid "Year"
 msgstr "Yıl"
 
@@ -7357,6 +7911,9 @@ msgstr "Sarı"
 
 msgid "Yes"
 msgstr "Evet"
+
+msgid "You can close this page and return to Rufin."
+msgstr ""
 
 msgid "You have {have} of {songs} songs"
 msgstr "{songs} şarkıdan {have} tanesine sahipsiniz"
@@ -7389,8 +7946,23 @@ msgstr ""
 msgid "Your desktop asks which keys to use"
 msgstr ""
 
+#, fuzzy
+#| msgid "Favorites and ratings"
+msgid "Your favorites and ratings"
+msgstr "Favoriler ve puanlamalar"
+
 msgid "Your library is ready"
 msgstr "Kitaplığınız hazır"
+
+#, fuzzy
+#| msgid "Your library is ready"
+msgid "Your library"
+msgstr "Kitaplığınız hazır"
+
+#, fuzzy
+#| msgid "Export your listening history in Rufin"
+msgid "Your listening history"
+msgstr "Dinleme geçmişinizi Rufin'de dışa aktarın"
 
 msgid "Your music belongs here"
 msgstr "Müziğiniz buraya ait"
@@ -7403,6 +7975,11 @@ msgstr "Adınız"
 
 msgid "Your own relay"
 msgstr "Kendi aktarıcınız"
+
+#, fuzzy
+#| msgid "Smart playlists"
+msgid "Your playlists"
+msgstr "Akıllı çalma listeleri"
 
 msgid "Your queue is empty."
 msgstr "Kuyruğunuz boş."
@@ -7476,6 +8053,9 @@ msgstr "hariç tutar"
 msgid "fanart.tv key"
 msgstr "fanart.tv anahtarı"
 
+msgid "h"
+msgstr ""
+
 msgid "in the last"
 msgstr "son"
 
@@ -7496,6 +8076,14 @@ msgstr ""
 
 msgid "is"
 msgstr "şudur"
+
+msgid "its folder holds no license file"
+msgstr ""
+
+#, fuzzy
+#| msgid "+5 min"
+msgid "min"
+msgstr "+5 dk"
 
 #, fuzzy
 #| msgid "1 month"
@@ -7526,9 +8114,17 @@ msgid "range"
 msgstr "aralık"
 
 #, fuzzy
+#| msgid "is"
+msgid "s"
+msgstr "şudur"
+
+#, fuzzy
 #| msgid "Restart now"
 msgid "starts with"
 msgstr "Şimdi yeniden başlat"
+
+msgid "the id {id} is listed already, from {repository}"
+msgstr ""
 
 msgid "to"
 msgstr "ile"
@@ -7714,6 +8310,11 @@ msgstr "{filter}: {value}"
 msgid "{first} and {last}"
 msgstr ""
 
+#, fuzzy
+#| msgid "Could not share: {error}"
+msgid "{folder} cannot be read: {error}"
+msgstr "Paylaşılamadı: {error}"
+
 msgid "{key} moved here from “{action}”"
 msgstr ""
 
@@ -7728,6 +8329,9 @@ msgstr "{name}, {count} şarkı ekledi"
 
 msgid "{name} added {title}"
 msgstr "{name}, {title} ekledi"
+
+msgid "{name} is installed from {source} already. Remove it first."
+msgstr ""
 
 #, fuzzy
 #| msgid "{name}'s room"
@@ -7755,6 +8359,9 @@ msgstr "{name}, {count} şarkı ekledi"
 msgid "{name} will need to sign in again."
 msgstr "{name} adlı cihazın yeniden oturum açması gerekecek."
 
+msgid "{name} {version} asks for more"
+msgstr ""
+
 #, fuzzy
 #| msgid "{name}'s room"
 msgid "{name}'s menu"
@@ -7774,12 +8381,30 @@ msgid "{n} lines have no time yet"
 msgstr ""
 
 #, fuzzy
+#| msgid "Nothing in this folder"
+msgid "{path} is not in any folder"
+msgstr "Bu klasörde hiçbir şey yok"
+
+msgid "{path} is not in {folder}"
+msgstr ""
+
+#, fuzzy
 #| msgid "{shown} of {total} shown"
 msgid "{position} of {total}"
 msgstr "{total} içinden {shown} gösteriliyor"
 
 msgid "{room} can't be reached right now"
 msgstr ""
+
+#, fuzzy
+#| msgid "Server prefix doesn't match"
+msgid "{server} doesn't answer"
+msgstr "Sunucu öneki eşleşmiyor"
+
+msgid "{server} kept only the {count} song around the current one"
+msgid_plural "{server} kept only the {count} songs around the current one"
+msgstr[0] ""
+msgstr[1] ""
 
 #, fuzzy
 #| msgid "Ends around {time}"

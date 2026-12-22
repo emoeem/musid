@@ -12,8 +12,9 @@ rooms or keyring. The first start makes it and later starts and stops keep it, w
 set up; `start --fresh` makes a new one. Without a development profile a run starts empty.
 
 Of the host's sound cards the app sees only the kernel's loopback card, when it is loaded
-(`modprobe snd-aloop`): the one output it can hold for bit-perfect playback. What it plays there is
-heard nowhere; scripts/loopback-capture.py records it and compares it with the file.
+(`modprobe snd-aloop`): the one output it can hold for bit-perfect playback, and a digital one that
+takes Dolby and DTS as IEC 61937 bursts once its receiver formats are set. What it plays there is
+heard nowhere; scripts/loopback-capture.py records it and compares it with the files.
 
 With the development container set up (`just container setup`), the build and the run happen in it;
 then `shot` and `film` write only inside the checkout (.local/tmp, say). Otherwise the host needs
@@ -219,6 +220,7 @@ def set_up(profile, args, size, web_port):
         "discord": {"enabled": False},
         "metadata": {"external_lookups": False, "download_artwork_automatically": False},
         "lyrics": {"external": False, "download_automatically": False},
+        "plugins": {"update_automatically": False},
         "privacy": {"secret_storage": "config-file"},
         "web_controller": {"enabled": web_port is not None, "address": "127.0.0.1", "port": web_port or 0},
         # The copy's sources are the real music files: a run never writes tags into them, and
@@ -251,6 +253,22 @@ def set_up(profile, args, size, web_port):
         "monitor.bluez-midi = disabled, monitor.v4l2 = disabled, monitor.libcamera = disabled } }\n"
         'monitor.alsa.rules = [ { matches = [ { device.name = "!alsa_card.platform-snd_aloop.0" } ]'
         " actions = { update-props = { device.disabled = true } } } ]\n")
+    # alsa-lib's configuration for the loopback card names no iec958 device, so Rufin would decode Dolby
+    # and DTS for it. This one makes it a digital output too, as a receiver's S/PDIF input is: Rufin
+    # sends it IEC 61937 bursts once the output's receiver formats are set. The run has no other card,
+    # and the loopback no channel status to set, so the AES arguments are taken and go unused.
+    (profile / "home/.asoundrc").write_text(
+        "pcm.!iec958 {\n"
+        "\t@args [ CARD DEV AES0 AES1 AES2 AES3 ]\n"
+        "\t@args.CARD { type string default 0 }\n"
+        "\t@args.DEV { type integer default 0 }\n"
+        "\t@args.AES0 { type integer default 0x04 }\n"
+        "\t@args.AES1 { type integer default 0x82 }\n"
+        "\t@args.AES2 { type integer default 0x00 }\n"
+        "\t@args.AES3 { type integer default 0x02 }\n"
+        "\ttype hw\n\tcard $CARD\n\tdevice $DEV\n"
+        '\thint { show on description "Loopback as IEC958" device $DEV }\n'
+        "}\n")
     # Text only, pixels unchanged: Windows at 125-175% before GTK 4.26, or GNOME's Large Text.
     gtk = profile / "config/gtk-4.0/settings.ini"
     if args.text_scale:
@@ -734,7 +752,7 @@ def serve(folder):
                     reply = {"ok": False, "out": str(error)}
             self.wfile.write(json.dumps(reply).encode() + b"\n")
 
-    server = socketserver.UnixStreamServer(str(folder / "ctl.sock"), Control)
+    server = control_socket(folder, lambda path: socketserver.UnixStreamServer(path, Control))
     (folder / "ready").write_text("")
     server.serve_forever()
 
@@ -742,11 +760,21 @@ def serve(folder):
 # ---------------------------------------------------------------- the CLI
 
 
+def control_socket(folder, use):
+    """Socket paths are limited to 108 bytes, which a deep checkout's run folder exceeds; the
+    folder's descriptor names it in a few."""
+    descriptor = os.open(folder, os.O_PATH)
+    try:
+        return use(f"/proc/self/fd/{descriptor}/ctl.sock")
+    finally:
+        os.close(descriptor)
+
+
 def request(folder, **body):
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(150)
         try:
-            connection.connect(str(folder / "ctl.sock"))
+            control_socket(folder, connection.connect)
         except OSError:
             sys.exit(f"no run in {folder}; start one")
         connection.sendall(json.dumps(body).encode() + b"\n")

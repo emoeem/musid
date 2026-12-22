@@ -320,6 +320,7 @@ internal fun LibraryScreen(model: RufinConnection, preferences: PreferencesConne
     val settingsRoot = browse.section == AppSection.More && (moreDestination == MoreDestination.Root || settingsPanes)
     LaunchedEffect(settingsRoot) { if (!settingsRoot) settingsSearching = false }
     var integration by rememberSaveable { mutableStateOf<IntegrationPage?>(null) }
+    var plugin by rememberSaveable { mutableStateOf<String?>(null) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     // Closes once the page the drawer picked has composed, so building that page never uses up the slide.
@@ -614,6 +615,7 @@ internal fun LibraryScreen(model: RufinConnection, preferences: PreferencesConne
             ShortcutAction.TOGGLE_PRIVATE_MODE -> preferences.applicationSettings?.let { state ->
                 preferences.changePreference { setPrivateMode(!state.privateMode) }
             }
+            ShortcutAction.TOGGLE_OFFLINE -> model.runAction { model.sourceOwner?.setOfflineShown(model.sources?.offline?.on != true) }
             ShortcutAction.PREFERENCES -> { fullPlayer = false; openMore(MoreDestination.Root) }
             ShortcutAction.TROUBLESHOOTING -> { fullPlayer = false; openMore(MoreDestination.Logs) }
             else -> {}
@@ -664,7 +666,8 @@ internal fun LibraryScreen(model: RufinConnection, preferences: PreferencesConne
         onDispose { model.keys = null }
     }
     val middleClick = remember(browse) { { item: BrowseItem -> browse.middleClick(item) } }
-    CompositionLocalProvider(LocalOpenSettings provides openSettings, app.rufin.rufin.browse.LocalMiddleClick provides middleClick) {
+    CompositionLocalProvider(LocalOpenSettings provides openSettings, app.rufin.rufin.browse.LocalMiddleClick provides middleClick,
+        app.rufin.rufin.browse.LocalOfflineEmpty provides model.sources?.offline?.empty.orEmpty()) {
     BrowseGestureSettings(preferences.swipeLeft, preferences.swipeRight, browse, { playlist = it }, { item, share -> sharing = item to share }) {
     // A D-pad or a keyboard moves into the sidebar as it opens and out of it as it closes; touch focuses nothing.
     val drawerFocus = remember { FocusRequester() }
@@ -755,7 +758,11 @@ internal fun LibraryScreen(model: RufinConnection, preferences: PreferencesConne
         val moreBar: @Composable (MoreDestination) -> Unit = { page ->
             // Beside the list a page needs no way back to it, nor the sidebar's ☰.
             val beside = settingsSplit && page != MoreDestination.Root
-            ShellTopBar(browse, page, if (page == MoreDestination.Integration) integration?.name.orEmpty() else translate(page.title),
+            ShellTopBar(browse, page, when (page) {
+                    MoreDestination.Integration -> integration?.name.orEmpty()
+                    MoreDestination.Plugin -> preferences.plugins.page?.plugins?.find { it.id == plugin }?.name.orEmpty()
+                    else -> translate(page.title)
+                },
                 rootRoute?.title, searchExpanded, searchFocus, tabs && !beside,
                 underLibrary || browse.section == AppSection.More && page != MoreDestination.Root &&
                     (releaseOpened || moreStack.size > if (beside) 2 else 1), !split,
@@ -953,6 +960,10 @@ internal fun LibraryScreen(model: RufinConnection, preferences: PreferencesConne
                                 integration, { page ->
                                     integration = page
                                     if (moreDestination != MoreDestination.Integration) moreStack = moreStack + MoreDestination.Integration
+                                },
+                                plugin, { id ->
+                                    plugin = id
+                                    moreStack = moreStack + MoreDestination.Plugin
                                 }, { if (moreStack.size > 1) moreStack = moreStack.dropLast(1) },
                                 onAddSource = { editSourceId = null; sources = true }, onEditSource = { editSourceId = it; sources = true },
                                 onOpen = onOpen, onOutput = { outputs = true }, navigationDepth = moreStack.size, wideKeys = wideLayout, highlight = settingsHighlight,
@@ -1426,7 +1437,7 @@ private fun OverlayBar(color: Color, inset: Boolean = true, onBand: Boolean = fa
 }
 
 /** The phone's bottom: the mini player over the tabs and Actions, or, scrolled down, one row of a tab
- *  circle, the mini player and a Search circle. While the Actions panel is open its button is the marked one. */
+ *  circle, the mini player and an Actions circle. While the Actions panel is open its button is the marked one. */
 @Composable
 private fun PhoneDock(tab: ShellTab?, docked: Boolean, hasMedia: Boolean, player: PlayerConnection, panel: ActionsState,
     onTab: (ShellTab) -> Unit, onUnfold: () -> Unit, onPlayer: () -> Unit, onOutput: () -> Unit,
@@ -1439,9 +1450,9 @@ private fun PhoneDock(tab: ShellTab?, docked: Boolean, hasMedia: Boolean, player
     }) { folded ->
         if (folded) Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DockCircle((tab ?: ShellTab.Home).icon, "Show tabs", onUnfold)
+            DockCircle("Show tabs", onUnfold) { RufinIcon((tab ?: ShellTab.Home).icon, null, Modifier.size(24.dp)) }
             Box(Modifier.weight(1f)) { if (hasMedia) MiniPlayer(player, onPlayer, onOutput, Modifier, compact = true, onReveal = onReveal, onRevealEnd = onRevealEnd) }
-            DockCircle(ShellTab.Search.icon, "Search", { onTab(ShellTab.Search) })
+            DockCircle("Actions", { panel.open = !panel.open }, Modifier.focusRequester(panel.button)) { ActionsIcon(panel) }
         } else Column(Modifier.fillMaxWidth()) {
             if (hasMedia) MiniPlayer(player, onPlayer, onOutput, onReveal = onReveal, onRevealEnd = onRevealEnd)
             // A slimmer bar than Material's 80 dp.
@@ -1465,10 +1476,11 @@ private fun PhoneDock(tab: ShellTab?, docked: Boolean, hasMedia: Boolean, player
 }
 
 @Composable
-private fun DockCircle(icon: String, label: String, onClick: () -> Unit) {
-    Surface(onClick, Modifier.size(56.dp), shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shadowElevation = 6.dp) {
-        Box(contentAlignment = Alignment.Center) { RufinIcon(icon, translate(label), Modifier.size(24.dp)) }
+private fun DockCircle(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, icon: @Composable () -> Unit) {
+    val description = translate(label)
+    Surface(onClick, modifier.size(56.dp).semantics { contentDescription = description }, shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 6.dp) {
+        Box(contentAlignment = Alignment.Center) { icon() }
     }
 }
 

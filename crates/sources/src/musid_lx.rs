@@ -23,9 +23,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use md5_digest::{Digest, Md5};
-use musid_dli::{
-    AudioFormat, LyricDocument, LyricFormat, LyricLine, StreamInfo, StreamQuality, Track,
-};
+use musid_dli::{AudioFormat, LyricDocument, LyricFormat, StreamInfo, StreamQuality, Track};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1020,6 +1018,7 @@ struct LxNodeEngine {
 
 impl LxNodeEngine {
     fn spawn(script_path: &Path, runtime_dir: &Path) -> Result<Self, String> {
+        crate::offline::check().map_err(|error| error.to_string())?;
         let caps = node_capabilities();
         if !caps.available {
             return Err(
@@ -1822,6 +1821,8 @@ impl LxSourceManager {
         let target_path = self.script_path(&id);
         let runtime_dir = self.runtime_dir.clone();
         let probed = tokio::task::spawn_blocking(move || {
+            // A script can call its HTTP API during initialization.
+            crate::offline::check()?;
             stage_and_probe(
                 &scripts_dir,
                 &target_path,
@@ -1998,6 +1999,7 @@ impl LxSourceManager {
         }
         let url = script_url(trimmed)?;
         let public_only = importer == Importer::RemoteClient;
+        crate::offline::check()?;
         let code = self.download_script(url, public_only).await?;
         if public_only {
             self.install_remote_script(trimmed.to_owned(), code).await
@@ -2023,9 +2025,13 @@ impl LxSourceManager {
         let mut current = url;
         let mut redirects = 0;
         loop {
+            crate::offline::check()?;
             if public_only {
                 ensure_public_url(&current).await?;
             }
+            // The offline setting may change during DNS resolution. Check again immediately
+            // before sending this redirect hop.
+            crate::offline::check()?;
             let response =
                 client.get(current.clone()).send().await.map_err(|e| {
                     SourceError::Network(format!("failed to download LX script: {e}"))
@@ -2115,13 +2121,12 @@ impl LxSourceManager {
                     .into(),
             ));
         }
+        if importer == Importer::RemoteClient {
+            return Err(SourceError::InvalidConfig(
+                "this script was not imported from a public URL; reload it in the app".into(),
+            ));
+        }
         if let Some(local) = resolve_local_input_path(&origin) {
-            if importer == Importer::RemoteClient {
-                return Err(SourceError::InvalidConfig(
-                    "this script was imported from a file on this machine; reload it in the app"
-                        .into(),
-                ));
-            }
             return self.import_file(&local).await;
         }
         let cached_path = self.script_path(script_id);
@@ -2841,35 +2846,29 @@ fn parse_lx_lyric_document(result: &Value) -> Option<LyricDocument> {
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .map(str::to_owned);
-    Some(LyricDocument {
-        format: LyricFormat::Lrc,
-        lines: parse_lrc_lines(original),
-        original: original.to_owned(),
-        translation,
-        romanization,
-    })
-}
-
-fn parse_lrc_lines(raw: &str) -> Vec<LyricLine> {
-    raw.lines()
-        .filter_map(|line| {
-            let end = line.find(']')?;
-            let tag = line.get(1..end)?;
-            let (m, s) = tag.split_once(':')?;
-            let minutes: u64 = m.parse().ok()?;
-            let seconds: f64 = s.parse().ok()?;
-            Some(LyricLine {
-                start_ms: minutes
-                    .saturating_mul(60_000)
-                    .saturating_add((seconds * 1000.0) as u64),
-                end_ms: None,
-                text: line.get(end + 1..)?.to_owned(),
-                translations: BTreeMap::new(),
-                romanization: None,
-                words: Vec::new(),
-            })
-        })
-        .collect()
+    let mut document =
+        musid_dli::lyrics::parse_document(original).unwrap_or_else(|_| LyricDocument {
+            format: LyricFormat::Unknown,
+            lines: Vec::new(),
+            original: original.to_owned(),
+            translation: None,
+            romanization: None,
+        });
+    // A malformed optional layer must not hide otherwise usable source lyrics.
+    let translation_document = translation
+        .as_deref()
+        .and_then(|text| musid_dli::lyrics::parse_document(text).ok());
+    let romanization_document = romanization
+        .as_deref()
+        .and_then(|text| musid_dli::lyrics::parse_document(text).ok());
+    document.materialize_layers(
+        translation_document.as_ref(),
+        romanization_document.as_ref(),
+        musid_dli::lyrics::LAYER_ALIGNMENT_TOLERANCE_MS,
+    );
+    document.translation = translation;
+    document.romanization = romanization;
+    Some(document)
 }
 
 #[cfg(test)]
@@ -2877,6 +2876,55 @@ mod tests {
     use super::*;
     use futures_util::stream;
     use musid_dli::TrackId;
+
+    #[test]
+    fn lx_lyrics_preserve_repeated_timestamps_and_companion_payloads() {
+        let doc = parse_lx_lyric_document(&json!({"data": {
+            "lyric": "[00:01.00][00:03.00]Chorus",
+            "tlyric": "[00:01.00]副歌",
+            "rlyric": "[00:01.00]Fuge"
+        }}))
+        .expect("lyrics document");
+        let cues: Vec<_> = doc
+            .lines
+            .iter()
+            .map(|line| (line.start_ms, line.text.as_str()))
+            .collect();
+        assert_eq!(cues, [(1000, "Chorus"), (3000, "Chorus")]);
+        assert_eq!(
+            doc.lines[0]
+                .translations
+                .get(musid_dli::models::UNSPECIFIED_LANGUAGE)
+                .map(String::as_str),
+            Some("副歌")
+        );
+        assert_eq!(doc.lines[0].romanization.as_deref(), Some("Fuge"));
+        assert_eq!(doc.translation.as_deref(), Some("[00:01.00]副歌"));
+        assert_eq!(doc.romanization.as_deref(), Some("[00:01.00]Fuge"));
+    }
+
+    #[test]
+    fn lx_plain_lyrics_keep_original_for_display_fallback() {
+        let doc = parse_lx_lyric_document(&json!("First verse\nSecond verse"))
+            .expect("plain lyrics document");
+        assert_eq!(doc.original, "First verse\nSecond verse");
+        assert!(doc.lines.is_empty());
+    }
+
+    #[test]
+    fn lx_malformed_companion_does_not_hide_original_lyrics() {
+        let doc = parse_lx_lyric_document(&json!({"data": {
+            "lyric": "[00:01.00]Keep me",
+            "tlyric": "unsupported companion payload"
+        }}))
+        .expect("original lyrics document");
+        assert_eq!(doc.lines.len(), 1);
+        assert_eq!(doc.lines[0].text, "Keep me");
+        assert_eq!(
+            doc.translation.as_deref(),
+            Some("unsupported companion payload")
+        );
+    }
 
     const WORKING_SCRIPT: &str = "/*!\n * @name Working Source\n * @version 1.0.0\n */\n";
 
@@ -2911,6 +2959,24 @@ mod tests {
     fn install_script_file(manager: &LxSourceManager, id: &str, code: &str) {
         std::fs::create_dir_all(manager.scripts_dir()).expect("scripts dir");
         std::fs::write(manager.script_path(id), code).expect("script file");
+    }
+
+    #[tokio::test]
+    async fn importing_or_probing_a_script_is_blocked_while_offline() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let manager = Arc::new(LxSourceManager::in_dir(temp.path()));
+        let script = temp.path().join("source.js");
+        std::fs::write(&script, WORKING_SCRIPT).expect("source script");
+        crate::offline::set_offline(true);
+        let import = manager.import_file(&script).await;
+        let probe = manager
+            .install_script("offline.js".into(), WORKING_SCRIPT.into())
+            .await;
+        crate::offline::set_offline(false);
+        assert!(import.is_err());
+        assert!(probe.is_err());
+        assert!(manager.manifest.lock().scripts.is_empty());
+        assert!(manager.engines.lock().is_empty());
     }
 
     #[tokio::test]

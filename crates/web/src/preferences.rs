@@ -16,6 +16,30 @@ pub(super) fn routes() -> Router<ProductHandles> {
             get(iroh_relay).post(set_iroh_relay),
         )
         .route("/api/preferences/storage", get(storage).post(clear))
+        .route("/api/now-playing-files", post(now_playing_files))
+}
+
+#[derive(Deserialize)]
+struct NowPlayingTemplate {
+    template: String,
+}
+
+/// What a now playing text file's template holds for what plays now, and the fields it can
+/// name.
+async fn now_playing_files(
+    State(products): State<ProductHandles>,
+    axum::Json(asked): axum::Json<NowPlayingTemplate>,
+) -> axum::Json<Value> {
+    use rufin_core::presence::files;
+    let view = products.playback.updates.current();
+    let transport = view
+        .as_ref()
+        .map(|view| &view.transport)
+        .filter(|transport| transport.current.is_some());
+    axum::Json(json!({
+        "text": transport.map(|transport| files::render(&asked.template, Some(transport))),
+        "fields": files::FIELDS.map(|(field, title)| json!({"field": field, "title": localization::tr(title)})),
+    }))
 }
 
 async fn iroh_relay(
@@ -100,6 +124,11 @@ const SETTINGS: &[&str] = &[
     "/discord_links",
     "/discord_show_paused",
     "/discord_show_as_listening",
+    "/now_playing_files/enabled",
+    "/now_playing_files/folder",
+    "/now_playing_files/texts",
+    "/now_playing_files/cover",
+    "/now_playing_files/cover_name",
     "/external_site_links/enabled",
     "/external_site_links/lastfm",
     "/external_site_links/musicbrainz",
@@ -154,6 +183,8 @@ const SETTINGS: &[&str] = &[
     "/download_lyrics_automatically",
     "/copy_lyrics_to_downloads",
     "/private_mode",
+    "/offline",
+    "/offline_when_unreachable",
     "/cast_proxy_enabled",
     "/cast_network_interface",
     "/type_to_search_enabled",
@@ -277,14 +308,17 @@ async fn values(products: &ProductHandles) -> Result<Value, Error> {
         }),
         "sections": products.settings.search_section_rows().into_iter().map(|row| json!({"section": row.section, "title": localization::tr(&row.title), "icon": rufin_core::settings::presentation::search_section_icon(row.section), "visible": row.visible, "can_toggle": row.can_toggle})).collect::<Vec<_>>(),
     });
-    let lyrics_providers = rufin_core::settings::ExternalLyricsProvider::all()
-        .into_iter()
-        .map(|provider| provider_json(json!(provider.key()), localization::tr(provider.title())))
-        .collect::<Vec<_>>();
+    // Each provider order lists Rufin's own providers and the ones plugins add.
+    let rows = |rows: Vec<rufin_core::plugins::ProviderRow>| {
+        (rows.into_iter())
+            .map(|row| json!({"key": row.id, "title": row.title, "subtitle": row.subtitle}))
+            .collect::<Vec<_>>()
+    };
+    let plugins = &products.plugins;
     let providers = json!({
-        "/cover_providers": rufin_core::settings::CoverProvider::all().into_iter().map(|provider| provider_json(json!(provider), String::new())).collect::<Vec<_>>(),
-        "/artist_image_providers": rufin_core::settings::ArtistImageProvider::all().into_iter().map(|provider| provider_json(json!(provider), String::new())).collect::<Vec<_>>(),
-        "/external_lyrics_providers": lyrics_providers,
+        "/cover_providers": rows(plugins.cover_provider_rows()),
+        "/artist_image_providers": rows(plugins.artist_image_provider_rows()),
+        "/external_lyrics_providers": rows(plugins.lyrics_provider_rows()),
     });
     // What the playback sliders range over and mark under them, as GTK's scales.
     let ranges = json!({
@@ -317,26 +351,8 @@ fn quick_mix_choice(choice: rufin_core::settings::quick_mix::QuickMixChoice) -> 
     value
 }
 
-/// A provider of an ordered list by its stored key, with its name and what it finds, as GTK's
+/// An artwork provider of an ordered list by its stored key, with its name, as GTK's
 /// Integrations rows show them.
-fn provider_json(key: Value, title: String) -> Value {
-    let (name, subtitle) = match key.as_str().unwrap_or_default() {
-        "musicbrainz" => ("MusicBrainz", String::new()),
-        "fanart" => ("fanart.tv", String::new()),
-        "commons" => ("Wikimedia Commons", String::new()),
-        "lrclib" | "simpmusic" => ("", localization::tr("Synced and plain lyrics")),
-        "netease" => ("", localization::tr("Synced lyrics, some word by word")),
-        "genius" => ("", localization::tr("Plain lyrics")),
-        _ => ("", String::new()),
-    };
-    let title = if title.is_empty() {
-        name.to_owned()
-    } else {
-        title
-    };
-    json!({"key": key, "title": title, "subtitle": subtitle})
-}
-
 /// Every theme GTK's Theme page shows, System first: the colors its preview's shapes take
 /// and the accents it offers. Custom themes are read from the folder each time, so new files show up.
 fn themes(settings: &rufin_core::settings::Settings) -> (Vec<Value>, Vec<String>) {

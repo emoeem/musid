@@ -62,7 +62,39 @@ fn configured_client_builder(
         .timeout(timeouts.request)
 }
 
-pub(crate) fn authenticated_redirect_policy() -> reqwest::redirect::Policy {
+/// Request headers that carry a server's credentials and must not follow a redirect to another
+/// origin. Non-credential headers (such as `Referer` or `User-Agent`) stay because a CDN may
+/// require them for a stream URL.
+const CREDENTIAL_HEADERS: [&str; 11] = [
+    "authorization",
+    "cookie",
+    "cookie2",
+    "proxy-authorization",
+    "www-authenticate",
+    "x-emby-authorization",
+    "x-emby-token",
+    "x-connect-usertoken",
+    "x-plex-token",
+    "x-nd-authorization",
+    "host",
+];
+
+/// Whether a request header carries credentials for its original origin.
+pub fn is_credential_header(name: &str) -> bool {
+    CREDENTIAL_HEADERS
+        .iter()
+        .any(|candidate| name.eq_ignore_ascii_case(candidate))
+}
+
+/// Removes credentials from a request that is about to leave its origin.
+pub fn strip_cross_origin_credentials(headers: &mut reqwest::header::HeaderMap) {
+    for name in CREDENTIAL_HEADERS {
+        headers.remove(name);
+    }
+}
+
+/// Keeps request headers on their original HTTP origin while following same-origin redirects.
+pub fn authenticated_redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         if attempt
             .previous()
@@ -82,7 +114,9 @@ pub(crate) fn build_url_client(
     policy: RemoteHttpPolicy,
 ) -> SourceResult<Client> {
     configured_client_builder(trust_invalid_cert, timeouts)
-        .redirect(reqwest::redirect::Policy::default())
+        // Stop cross-origin redirects so `checked_response_with_media` can strip
+        // provider-specific authentication headers before the anonymous CDN request.
+        .redirect(authenticated_redirect_policy())
         .build()
         .map_err(|error| map_reqwest_error(error, policy))
 }
@@ -329,6 +363,7 @@ async fn checked_response_with_media(
     policy: RemoteHttpPolicy,
     media: Option<(&Client, Duration)>,
 ) -> SourceResult<CheckedResponse> {
+    crate::offline::check()?;
     let (client, request) = request.build_split();
     let mut request = request.map_err(|error| map_reqwest_error(error, policy))?;
     let timeout = media.map(|(_, timeout)| request.timeout().copied().unwrap_or(timeout));
@@ -357,29 +392,17 @@ async fn checked_response_with_media(
                 .get(header::LOCATION)
                 .and_then(|value| std::str::from_utf8(value.as_bytes()).ok())
                 .and_then(|value| response.url().join(value).ok())
-            && next.origin() != response.url().origin()
         {
+            if next.origin() == response.url().origin() {
+                return Ok::<_, SourceError>(response);
+            }
             let Some((anonymous, _)) = media else {
                 return Err(SourceError::Network(
                     "Authenticated request redirected outside the configured server".into(),
                 ));
             };
             // Media may leave the server, but its original credentials must stay there.
-            for name in [
-                "authorization",
-                "cookie",
-                "cookie2",
-                "proxy-authorization",
-                "www-authenticate",
-                "x-emby-authorization",
-                "x-emby-token",
-                "x-connect-usertoken",
-                "x-plex-token",
-                "x-nd-authorization",
-                "host",
-            ] {
-                headers.remove(name);
-            }
+            strip_cross_origin_credentials(&mut headers);
             let remaining = timeout
                 .unwrap()
                 .checked_sub(started.elapsed())
@@ -792,6 +815,58 @@ mod tests {
         assert_eq!(image.content_type.as_deref(), Some("image/jpeg"));
         assert!(large.to_string().contains("test response exceeded"));
         assert!(matches!(not_image, SourceError::Server { status: 200, .. }));
+    }
+
+    #[tokio::test]
+    async fn media_cross_origin_redirect_drops_provider_headers_before_following() {
+        let cdn = MockServer::start().await;
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/audio"))
+            .and(wiremock::matchers::header("X-Emby-Token", "origin-secret"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("Location", format!("{}/audio", cdn.uri())),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/audio"))
+            .respond_with(|request: &wiremock::Request| {
+                assert!(
+                    !request.headers.contains_key("X-Emby-Token"),
+                    "provider credentials must not reach the CDN"
+                );
+                ResponseTemplate::new(200).set_body_string("cdn audio")
+            })
+            .mount(&cdn)
+            .await;
+
+        let client = build_url_client(
+            false,
+            RemoteTimeouts {
+                connect: Duration::from_secs(1),
+                request: Duration::from_secs(5),
+            },
+            POLICY,
+        )
+        .expect("redirect-controlled media client");
+        let anonymous = Client::new();
+        let response = media_response(
+            client
+                .get(format!("{}/audio", server.uri()))
+                .header("X-Emby-Token", "origin-secret"),
+            &anonymous,
+            Duration::from_secs(5),
+            POLICY,
+        )
+        .await
+        .expect("media response");
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.text().await.expect("CDN body"), "cdn audio");
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        assert_eq!(cdn.received_requests().await.unwrap().len(), 1);
     }
 
     #[tokio::test]

@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 
+/** A link's icon. */
 @Composable
 internal fun DetailLinkIcon(iconId: String, modifier: Modifier) {
     val resource = when (iconId) {
@@ -22,5 +23,8 @@ internal fun DetailLinkIcon(iconId: String, modifier: Modifier) {
         else -> null
     }
     if (resource != null) Image(painterResource(resource), null, modifier)
-    else RufinIcon(if (iconId == "app.rufin.rufin-symbolic") "rufin-cover-fallback-symbolic" else iconId, null, modifier)
+    else RufinIcon(when (iconId) {
+        "app.rufin.rufin-symbolic", "app.rufin.rufin.source.musid" -> "rufin-cover-fallback-symbolic"
+        else -> iconId
+    }, null, modifier)
 }

@@ -238,7 +238,7 @@ impl LyricsService {
             Arc::downgrade(&service),
             |service, previous, current| {
                 if previous.ui.lyrics != current.ui.lyrics
-                    || previous.ui.private() != current.ui.private()
+                    || previous.ui.no_third_parties() != current.ui.no_third_parties()
                 {
                     service.settings_changed(previous, current);
                 }
@@ -304,7 +304,10 @@ impl LyricsService {
                     context.playable = current.context.playable.take();
                     let write_check = media_changed.then(|| context.clone());
                     current.context = context;
-                    (media_changed.then(|| current_lyrics(current)), write_check)
+                    (
+                        media_changed.then(|| self.current_lyrics(current)),
+                        write_check,
+                    )
                 } else {
                     cancel_current_work(&mut state);
                     let request = self.next_request.fetch_add(1, Ordering::AcqRel);
@@ -320,7 +323,7 @@ impl LyricsService {
                         subtitle: None,
                         edit: None,
                     };
-                    let event = Some(current_lyrics(&current));
+                    let event = Some(self.current_lyrics(&current));
                     state.current = Some(current);
                     state.search = None;
                     (event, Some(write_check))
@@ -404,7 +407,7 @@ impl LyricsService {
                     return;
                 }
                 current.writable = writable;
-                current_lyrics(current)
+                service.current_lyrics(current)
             };
             service.publish_current(event);
         });
@@ -429,16 +432,16 @@ impl LyricsService {
         let release_reader =
             !settings.preferences.show_furigana && !settings.preferences.show_romanization;
         // Private mode held back the dictionary's download: shown lyrics ask for it again.
-        let dictionary_allowed = !current.ui.private()
+        let dictionary_allowed = !current.ui.no_third_parties()
             && self.dictionary_changed(|status| {
                 (*status == JapaneseDictionaryStatus::Private)
                     .then_some(JapaneseDictionaryStatus::Idle)
             });
         self.apply_settings(
             before,
-            previous.ui.private(),
+            previous.ui.no_third_parties(),
             settings,
-            current.ui.private(),
+            current.ui.no_third_parties(),
         );
         if readings_changed || dictionary_allowed {
             self.refresh_current();
@@ -536,7 +539,7 @@ impl LyricsService {
             let plan = settings
                 .ui
                 .lyrics
-                .automatic_lyrics_plan(settings.ui.private(), &track_id);
+                .automatic_lyrics_plan(settings.ui.no_third_parties(), &track_id);
             self.begin_current(&mut state, &media_id, plan, true, false)
         };
         if let Some(prepared) = prepared {
@@ -593,7 +596,7 @@ impl LyricsService {
             else {
                 return;
             };
-            (current_lyrics(current), current.bundle.clone())
+            (self.current_lyrics(current), current.bundle.clone())
         };
         self.publish_current(event);
         let service = Arc::clone(self);
@@ -623,7 +626,7 @@ impl LyricsService {
         // A radio station has no file, no server and no cache of its own: the song it
         // announces is looked up, and a stream that announces none has no lyrics.
         let live = request.context.media.live.as_ref();
-        if live.is_some_and(|live| live.station == request.context.media.row.track.metadata.title) {
+        if live.is_some_and(|live| !live.announced) {
             if self.matches_current(request.id) {
                 self.finish_current(request.id);
             }
@@ -837,9 +840,14 @@ impl LyricsService {
                         .map(String::as_str),
                 ),
         );
+        let providers = self
+            .source_owner
+            .shared
+            .plugins
+            .lyrics_providers(request.plan.external_providers());
         let document = external_best_lyrics(
             &lookup,
-            request.plan.external_providers(),
+            &providers,
             request.plan.requires_word_timing(),
             request.plan.translations(),
             request.plan.preferred_translation_language(),
@@ -1168,7 +1176,7 @@ impl LyricsService {
                 current.content = content;
                 current.bundle = Some(Arc::clone(&bundle));
                 current.loading &= !complete;
-                let event = current_lyrics(current);
+                let event = service.current_lyrics(current);
                 if complete {
                     state.current_task = None;
                 }
@@ -1189,7 +1197,7 @@ impl LyricsService {
                 return;
             };
             current.loading = false;
-            let event = current_lyrics(current);
+            let event = self.current_lyrics(current);
             state.current_task = None;
             event
         };
@@ -1226,7 +1234,7 @@ impl LyricsService {
                 .ui
                 .lyrics
                 .preferences
-                .external_lyrics_network_allowed(settings.ui.private());
+                .external_lyrics_network_allowed(settings.ui.no_third_parties());
             let providers = if allowed {
                 settings
                     .ui
@@ -1253,6 +1261,11 @@ impl LyricsService {
             if service.state.lock().search != Some(request) {
                 return;
             }
+            let providers = service
+                .source_owner
+                .shared
+                .plugins
+                .lyrics_providers(&providers);
             let result = search_lyrics(&providers, &query.artist_name, &query.track_name).await;
             service.finish_search(request, query, result);
         });
@@ -1282,13 +1295,27 @@ impl LyricsService {
         });
     }
 
+    /// The lyrics of a search result, fetched from its provider where the search did not carry
+    /// them.
+    async fn result_lyrics(
+        &self,
+        result: &LyricsSearchResult,
+    ) -> Result<Option<LyricsBundle>, String> {
+        let providers = self
+            .source_owner
+            .shared
+            .plugins
+            .lyrics_providers(std::slice::from_ref(&result.provider));
+        lyrics_from_search_result(&providers, result).await
+    }
+
     fn preview(self: &Arc<Self>, media_id: CurrentMediaId, result: LyricsSearchResult) {
         let Some((request, picked)) = self.begin_external_document(&media_id, &result) else {
             return;
         };
         let service = Arc::clone(self);
         let _task = self.runtime.spawn(async move {
-            match lyrics_from_search_result(&result).await {
+            match service.result_lyrics(&result).await {
                 Ok(Some(document)) => {
                     service.cache_and_accept(&request, document, picked).await;
                 }
@@ -1309,7 +1336,7 @@ impl LyricsService {
         let service = Arc::clone(self);
         let save_to_source = path.is_none();
         let _task = self.runtime.spawn(async move {
-            let Ok(Some(bundle)) = lyrics_from_search_result(&result).await else {
+            let Ok(Some(bundle)) = service.result_lyrics(&result).await else {
                 service.finish_current(request.id);
                 return;
             };
@@ -1395,7 +1422,7 @@ impl LyricsService {
                 .ui
                 .lyrics
                 .preferences
-                .external_lyrics_network_allowed(settings.ui.private())
+                .external_lyrics_network_allowed(settings.ui.no_third_parties())
                 || !settings
                     .ui
                     .lyrics
@@ -1411,10 +1438,10 @@ impl LyricsService {
                 .filter(|current| &current.context.media.id == media_id)?
                 .context
                 .clone();
-            let plan = settings
-                .ui
-                .lyrics
-                .configured_lyrics_plan(settings.ui.private(), &context.media.id.media_uri);
+            let plan = settings.ui.lyrics.configured_lyrics_plan(
+                settings.ui.no_third_parties(),
+                &context.media.id.media_uri,
+            );
             cancel_current_work(&mut state);
             let current = state.current.as_mut()?;
             current.request = self.next_request.fetch_add(1, Ordering::AcqRel);
@@ -1477,7 +1504,7 @@ impl LyricsService {
         let plan = settings
             .ui
             .lyrics
-            .configured_lyrics_plan(settings.ui.private(), &context.media.id.media_uri);
+            .configured_lyrics_plan(settings.ui.no_third_parties(), &context.media.id.media_uri);
         cancel_current_work(&mut state);
         let current = state.current.as_mut()?;
         current.request = self.next_request.fetch_add(1, Ordering::AcqRel);
@@ -1825,7 +1852,7 @@ impl LyricsHandle {
             )
             .then(|| {
                 // Private mode keeps the download offline; an installed dictionary still loads.
-                if service.settings().ui.private()
+                if service.settings().ui.no_third_parties()
                     && !::lyrics::japanese_dictionary_path(&service.dictionary_directory).is_dir()
                 {
                     JapaneseDictionaryStatus::Private
@@ -1838,10 +1865,7 @@ impl LyricsHandle {
         if started {
             let service = Arc::clone(service);
             self.service.runtime.spawn_blocking(move || {
-                let result = ::lyrics::prepare_dictionary(&service.dictionary_directory, || {
-                    service.dictionary_changed(|_| Some(JapaneseDictionaryStatus::Downloading));
-                });
-                match result {
+                match ::lyrics::prepare_dictionary(&service.dictionary_directory) {
                     Ok(path) => {
                         ::lyrics::release_japanese_reader();
                         service.dictionary_changed(|_| Some(JapaneseDictionaryStatus::Ready(path)));
@@ -2181,17 +2205,60 @@ fn keep_subtitle_file(bundle: &mut LyricsBundle, subtitle_file: Option<String>) 
     }
 }
 
-fn current_lyrics(current: &CurrentDocument) -> CurrentLyrics {
-    if current.loading && current.bundle.is_none() {
-        CurrentLyrics::Loading {
-            media_id: current.context.media.id.clone(),
+impl LyricsService {
+    fn current_lyrics(&self, current: &CurrentDocument) -> CurrentLyrics {
+        if current.loading && current.bundle.is_none() {
+            CurrentLyrics::Loading {
+                media_id: current.context.media.id.clone(),
+            }
+        } else {
+            CurrentLyrics::Ready {
+                media_id: current.context.media.id.clone(),
+                content: current.content.clone(),
+                origin: current.bundle.as_ref().map(|bundle| bundle.origin.clone()),
+                credit: self.lyrics_credit(current),
+            }
         }
-    } else {
-        CurrentLyrics::Ready {
-            media_id: current.context.media.id.clone(),
-            content: current.content.clone(),
-            origin: current.bundle.as_ref().map(|bundle| bundle.origin),
-        }
+    }
+
+    /// The line after the lyrics that names who gave them: a lyrics provider, or the server or
+    /// music service that keeps them. Lyrics from the files themselves name nobody, and nor do
+    /// a provider's whose plugin is off or gone, which nothing names any more.
+    fn lyrics_credit(&self, current: &CurrentDocument) -> Option<String> {
+        let Some(CurrentLyricsContent::Document { .. }) = current.content else {
+            return None;
+        };
+        let name = match &current.bundle.as_ref()?.origin {
+            LyricsOrigin::External(provider) => self
+                .source_owner
+                .shared
+                .plugins
+                .lyrics_providers(std::slice::from_ref(provider))
+                .first()?
+                .name()
+                .to_owned(),
+            LyricsOrigin::Native => {
+                let source = library::source_entity_parts(&current.context.media.id.media_uri)
+                    .map(|(source, _, _)| source)
+                    .or_else(|| current.context.playable.as_ref()?.source_id.clone())?;
+                let stored = self.settings();
+                let configuration = &(stored.sources.configured.iter())
+                    .chain(&stored.sources.integrations)
+                    .find(|configured| configured.configuration.source_id == source)?
+                    .configuration;
+                match configuration.source_kind()? {
+                    library::SourceKind::Service => configuration.name.clone(),
+                    kind if kind.file_library() || kind == library::SourceKind::Peer => {
+                        return None;
+                    }
+                    kind => {
+                        localization::tr(crate::runtime::source::source_kind_title(kind.name())?)
+                    }
+                }
+            }
+            LyricsOrigin::Local => return None,
+        };
+        Some(localization::tr("Lyrics from {source}").replace("{source}", &name))
     }
 }
 
@@ -2296,7 +2363,7 @@ fn cache_write(
     plan: &LyricsPlan,
     document: &LyricsBundle,
 ) -> Result<(String, String, String, String, String, i64), serde_json::Error> {
-    let authority = cache_authority(document.origin);
+    let authority = cache_authority(&document.origin);
     let (role, language, script) = if matches!(document.origin, LyricsOrigin::External(_))
         && plan.translations().wanted()
         && document.has_preferred_translation(&selection_settings(plan))
@@ -2315,7 +2382,7 @@ fn cache_write(
     ))
 }
 
-fn cache_authority(origin: LyricsOrigin) -> &'static str {
+fn cache_authority(origin: &LyricsOrigin) -> &'static str {
     match origin {
         LyricsOrigin::Local | LyricsOrigin::Native => "source",
         LyricsOrigin::External(_) => "external",
@@ -2473,6 +2540,7 @@ mod tests {
                         media_id: actual,
                         content: Some(CurrentLyricsContent::Document { document, .. }),
                         origin: Some(LyricsOrigin::Local),
+                        credit: None,
                     } = current.borrow_and_update().clone()
                         && actual == media_id
                     {
@@ -2500,6 +2568,7 @@ mod tests {
                 roots: vec![directory.path().to_path_buf()],
             },
             "",
+            None,
         )
         .await
         .expect("local source")
@@ -2592,6 +2661,7 @@ mod tests {
                     media_id,
                     content: Some(CurrentLyricsContent::Document { document, .. }),
                     origin: Some(LyricsOrigin::Native),
+                    credit: None,
                 } = current.borrow_and_update().clone()
                     && media_id == cue_media_id
                 {
@@ -2645,9 +2715,9 @@ mod tests {
         for origin in [
             LyricsOrigin::Local,
             LyricsOrigin::Native,
-            LyricsOrigin::External(::lyrics::ExternalLyricsProvider::Lrclib),
+            LyricsOrigin::External(::lyrics::LRCLIB.to_owned()),
         ] {
-            assert!(!acquisition_complete(&bundle(origin, false), &plan));
+            assert!(!acquisition_complete(&bundle(origin.clone(), false), &plan));
             assert!(acquisition_complete(&bundle(origin, true), &plan));
         }
     }
@@ -2672,10 +2742,7 @@ mod tests {
         assert!(
             prefer_fallback(
                 &mut fallback,
-                bundle(
-                    LyricsOrigin::External(::lyrics::ExternalLyricsProvider::Lrclib),
-                    false,
-                ),
+                bundle(LyricsOrigin::External(::lyrics::LRCLIB.to_owned()), false,),
                 &plan,
             )
             .is_none()

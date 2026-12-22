@@ -180,7 +180,11 @@ def merge(lang, overrides):
             o, o_other = find(ours, key)
             b, _ = find(base, key)
             t, t_other = find(theirs, key)
-            if translated(o) and (not translated(b) or o["strs"] != b["strs"]):
+            if translated(o) and (
+                not translated(b)
+                or o["strs"] != b["strs"]
+                or (b["fuzzy"] and not o["fuzzy"])
+            ):
                 entry, source, other = o, "ours", o_other
             elif translated(t):
                 entry, source, other = t, "theirs", t_other

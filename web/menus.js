@@ -521,7 +521,7 @@ async function openPlaylistTransfer(playlist = null) {
     $("playlist-transfer-link-row").hidden =
       playlist.kind === "smart-playlist" || !(await api(`/playlists/file?id=${playlist.id}`)).can_link;
   const sources = await api("/sources");
-  $("playlist-transfer-source").replaceChildren(new Option(tr("Rufin host"), ""), ...sources.sources.filter(source => ["local", "smb", "webdav"].includes(source.kind)).map(source => new Option(source.name, source.id)));
+  $("playlist-transfer-source").replaceChildren(new Option(tr("Musid host"), ""), ...sources.sources.filter(source => ["local", "smb", "webdav"].includes(source.kind)).map(source => new Option(source.name, source.id)));
   $("playlist-transfer-source").value = state.source || "";
   $("playlist-transfer-dialog").showModal();
 }
@@ -613,7 +613,7 @@ function showPlaylistOwner() {
         { source: playlistSource.name },
       )
     : tr(
-        "This is owned by Rufin. It can include entries from all configured sources but it is not synced to remotes.",
+        "This is owned by Musid. It can include entries from all configured sources but it is not synced to remotes.",
       );
   owner.setAttribute("aria-label", owner.title);
 }

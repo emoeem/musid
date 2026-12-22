@@ -193,11 +193,7 @@ impl Shell {
         refresh_current: bool,
     ) {
         let artwork = player.and_then(|player| {
-            player.transport.current.as_ref().and_then(|media| {
-                self.artwork
-                    .current_playback_cached_artwork_path(media, THUMB_COVER_SIZE)
-                    .map(|artwork| artwork.path)
-            })
+            self.cached_cover(player.transport.current.as_ref()?, THUMB_COVER_SIZE)
         });
         self.desktop.notifications.observe(
             player,
@@ -267,12 +263,19 @@ impl Shell {
     }
 
     fn current_art_url(&self, media: &CurrentMedia) -> Option<String> {
-        let artwork = self
-            .artwork
-            .current_playback_cached_artwork_path(media, MEDIA_CONTROLS_ARTWORK_SIZE)?;
-        glib::filename_to_uri(artwork.path, None)
+        let artwork = self.cached_cover(media, MEDIA_CONTROLS_ARTWORK_SIZE)?;
+        glib::filename_to_uri(artwork, None)
             .ok()
             .map(|uri| uri.to_string())
+    }
+
+    fn cached_cover(&self, media: &CurrentMedia, size: u32) -> Option<std::path::PathBuf> {
+        rufin_core::artwork::cached_cover(
+            &self.products.artwork,
+            self.settings.current.borrow().artwork_policy(),
+            media.row.track.artwork_binding.as_deref()?,
+            size,
+        )
     }
 
     pub(crate) fn set_tray_enabled(self: &Rc<Self>, enabled: bool) {
@@ -406,20 +409,22 @@ impl Shell {
         if self.desktop.tray.borrow().is_some() {
             return true;
         }
-        let (private_mode, symbolic) = {
+        let (private_mode, offline, symbolic) = {
             let settings = self.settings.current.borrow();
             (
                 settings.application.private_mode,
+                settings.application.offline,
                 settings.symbolic_tray_icon,
             )
         };
-        let (tray, receiver) = match desktop_integration::Tray::start(private_mode, symbolic) {
-            Ok(started) => started,
-            Err(error) => {
-                warn!(%error);
-                return false;
-            }
-        };
+        let (tray, receiver) =
+            match desktop_integration::Tray::start(private_mode, offline, symbolic) {
+                Ok(started) => started,
+                Err(error) => {
+                    warn!(%error);
+                    return false;
+                }
+            };
         *self.desktop.tray.borrow_mut() = Some(tray);
         self.install_tray_command_pump(receiver);
         true
@@ -439,6 +444,7 @@ impl Shell {
         if let Some(tray) = self.desktop.tray.borrow().as_ref() {
             tray.update(
                 settings.application.private_mode,
+                settings.application.offline,
                 settings.symbolic_tray_icon,
             );
         }
@@ -468,6 +474,12 @@ impl Shell {
                     desktop_integration::TrayIntent::TogglePrivateMode => {
                         let enabled = !shell.settings.current.borrow().application.private_mode;
                         shell.set_private_mode(enabled);
+                    }
+                    desktop_integration::TrayIntent::ToggleOffline => {
+                        let offline = !shell.settings.current.borrow().application.offline;
+                        if let Err(error) = shell.products.source.set_offline_shown(offline) {
+                            warn!(%error, "could not switch offline from the tray");
+                        }
                     }
                     desktop_integration::TrayIntent::Quit => {
                         shell.request_quit("tray action");

@@ -57,7 +57,6 @@ pub async fn build(
     storage_reset: crate::shell::application::StorageResetResult,
     force_initial_presentation: bool,
     presented: Option<Box<dyn FnOnce()>>,
-    window_bar_preview: Option<crate::shell::application::WindowBarPreview>,
     (open_commands, open_requests): (
         async_channel::Sender<crate::shell::application::Opening>,
         async_channel::Receiver<crate::shell::application::Opening>,
@@ -106,7 +105,6 @@ pub async fn build(
         window_height,
         &topbar.window_content,
         &topbar.header,
-        window_bar_preview,
     );
 
     startup_loading_host.set_visible(true);
@@ -202,14 +200,13 @@ pub async fn build(
     let preferences = PreferencesState {
         source_choice: RefCell::new(None),
         integration: RefCell::new(None),
+        plugin: RefCell::new(None),
         connect_dialog: gtk::glib::WeakRef::new(),
         secret_storage_row: gtk::glib::WeakRef::new(),
         dialog: gtk::glib::WeakRef::new(),
         release_history: RefCell::new(release_history),
         release_history_view: RefCell::new(None),
         _release_checks: products.release_updates.clone().check_periodically(),
-        preview_windows_updates: window_bar_preview
-            == Some(crate::shell::application::WindowBarPreview::Windows),
         release_updating: RefCell::new(None),
     };
     let downloads = crate::downloads::DownloadsState::new(Rc::clone(&settings_state));
@@ -298,6 +295,7 @@ pub async fn build(
         startup_loading_host,
         startup_loading_status,
     };
+    tab_through_each_route(&normal_nav_routes);
     let navigation_view = NavigationWidgets {
         sidebar_modes,
         split_view,
@@ -318,10 +316,7 @@ pub async fn build(
         content_chrome.page_hold,
     );
     let player_view = PlayerDesktopWidgets {
-        video: crate::player::video_fullscreen::build_video_parts(
-            &fullscreen_player.cover,
-            &player_controls.cover,
-        ),
+        video: crate::player::video_fullscreen::build_video_parts(&fullscreen_player.cover),
         fullscreen_player,
         player_controls,
         visualizer,
@@ -704,4 +699,18 @@ fn install_focus_dismissal(window: &gtk::ApplicationWindow, targets: Vec<gtk::Wi
         }
     });
     window.add_controller(click);
+}
+
+/// AdwSidebar makes its rows one Tab stop, moved through with the arrows; Tab goes through each
+/// route instead, as through a GtkListBox's rows. Its list is its own and lives as long as it.
+fn tab_through_each_route(sidebar: &adw::Sidebar) {
+    let mut pending: Vec<gtk::Widget> = sidebar.first_child().into_iter().collect();
+    while let Some(widget) = pending.pop() {
+        if let Some(list) = widget.downcast_ref::<gtk::ListBox>() {
+            list.set_tab_behavior(gtk::ListTabBehavior::All);
+            return;
+        }
+        pending.extend(widget.first_child());
+        pending.extend(widget.next_sibling());
+    }
 }

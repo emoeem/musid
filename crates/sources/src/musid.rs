@@ -537,16 +537,15 @@ fn shared_runtime() -> &'static SharedRuntime {
     })
 }
 
-/// Live login statuses for every compiled-in musid provider.
+/// Login statuses for every compiled-in musid provider, from saved sessions while offline.
 pub async fn musid_provider_statuses() -> Vec<MusidProviderStatus> {
     let runtime = shared_runtime();
-    provider_statuses_in(&runtime.auth_registry).await
-}
-
-async fn provider_statuses_in(registry: &ProviderRegistry) -> Vec<MusidProviderStatus> {
     let mut out = Vec::with_capacity(PROVIDERS.len());
     for spec in PROVIDERS {
-        let login = match registry.authentication_provider(spec.id) {
+        let login = match runtime.auth_registry.authentication_provider(spec.id) {
+            Some(_) if crate::offline::is_offline() => {
+                saved_login_status(&runtime.sessions, spec.id)
+            }
             Some(provider) => match provider.login_status().await {
                 Ok(LoginStatus::LoggedIn {
                     user_id,
@@ -568,9 +567,27 @@ async fn provider_statuses_in(registry: &ProviderRegistry) -> Vec<MusidProviderS
     out
 }
 
+fn saved_login_status(sessions: &SessionStore, provider: &str) -> MusidLoginState {
+    let Some(session) = sessions.get(provider) else {
+        return MusidLoginState::LoggedOut;
+    };
+    if session
+        .expires_at
+        .is_some_and(|expires| expires <= crate::source::unix_now() as u64)
+        || session.tokens.contains_key("login_expired")
+    {
+        return MusidLoginState::Expired;
+    }
+    MusidLoginState::LoggedIn {
+        user_id: session.user_id,
+        display_name: session.display_name,
+    }
+}
+
 /// Starts a QR login session for `provider_id`, returning PNG image bytes ready
 /// for display in GTK or mobile clients.
 pub async fn musid_start_qr_login(provider_id: &str) -> SourceResult<MusidQrSession> {
+    crate::offline::check()?;
     let runtime = shared_runtime();
     start_qr_login_in(&runtime.auth_registry, provider_id).await
 }
@@ -583,6 +600,7 @@ pub async fn musid_start_wechat_qr_login(provider_id: &str) -> SourceResult<Musi
             "Provider does not support WeChat QR login",
         ));
     }
+    crate::offline::check()?;
     let runtime = shared_runtime();
     let session = runtime
         .qqmusic
@@ -626,6 +644,7 @@ async fn start_qr_login_in(
 /// Polls an active QR login session and persists the resulting session when
 /// authentication succeeds.
 pub async fn musid_poll_qr_login(provider_id: &str, key: &str) -> SourceResult<MusidQrPoll> {
+    crate::offline::check()?;
     let runtime = shared_runtime();
     let poll = poll_qr_login_in(
         &runtime.auth_registry,
@@ -831,6 +850,7 @@ pub async fn musid_lx_import_script(
 
 /// Imports any existing LX custom source scripts configured in `~/.config/voicefox`.
 pub async fn musid_lx_import_voicefox() -> SourceResult<Vec<crate::musid_lx::MusidLxScriptInfo>> {
+    crate::offline::check()?;
     let runtime = shared_runtime();
     let imported = runtime.lx_sources.import_from_voicefox().await?;
     runtime.invalidate_all_caches();
@@ -903,6 +923,7 @@ pub fn musid_lx_remove(script_id: &str) -> SourceResult<crate::musid_lx::MusidLx
 
 /// Lists all leaderboards / charts published by `provider_id`.
 pub async fn musid_list_charts(provider_id: &str) -> SourceResult<Vec<MusidChartSummary>> {
+    crate::offline::check()?;
     let runtime = shared_runtime();
     let provider = runtime
         .auth_registry
@@ -931,6 +952,7 @@ pub async fn musid_list_charts(provider_id: &str) -> SourceResult<Vec<MusidChart
 pub async fn musid_playlist_categories(
     provider_id: &str,
 ) -> SourceResult<Vec<MusidPlaylistCategoryInfo>> {
+    crate::offline::check()?;
     let runtime = shared_runtime();
     let Some(provider) = runtime
         .auth_registry
@@ -972,6 +994,7 @@ pub async fn musid_browse_playlists(
     page: u32,
     page_size: u32,
 ) -> SourceResult<Vec<MusidPlaylistSummary>> {
+    crate::offline::check()?;
     let runtime = shared_runtime();
     let provider = runtime
         .auth_registry
@@ -1037,7 +1060,10 @@ async fn logout_in(
     file_sessions: Option<Arc<FileSessionStore>>,
     provider_id: &str,
 ) -> SourceResult<()> {
-    if let Some(provider) = registry.authentication_provider(provider_id) {
+    // Signing out this device still clears the local session when the provider cannot be asked.
+    if !crate::offline::is_offline()
+        && let Some(provider) = registry.authentication_provider(provider_id)
+    {
         let _ = provider.logout().await;
     }
     sessions.clear(provider_id);
@@ -3946,6 +3972,7 @@ mod live {
                 settings: Default::default(),
             },
             "",
+            None,
         )
         .await
         .expect("connect");
@@ -4017,6 +4044,7 @@ mod live {
             .home_page(
                 source_key,
                 None,
+                false,
                 0,
                 0,
                 &[library::HomeBlockKind::NewlyAdded],
@@ -4286,6 +4314,7 @@ mod charts {
             .home_page(
                 source,
                 None,
+                false,
                 0,
                 0,
                 &[library::HomeBlockKind::NewlyAdded],

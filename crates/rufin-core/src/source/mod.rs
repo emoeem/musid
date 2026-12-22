@@ -7,6 +7,7 @@ pub mod feed;
 pub mod folders;
 mod integrations;
 mod mosaics;
+mod offline;
 mod outbox;
 mod pins;
 pub mod search;
@@ -25,7 +26,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::downloads::Downloads;
 use crate::runtime::source::{
     ConfiguredSources, DiscoveryStatus, DiscoveryUpdate, EditableSource, LocalAccessStatus,
-    LocalFolder, SourceLocalAccess, SourceLocalAccessSummary, SourceOperation, SourceSummary,
+    LocalFolder, LocalFolderPair, LocalFolderPairStatus, ServerFolder, SourceLocalAccessSummary,
+    SourceOperation, SourceSummary,
 };
 use crate::runtime::{SelectedLibrary, SourceEvent};
 use crate::settings::SecretStorageMode;
@@ -40,8 +42,8 @@ use sources::{
 use tracing::{info, warn};
 
 use crate::settings::{
-    ApplicationPreferences, ConfiguredSource, SavedLocalAccess, SettingsFile, StoredSettings,
-    fresh_source_id, load_provider_secret, platform_secret_store, seal_credential,
+    ApplicationPreferences, ConfiguredSource, SettingsFile, StoredSettings, fresh_source_id,
+    load_provider_secret, platform_secret_store, seal_credential,
 };
 
 const SOURCE_CHECK_INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -116,6 +118,7 @@ pub(crate) struct Shared {
     pub(crate) catalog: Arc<Catalog>,
     downloads: Downloads,
     pub(crate) settings: SettingsFile,
+    pub(crate) plugins: Arc<crate::plugins::PluginOwner>,
     pub(crate) secrets: Arc<SwitchableSecretStore>,
     clients: Mutex<HashMap<SourceId, CachedSource>>,
     plex_logins: Mutex<HashMap<String, Arc<tokio::sync::Mutex<sources::PlexLogin>>>>,
@@ -126,6 +129,7 @@ pub(crate) struct Shared {
     configuration_changed: tokio::sync::watch::Sender<()>,
     /// Marked each time the device joins a network.
     network_joined: tokio::sync::watch::Sender<()>,
+    offline: parking_lot::Mutex<offline::Memo>,
     /// The last lyrics an edit saved: the track's URI and the text.
     lyrics_edited: tokio::sync::watch::Sender<Option<EditedLyrics>>,
     discovery: tokio::sync::watch::Sender<Option<DiscoveryUpdate>>,
@@ -136,11 +140,15 @@ pub(crate) struct Shared {
     /// What the last look at each Local folder found: its place on the host, and whether it
     /// could not be read.
     local_folders: Mutex<HashMap<String, (String, bool)>>,
+    /// What the last look at each mapped folder found.
+    mapped_folders: Mutex<availability::MappedFolders>,
     selection_intent: Mutex<Weak<AtomicBool>>,
     connection: Mutex<Option<tokio::task::AbortHandle>>,
     album_release: Mutex<Option<tokio::task::AbortHandle>>,
     /// The edits of each playlist, which run one at a time.
     playlist_edits: Mutex<HashMap<library::PlaylistKey, Arc<tokio::sync::Mutex<()>>>>,
+    /// What the music services found for the last queries Search asked them.
+    pub(crate) service_found: Mutex<search::ServiceFound>,
     connect: Mutex<Weak<crate::connect::ConnectOwner>>,
     /// What the selected library's server asks of playback, which the playback owner takes.
     server_controls: (
@@ -187,8 +195,9 @@ impl Shared {
             .flat_map(|folders| folders.borrow().clone())
             .collect();
         drop(clients);
+        let stored = self.settings.load();
         configured_sources(
-            &self.settings.load(),
+            &stored,
             selected,
             &self.catalog_counts.lock(),
             &unreachable,
@@ -455,8 +464,16 @@ impl SourceOwner {
         };
         // Beside the downloads, in Rufin's data folder.
         let saved_dir = downloads_root.with_file_name("saved");
+        let plugins = crate::plugins::PluginOwner::new(
+            settings.clone(),
+            Arc::clone(&secrets),
+            &downloads_root.with_file_name("plugins"),
+            crate::plugins::REPOSITORY_CATALOG,
+        );
         Ok(Arc::new_cyclic(|owner| {
             let _ = resolver.set(owner.clone());
+            plugins.opened(owner.clone());
+            plugins.picture_lookups(&artwork);
             let downloads = Downloads::new(
                 artwork.clone(),
                 downloads_root,
@@ -471,6 +488,7 @@ impl SourceOwner {
                 feed,
                 configuration_changed: tokio::sync::watch::channel(()).0,
                 network_joined: tokio::sync::watch::channel(()).0,
+                offline: parking_lot::Mutex::default(),
                 lyrics_edited: tokio::sync::watch::channel(None).0,
                 home_showcase_position: std::sync::atomic::AtomicI64::new(home_variation),
                 home_explore_variation: std::sync::atomic::AtomicI64::new(home_variation),
@@ -479,6 +497,7 @@ impl SourceOwner {
                 artwork,
                 catalog,
                 downloads,
+                plugins,
                 settings,
                 secrets,
                 clients: Mutex::new(HashMap::new()),
@@ -491,10 +510,12 @@ impl SourceOwner {
                 catalog_counts: Mutex::new(HashMap::new()),
                 ratings_waiting: Mutex::new(HashMap::new()),
                 local_folders: Mutex::new(HashMap::new()),
+                mapped_folders: Mutex::default(),
                 selection_intent: Mutex::new(Weak::new()),
                 connection: Mutex::new(None),
                 album_release: Mutex::new(None),
                 playlist_edits: Mutex::new(HashMap::new()),
+                service_found: Mutex::default(),
                 connect: Mutex::new(Weak::new()),
                 server_controls: async_channel::bounded(SERVER_CONTROL_LIMIT),
                 deleted: async_channel::unbounded(),
@@ -553,13 +574,18 @@ impl SourceOwner {
             split_featured: stored.ui.application.split_featured_artists,
         };
         sources::set_file_grouping(grouping(&self.shared.settings.load()));
+        let offline = self.shared.settings.load().ui.application.offline;
+        sources::offline::set_offline(offline);
+        self.shared.downloads.set_offline(offline);
         crate::settings::follow(
             &self.shared.runtime,
             &self.shared.settings,
             Arc::downgrade(&self.shared),
             move |shared, previous, current| {
                 let owner = SourceOwner { shared };
-                if mappings(previous) != mappings(current) {
+                owner.offline_settings_changed(&previous.ui.application, &current.ui.application);
+                let remapped = mappings(previous) != mappings(current);
+                if remapped {
                     owner.publish_local_access();
                     owner.shared.configured();
                 }
@@ -568,6 +594,9 @@ impl SourceOwner {
                     sources::set_file_grouping(grouping(current));
                 }
                 async move {
+                    if remapped {
+                        owner.check_mapped_folders().await;
+                    }
                     if regroup {
                         owner.regroup_file_sources().await;
                     }
@@ -579,8 +608,10 @@ impl SourceOwner {
             // A setting changed while the app was closed, as an edit of the settings file is.
             owner.regroup_file_sources().await;
             owner.absorb_extra_local_sources().await;
-            // Where each Local folder is and whether it can be read shows before a scan does.
+            // Where each Local folder is and whether it can be read shows before a scan does,
+            // and whether the mapped folders are here before the selected server is asked.
             owner.check_local_folders().await;
+            owner.check_mapped_folders().await;
             let selected = owner
                 .shared
                 .settings
@@ -949,6 +980,7 @@ impl SourceOwner {
                 .map_err(string_error)?;
         let music_folders = catalog.music_folders(source_key);
         Ok(SelectedLibrary {
+            here_only: self.here_only(&source_id),
             source_id,
             source_key,
             music_folder_key,
@@ -983,6 +1015,7 @@ impl SourceOwner {
         })?;
         self.shared.configured();
         self.notice(feed::Notice::Scope);
+        self.ask_selected();
         self.publish_operation(SourceOperation::Idle).await;
         self.shared.present_refresh(&selected.source_id);
         if let Some(source) = source {
@@ -1039,6 +1072,7 @@ impl SourceOwner {
         }
         let observer = source.start_selected_feed(
             &self.shared.runtime,
+            Arc::clone(&self.shared.catalog),
             initial_scan_pending,
             self.shared.server_controls.0.clone(),
         );
@@ -1847,8 +1881,10 @@ impl SourceOwner {
 #[cfg_attr(feature = "bindings", uniffi::export)]
 impl SourceOwner {
     pub fn list_sources(&self) -> ConfiguredSources {
-        self.shared
-            .configured_sources(self.shared.selected().as_ref())
+        let selected = self.shared.selected();
+        let mut sources = self.shared.configured_sources(selected.as_ref());
+        sources.offline = self.offline_state(selected.as_ref().map(|selected| &selected.source_id));
+        sources
     }
 
     /// Ends the first run's setup: what it kept from going online starts now.
@@ -1904,6 +1940,11 @@ impl SourceOwner {
             .map_err(string_error)?;
         self.tell_folders_apart(&mut page.folders);
         Ok(page)
+    }
+
+    /// The plugins, which add to what sources show: links, providers and searches.
+    pub fn plugins(&self) -> &Arc<crate::plugins::PluginOwner> {
+        &self.shared.plugins
     }
 
     pub fn selected_library(&self) -> Option<SelectedLibrary> {
@@ -2056,7 +2097,8 @@ impl SourceOwner {
                 }
                 let reused_credential = owner.reuse_plex_login(&mut input).await?;
                 let device_id = owner.shared.settings.load().jellyfin_device_id.clone();
-                let connected = Source::connect(fresh_source_id()?, input, &device_id)
+                let drives = Some(owner.drives());
+                let connected = Source::connect(fresh_source_id()?, input, &device_id, drives)
                     .await
                     .map_err(string_error)?;
                 let (configuration, mut source, credential) = connected.into_parts();
@@ -2067,7 +2109,7 @@ impl SourceOwner {
                     configuration: configuration.clone(),
                     credential: reused_credential,
                     music_folder_id: None,
-                    local_access: None,
+                    local_access: Vec::new(),
                 };
                 let configured = owner.persist_connected_source(&configured, credential)?;
                 persisted_source_id = Some(configuration.source_id.clone());
@@ -2173,14 +2215,21 @@ impl SourceOwner {
             .shared
             .clients
             .lock()
-            .values()
-            .map(|cached| Arc::clone(&cached.source))
+            .iter()
+            .map(|(source_id, cached)| (source_id.clone(), Arc::clone(&cached.source)))
             .collect::<Vec<_>>();
-        for source in clients {
-            self.shared
-                .runtime
-                .spawn(async move { source.network_changed(available).await });
-        }
+        let owner = self.clone();
+        self.shared.runtime.spawn(async move {
+            let asked = futures_util::future::join_all(clients.into_iter().map(
+                async |(source_id, source)| {
+                    source.network_changed(available).await;
+                    (source_id, !source.is_unreachable())
+                },
+            ));
+            // A mapped share often comes and goes with the network.
+            let (asked, ()) = futures_util::future::join(asked, owner.check_mapped_folders()).await;
+            owner.offline_network_changed(available, asked);
+        });
     }
 
     /// Turns a download rule on or off. A rule turned off gives up its downloads, which are
@@ -2487,7 +2536,7 @@ impl SourceOwner {
                     configuration: configuration.clone(),
                     credential: None,
                     music_folder_id: None,
-                    local_access: None,
+                    local_access: Vec::new(),
                 });
                 stored.ui.set_download_quality(
                     configuration.source_id.clone(),
@@ -2823,44 +2872,28 @@ impl SourceOwner {
 
 #[cfg_attr(feature = "bindings", uniffi::export)]
 impl SourceOwner {
+    /// What `pairs`, or the saved pairs when none are given, hold of a source's tracks, and the
+    /// server folders to offer. Nothing but the pairs' folders is looked at.
     pub async fn local_access_status(
         &self,
         source_id: SourceId,
+        pairs: Option<Vec<LocalFolderPair>>,
     ) -> sources::SourceResult<LocalAccessStatus> {
         self.reply(move |owner, catalog| async move {
             let configured = configured_source(&owner.shared.settings.load().sources, &source_id)?;
+            let pairs = pairs.unwrap_or(configured.local_access);
             catalog.loaded().await;
             let Some(source) = catalog.source_key(&source_id) else {
                 return Ok(LocalAccessStatus::default());
             };
-            let cancellation = ReadCancellation::new();
-            let (_, total_track_count) = owner
-                .shared
-                .cached_source_counts(&source_id)
-                .unwrap_or_default();
-            let matched_track_count = match configured.local_access {
-                Some(access) => catalog
-                    .mapping_formula_match_count(
-                        source,
-                        access.root_path.to_string_lossy().as_ref(),
-                        access.server_prefix.as_deref(),
-                        &cancellation,
-                    )
-                    .await
-                    .map_err(string_error)?,
-                None => 0,
-            };
-            let sample_source_path = catalog
-                .mapping_track_page(source, None, None, 1, &cancellation)
+            let paths = catalog
+                .mapping_source_paths(source, &ReadCancellation::new())
                 .await
-                .map_err(string_error)?
-                .pop()
-                .map(|track| track.source_path);
-            Ok(LocalAccessStatus {
-                total_track_count,
-                matched_track_count,
-                sample_source_path,
-            })
+                .map_err(string_error)?;
+            let reachable = owner
+                .folders_present(pairs.iter().map(LocalFolderPair::library).collect())
+                .await;
+            Ok(local_access_status(&paths, &pairs, &reachable))
         })
         .recv()
         .await
@@ -2868,26 +2901,62 @@ impl SourceOwner {
         .map_err(SourceError::Other)
     }
 
-    /// Saves a folder mapping once a representative track maps to a file; every track of the
-    /// source resolves through it when it is read.
-    pub async fn save_local_access(
+    /// The server folder whose files `local_folder` holds, guessed from a track of each server
+    /// folder `pairs` do not hold yet, `sample_source_path` first: a few lookups each, so a
+    /// folder chosen is paired at once.
+    pub async fn guess_server_folder(
         &self,
-        mut input: SourceLocalAccess,
-    ) -> sources::SourceResult<()> {
-        self.reply(move |owner, catalog| async move {
-            let (source, source_key) = owner.source_target(&input.source_id).await?;
-            let (root_path, server_prefix) = source
-                .check_local_mapping(
-                    &catalog,
-                    source_key,
-                    &input.root_path,
-                    input.server_prefix.as_deref(),
-                    input.local_prefix.as_deref(),
-                    input.sample_source_path.as_deref(),
-                )
+        source_id: SourceId,
+        local_folder: String,
+        pairs: Vec<LocalFolderPair>,
+        sample_source_path: Option<String>,
+    ) -> sources::SourceResult<Option<String>> {
+        self.reply(move |_owner, catalog| async move {
+            catalog.loaded().await;
+            let Some(source) = catalog.source_key(&source_id) else {
+                return Ok(None);
+            };
+            let paths = catalog
+                .mapping_source_paths(source, &ReadCancellation::new())
                 .await
                 .map_err(string_error)?;
-            input.server_prefix = server_prefix;
+            let samples = guess_samples(&paths, &pairs, &local_folder, sample_source_path);
+            tokio::task::spawn_blocking(move || {
+                let local_folder = sources::mapping_folder(&local_folder).map_err(string_error)?;
+                let samples = samples.iter().map(String::as_str).collect::<Vec<_>>();
+                Ok(library::guess_server_folder(&local_folder, &samples))
+            })
+            .await
+            .map_err(string_error)?
+        })
+        .recv()
+        .await
+        .map_err(|error| SourceError::Other(error.to_string()))?
+        .map_err(SourceError::Other)
+    }
+
+    /// Saves a source's folder pairs, none to clear its mapping. Each pair is saved once a
+    /// track it holds is found under its folder, and `sample_source_path`, a track that asked
+    /// for its file, must be found too. A pair that takes paths as reported and finds nothing
+    /// gets the server folder that finds its track. Every track of the source resolves through
+    /// the pairs when it is read.
+    pub async fn save_local_access(
+        &self,
+        source_id: SourceId,
+        pairs: Vec<LocalFolderPair>,
+        sample_source_path: Option<String>,
+    ) -> Result<(), crate::settings::SettingsError> {
+        self.reply(move |owner, catalog| async move {
+            let (source, source_key) = owner.source_target(&source_id).await?;
+            let paths = catalog
+                .mapping_source_paths(source_key, &ReadCancellation::new())
+                .await
+                .map_err(string_error)?;
+            let pairs = tokio::task::spawn_blocking(move || {
+                checked_pairs(pairs, &paths, sample_source_path)
+            })
+            .await
+            .map_err(string_error)??;
             if source.is_retired() {
                 return Err(SourceError::Cancelled.to_string());
             }
@@ -2896,26 +2965,25 @@ impl SourceOwner {
                     .sources
                     .configured
                     .iter_mut()
-                    .find(|configured| configured.configuration.source_id == input.source_id)
+                    .find(|configured| configured.configuration.source_id == source_id)
                     .ok_or_else(|| "the mapped source is no longer configured".to_string())?;
-                configured.local_access = Some(SavedLocalAccess {
-                    root_path,
-                    server_prefix: input.server_prefix.clone(),
-                    local_prefix: input.local_prefix.clone(),
-                });
+                configured.local_access = pairs;
                 Ok(())
             })?;
-
             Ok(())
         })
         .recv()
         .await
-        .map_err(|error| SourceError::Other(error.to_string()))?
-        .map_err(SourceError::Other)
+        .map_err(|error| error.to_string())?
+        .map_err(crate::settings::SettingsError::from)
     }
+}
 
-    /// Hands the saved folder mappings to the Catalog, which resolves tracks through them.
-    fn publish_local_access(&self) {
+impl SourceOwner {
+    /// Hands the saved folder pairs to the Catalog, which resolves tracks through them, with the
+    /// folders the last check did not find.
+    pub(crate) fn publish_local_access(&self) {
+        let unreachable = self.shared.mapped_folders.lock().unreachable.clone();
         let rules = self
             .shared
             .settings
@@ -2923,41 +2991,214 @@ impl SourceOwner {
             .sources
             .configured
             .iter()
-            .filter_map(|configured| {
-                let access = configured.local_access.as_ref()?;
-                Some((
+            .filter(|configured| !configured.local_access.is_empty())
+            .map(|configured| {
+                let pairs = configured
+                    .local_access
+                    .iter()
+                    .map(LocalFolderPair::library)
+                    .collect::<Vec<_>>();
+                let unreachable = pairs
+                    .iter()
+                    .filter(|pair| unreachable.contains(&pair.local_folder))
+                    .map(|pair| pair.local_folder.clone())
+                    .collect();
+                (
                     configured.configuration.source_id.as_str().to_owned(),
-                    library::LocalAccess {
-                        root: access.root_path.to_string_lossy().into_owned(),
-                        server_prefix: access.server_prefix.clone(),
-                        local_prefix: access.local_prefix.clone(),
-                    },
-                ))
+                    library::LocalAccess { pairs, unreachable },
+                )
             })
             .collect();
         self.shared.catalog.set_local_access(rules);
     }
 }
 
-#[cfg_attr(feature = "bindings", uniffi::export)]
-impl SourceOwner {
-    pub fn clear_local_access(&self, source_id: SourceId) {
-        let owner = self.clone();
-        self.shared.runtime.spawn(async move {
-            let _ = owner.shared.settings.update(|stored| {
-                if let Some(configured) = stored
-                    .sources
-                    .configured
-                    .iter_mut()
-                    .find(|configured| configured.configuration.source_id == source_id)
-                {
-                    configured.local_access = None;
-                }
-                Ok(())
-            });
-        });
+/// What `pairs` hold of `paths`, each path held by its longest server folder.
+fn local_access_status(
+    paths: &[String],
+    pairs: &[LocalFolderPair],
+    reachable: &[bool],
+) -> LocalAccessStatus {
+    let library_pairs = pairs
+        .iter()
+        .map(LocalFolderPair::library)
+        .collect::<Vec<_>>();
+    let mut held = vec![(0_usize, None::<&str>); pairs.len()];
+    for path in paths {
+        if let Some(pair) = library::best_pair(&library_pairs, path) {
+            let index = library_pairs
+                .iter()
+                .position(|candidate| std::ptr::eq(candidate, pair))
+                .expect("a pair of the list");
+            held[index].0 += 1;
+            held[index].1.get_or_insert(path);
+        }
+    }
+    LocalAccessStatus {
+        total_track_count: paths.len(),
+        matched_track_count: held.iter().map(|(count, _)| count).sum(),
+        pairs: (held.iter().zip(&library_pairs).zip(reachable))
+            .map(
+                |(((count, sample), pair), reachable)| LocalFolderPairStatus {
+                    track_count: *count,
+                    sample_source_path: sample.map(str::to_owned),
+                    sample_local_path: sample.and_then(|sample| pair.project(sample)),
+                    reachable: *reachable,
+                },
+            )
+            .collect(),
+        server_folders: library::server_folders(paths.iter().map(String::as_str))
+            .into_iter()
+            .map(|(path, track_count)| ServerFolder { path, track_count })
+            .collect(),
     }
 }
+
+/// The tracks a new folder's server folder is guessed from: `sample` first, then a few tracks
+/// with a folder of the new folder's name in their path (one a pair already holds too, so a
+/// folder inside a paired one is found), then a track of each server folder to offer that
+/// `pairs` do not hold, then the first track they do not hold.
+fn guess_samples(
+    paths: &[String],
+    pairs: &[LocalFolderPair],
+    local_folder: &str,
+    sample: Option<String>,
+) -> Vec<String> {
+    const NAMED: usize = 3;
+    let library_pairs = pairs
+        .iter()
+        .map(LocalFolderPair::library)
+        .collect::<Vec<_>>();
+    let free = |path: &&String| library::best_pair(&library_pairs, path).is_none();
+    let mut samples = sample.into_iter().collect::<Vec<_>>();
+    if let Some(name) = folder_name(local_folder) {
+        samples.extend(
+            paths
+                .iter()
+                .filter(|path| path.split(['/', '\\']).any(|part| part == name))
+                .take(NAMED)
+                .cloned(),
+        );
+    }
+    for (folder, _) in library::server_folders(paths.iter().map(String::as_str))
+        .into_iter()
+        .skip(1)
+    {
+        let folder = library::FolderPair {
+            server_folder: folder,
+            ..Default::default()
+        };
+        samples.extend(
+            paths
+                .iter()
+                .filter(free)
+                .find(|path| folder.project(path).is_some())
+                .cloned(),
+        );
+    }
+    samples.extend(paths.iter().find(free).cloned());
+    let mut seen = HashSet::new();
+    samples.retain(|sample| seen.insert(sample.clone()));
+    samples
+}
+
+/// The last name of a folder: a path's, or a document tree's, whose ids end in `volume:path`.
+fn folder_name(folder: &str) -> Option<String> {
+    let last = if folder.starts_with("content:") {
+        let decoded = percent_encoding::percent_decode_str(folder.rsplit('/').next()?)
+            .decode_utf8_lossy()
+            .into_owned();
+        decoded.rsplit(['/', ':']).next()?.to_owned()
+    } else {
+        std::path::Path::new(folder)
+            .file_name()?
+            .to_string_lossy()
+            .into_owned()
+    };
+    (!last.is_empty()).then_some(last)
+}
+
+/// The pairs as they are saved, once each finds a track it holds; the first error names the
+/// pair. This blocks on the file system, a few lookups per pair.
+fn checked_pairs(
+    pairs: Vec<LocalFolderPair>,
+    paths: &[String],
+    sample: Option<String>,
+) -> Result<Vec<LocalFolderPair>, String> {
+    use localization::tr_with;
+    let mut pairs = pairs
+        .into_iter()
+        .map(|mut pair| {
+            pair.server_folder = pair.server_folder.trim().to_owned();
+            pair.local_folder = sources::mapping_folder(&pair.local_folder).map_err(|error| {
+                tr_with(
+                    "{folder} cannot be read: {error}",
+                    &[
+                        ("folder", &pair.local_folder),
+                        ("error", &error.to_string()),
+                    ],
+                )
+            })?;
+            Ok(pair)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let found = |pairs: &[LocalFolderPair], path: &str| {
+        let pairs = pairs
+            .iter()
+            .map(LocalFolderPair::library)
+            .collect::<Vec<_>>();
+        library::best_pair(&pairs, path)
+            .and_then(|pair| pair.mapped(path, None, true))
+            .and_then(|mapped| mapped.locate())
+            .is_some()
+    };
+    for index in 0..pairs.len() {
+        let library_pairs = pairs
+            .iter()
+            .map(LocalFolderPair::library)
+            .collect::<Vec<_>>();
+        let Some(path) = paths.iter().find(|path| {
+            library::best_pair(&library_pairs, path)
+                .is_some_and(|pair| *pair == library_pairs[index])
+        }) else {
+            let folder = &pairs[index].server_folder;
+            return Err(tr_with(
+                "No server path is under {folder}",
+                &[("folder", folder.as_str())],
+            ));
+        };
+        if found(&pairs, path) {
+            continue;
+        }
+        let guessed = pairs[index]
+            .server_folder
+            .is_empty()
+            .then(|| library::guess_server_folder(&pairs[index].local_folder, &[path]))
+            .flatten();
+        match guessed {
+            Some(folder) => pairs[index].server_folder = folder,
+            None => {
+                return Err(tr_with(
+                    "{path} is not in {folder}",
+                    &[
+                        ("path", path.as_str()),
+                        ("folder", &pairs[index].local_folder),
+                    ],
+                ));
+            }
+        }
+    }
+    if let Some(sample) = sample.filter(|sample| !found(&pairs, sample)) {
+        return Err(tr_with(
+            "{path} is not in any folder",
+            &[("path", sample.as_str())],
+        ));
+    }
+    Ok(pairs)
+}
+
+/// How long a mapped folder may take to answer before it counts as gone.
+pub(crate) const FOLDER_LOOK: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[cfg_attr(feature = "bindings", uniffi::export)]
 impl SourceOwner {
@@ -3018,6 +3259,9 @@ impl SourceOwner {
             owner
                 .remove_source_resources(&source_id, configured.and_then(|item| item.credential))
                 .await;
+            if let Some(connect) = owner.connect() {
+                connect.connection_gone(&source_id);
+            }
             owner.shared.configured();
             let _ = sender.try_send(removed);
         });
@@ -3048,6 +3292,11 @@ impl SourceOwner {
     /// The tracks Delete permanently deleted, each time it deletes.
     pub(crate) fn deleted_tracks(&self) -> async_channel::Receiver<Vec<library::TrackKey>> {
         self.shared.deleted.1.clone()
+    }
+
+    /// The plugins' drives and music services, which a plugin-made source reads.
+    pub(crate) fn drives(&self) -> Arc<dyn sources::PluginSources> {
+        Arc::new(PluginSources(Arc::downgrade(&self.shared.plugins)))
     }
 
     pub(crate) fn connect(&self) -> Option<Arc<crate::connect::ConnectOwner>> {
@@ -3187,6 +3436,7 @@ impl SourceOwner {
                     .step_home_showcase(
                         selected.source_key,
                         selected.music_folder_key,
+                        selected.here_only,
                         from,
                         forward,
                         &library::ReadCancellation::new(),
@@ -3404,6 +3654,7 @@ impl SourceOwner {
             credential.clone(),
             Some(stored.jellyfin_device_id.clone()),
             Some(Arc::new(crate::connect::peer::Link(connect))),
+            Some(self.drives()),
         )
         .map_err(string_error)?;
         self.bind_plex_login(&configured, &mut source)?;
@@ -3635,7 +3886,7 @@ fn source_summary(
         file_library: configuration.is(library::SourceKind::file_library),
         stores_lyrics_locally: configuration.is(|kind| {
             kind == library::SourceKind::Local
-                || kind.subsonic() && configured.local_access.is_some()
+                || kind.subsonic() && !configured.local_access.is_empty()
         }),
         unreachable: false,
     }
@@ -3712,36 +3963,24 @@ fn configured_sources(
         .sources
         .configured
         .iter()
-        .map(|configured| {
-            let access = configured
-                .local_access
-                .as_ref()
-                .map(|access| SourceLocalAccess {
-                    source_id: configured.configuration.source_id.clone(),
-                    root_path: access.root_path.clone(),
-                    server_prefix: access.server_prefix.clone(),
-                    local_prefix: access.local_prefix.clone(),
-                    sample_source_path: None,
-                });
-            SourceLocalAccessSummary {
-                source_id: configured.configuration.source_id.clone(),
-                access,
-                selected_music_folder_name: selected
-                    .and_then(|selected| {
-                        let wanted = selected.music_folder_object_id.as_ref()?;
-                        selected
-                            .music_folders
-                            .iter()
-                            .find(|folder| &folder.object_id == wanted)
-                    })
-                    .map(|folder| folder.name.clone()),
-                album_count: counts
-                    .get(&configured.configuration.source_id)
-                    .map_or(0, |counts| counts.0),
-                track_count: counts
-                    .get(&configured.configuration.source_id)
-                    .map_or(0, |counts| counts.1),
-            }
+        .map(|configured| SourceLocalAccessSummary {
+            source_id: configured.configuration.source_id.clone(),
+            pairs: configured.local_access.clone(),
+            selected_music_folder_name: selected
+                .and_then(|selected| {
+                    let wanted = selected.music_folder_object_id.as_ref()?;
+                    selected
+                        .music_folders
+                        .iter()
+                        .find(|folder| &folder.object_id == wanted)
+                })
+                .map(|folder| folder.name.clone()),
+            album_count: counts
+                .get(&configured.configuration.source_id)
+                .map_or(0, |counts| counts.0),
+            track_count: counts
+                .get(&configured.configuration.source_id)
+                .map_or(0, |counts| counts.1),
         })
         .collect::<Vec<_>>();
     ConfiguredSources {
@@ -3775,6 +4014,7 @@ fn configured_sources(
                 _ => Vec::new(),
             })
             .collect(),
+        offline: crate::runtime::source::OfflineState::default(),
     }
 }
 
@@ -3841,7 +4081,7 @@ fn editable_source(
         sources::EditableSource::Musid { settings, .. } => {
             editable.musid_settings = Some(settings);
         }
-        sources::EditableSource::Local { .. } | sources::EditableSource::Peer { .. } => {}
+        sources::EditableSource::Local { .. } | sources::EditableSource::NameOnly { .. } => {}
     }
     Ok(editable)
 }
@@ -3911,6 +4151,20 @@ mod source_tests {
     use super::*;
     use secrets::SecretStore;
 
+    #[test]
+    fn a_folder_inside_a_paired_server_folder_is_guessed_from_its_own_tracks() {
+        let paths = ["/media/music/A/1.flac", "/media/music/YUI/Album/2.flac"].map(String::from);
+        let pairs = [LocalFolderPair {
+            server_folder: "/media/music".into(),
+            local_folder: "/mnt/music".into(),
+            subfolder: String::new(),
+        }];
+        assert_eq!(
+            guess_samples(&paths, &pairs, "/home/me/YUI", None).first(),
+            Some(&paths[1])
+        );
+    }
+
     #[tokio::test]
     async fn plex_sources_share_login_until_last_removal_and_cannot_resurrect_secrets() {
         let directory = tempfile::tempdir().unwrap();
@@ -3928,7 +4182,7 @@ mod source_tests {
         let reference = seal_credential(secrets.as_ref(), &secret).unwrap();
         let configured:Vec<_> = ["one","two"].into_iter().map(|server|ConfiguredSource {
             configuration: SourceConfiguration {source_id:SourceId::new(server),kind:"plex".into(),name:server.into(),provider_payload:serde_json::json!({"version":1,"server_id":server,"profile_id":"profile","base_url":"http://127.0.0.1:9","address_override":"http://127.0.0.1:9","local":true,"relay":false,"owned":true,"trust_invalid_cert":false}).to_string()},
-            credential:Some(reference.clone()),music_folder_id:None,local_access:None,
+            credential:Some(reference.clone()),music_folder_id:None,local_access:Vec::new(),
         }).collect();
         settings
             .update(|stored| {
@@ -3954,11 +4208,13 @@ mod source_tests {
             Some(secret.clone()),
             None,
             None,
+            None,
         )
         .unwrap();
         let mut second = Source::open(
             configured[1].configuration.clone(),
             Some(secret),
+            None,
             None,
             None,
         )
@@ -4061,7 +4317,7 @@ mod source_tests {
             configuration: configuration.clone(),
             credential: None,
             music_folder_id: None,
-            local_access: None,
+            local_access: Vec::new(),
         };
         owner
             .shared
@@ -4073,7 +4329,7 @@ mod source_tests {
             .unwrap();
         owner.cache_connected(
             &configured,
-            Arc::new(Source::open(configuration, None, None, None).unwrap()),
+            Arc::new(Source::open(configuration, None, None, None, None).unwrap()),
         );
         let other_id = SourceId::new("other");
         catalog
@@ -4093,7 +4349,7 @@ mod source_tests {
             .unwrap();
         owner.cache_connected(
             &other,
-            Arc::new(Source::open(other.configuration.clone(), None, None, None).unwrap()),
+            Arc::new(Source::open(other.configuration.clone(), None, None, None, None).unwrap()),
         );
         let first = owner.shared.begin_refresh(&source_id, false, true).unwrap();
         let second = owner.shared.begin_refresh(&other_id, false, true).unwrap();
@@ -4194,6 +4450,7 @@ mod source_tests {
             music_folder_key: None,
             music_folder_object_id: None,
             music_folders: Arc::from([]),
+            here_only: false,
         };
         let client = owner.client(&source_id).unwrap();
         assert!(owner.start_observer(selected_library.clone(), client.clone(), false));
@@ -4275,7 +4532,7 @@ mod source_tests {
                             .unwrap(),
                             credential: None,
                             music_folder_id: None,
-                            local_access: None,
+                            local_access: Vec::new(),
                         });
                         Ok(())
                     })
@@ -4426,7 +4683,7 @@ mod source_tests {
                 },
                 credential: Some(crate::settings::Credential::new("held")),
                 music_folder_id: None,
-                local_access: None,
+                local_access: Vec::new(),
             });
             Ok(())
         }).unwrap();
@@ -4616,7 +4873,7 @@ mod source_tests {
                             .unwrap(),
                             credential: None,
                             music_folder_id: None,
-                            local_access: None,
+                            local_access: Vec::new(),
                         });
                         Ok(())
                     })
@@ -4725,7 +4982,7 @@ mod source_tests {
                             .unwrap(),
                             credential: None,
                             music_folder_id: None,
-                            local_access: None,
+                            local_access: Vec::new(),
                         });
                         Ok(())
                     })
@@ -4945,7 +5202,6 @@ impl SourceOwner {
         .map_err(|error| SourceError::Other(error.to_string()))?
         .map_err(SourceError::Other)
     }
-    /// Renames another device's Local source on this device.
     /// Adds or updates a musid source's name and enabled provider settings.
     pub async fn save_musid(
         &self,
@@ -5339,6 +5595,7 @@ impl SourceOwner {
         chart_id: String,
         save_title: Option<String>,
     ) -> sources::SourceResult<Vec<sources::MusidBrowseTrack>> {
+        sources::offline::check()?;
         let client = self.active_or_provisioned_musid_client().await?;
         let catalog = Arc::clone(&self.shared.catalog);
         let (sender, receiver) = async_channel::bounded(1);
@@ -5362,6 +5619,7 @@ impl SourceOwner {
         save_title: Option<String>,
         save_artwork_url: Option<String>,
     ) -> sources::SourceResult<Vec<sources::MusidBrowseTrack>> {
+        sources::offline::check()?;
         let client = self.active_or_provisioned_musid_client().await?;
         let catalog = Arc::clone(&self.shared.catalog);
         let (sender, receiver) = async_channel::bounded(1);
@@ -5381,8 +5639,19 @@ impl SourceOwner {
         Ok(rows)
     }
 
+    /// Compatibility name used by the Android client to rename another device's Local source.
     pub async fn save_peer(&self, source_id: SourceId, name: String) -> sources::SourceResult<()> {
-        self.update_source(SourceSettingsChange::Peer { source_id, name })
+        self.rename_source(source_id, name).await
+    }
+
+    /// Renames a source of which only its name is edited: another device's Local source, on
+    /// this device, or a plugin's drive.
+    pub async fn rename_source(
+        &self,
+        source_id: SourceId,
+        name: String,
+    ) -> sources::SourceResult<()> {
+        self.update_file_integration(SourceSettingsChange::Name { source_id, name })
             .recv()
             .await
             .map_err(|error| SourceError::Other(error.to_string()))?
@@ -5499,4 +5768,23 @@ pub(crate) struct EditedLyrics {
     pub text: String,
     /// The video subtitle file the lyrics were saved as.
     pub subtitle_file: Option<String>,
+}
+
+/// The plugins' sources, while Rufin runs.
+pub(crate) struct PluginSources(pub(crate) std::sync::Weak<crate::plugins::PluginOwner>);
+
+impl PluginSources {
+    fn plugins(&self) -> sources::SourceResult<Arc<crate::plugins::PluginOwner>> {
+        (self.0.upgrade()).ok_or(sources::SourceError::InvalidRequest("Rufin is closing"))
+    }
+}
+
+impl sources::PluginSources for PluginSources {
+    fn drive(&self, plugin: &str) -> sources::SourceResult<Arc<dyn sources::Drive>> {
+        self.plugins()?.drive(plugin)
+    }
+
+    fn service(&self, plugin: &str) -> sources::SourceResult<Arc<dyn sources::Service>> {
+        self.plugins()?.service(plugin)
+    }
 }

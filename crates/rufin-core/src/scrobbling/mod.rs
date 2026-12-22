@@ -15,12 +15,12 @@ use crate::runtime::{
     ScrobblingServerPreferences, ScrobblingServerRequest,
 };
 use async_channel::{Receiver, bounded};
-use library::{Change, Scope};
 mod retry;
 mod services;
 mod settings;
 
 pub use retry::Scrobbler;
+pub(crate) use retry::{DeliveryError, DeliveryTarget, Endpoint, Submission, SubmissionTrack};
 use secrets::{SecretStore, SwitchableSecretStore};
 pub use services::audioscrobbler::{AudioscrobblerAuthorization, AudioscrobblerSession};
 use services::{audioscrobbler, listenbrainz};
@@ -52,26 +52,6 @@ async fn wait_for_authorization(
     session.map_err(|_| AUTHORIZATION_TASK_FAILED.to_string())?
 }
 
-/// Recorded listens are sent as they are heard while an account is signed in.
-pub(crate) struct Listens(pub(crate) std::sync::Weak<Scrobbler>);
-
-impl crate::features::Feature for Listens {
-    fn wanted(&self, settings: &crate::settings::StoredSettings, _: &library::Catalog) -> bool {
-        settings.scrobbling_secrets_present || !settings.scrobbling_credentials.is_empty()
-    }
-
-    fn hears(&self, scope: &Scope) -> bool {
-        matches!(scope, Scope::Listened { .. })
-    }
-
-    fn apply(self: Arc<Self>, _: Option<Vec<Arc<Change>>>) -> crate::features::Pass {
-        if let Some(scrobbler) = self.0.upgrade() {
-            scrobbler.wake();
-        }
-        Box::pin(std::future::ready(()))
-    }
-}
-
 #[derive(Clone)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Object))]
 pub struct ScrobblingOwner {
@@ -100,7 +80,7 @@ impl ScrobblingOwner {
             credential_work: Arc::new(Mutex::new(())),
             reload_queued: Arc::new(AtomicBool::new(false)),
         });
-        // The worker reads the switches and private mode when it sends; the secrets are read
+        // The worker reads the switches, private mode and offline when it sends; the secrets are read
         // again when the settings name other accounts, as a restore or Connect does.
         crate::settings::follow(
             &owner.runtime,
@@ -110,7 +90,7 @@ impl ScrobblingOwner {
                 if owner.scrobbler.stale(current) {
                     owner.reload_credentials();
                 }
-                if previous.ui.private() != current.ui.private()
+                if previous.ui.no_third_parties() != current.ui.no_third_parties()
                     || previous.scrobbling != current.scrobbling
                 {
                     owner.scrobbler.wake();

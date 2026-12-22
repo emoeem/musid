@@ -10,6 +10,7 @@ use sources::{
 
 struct MusidSetupFlow {
     presentation: &'static SourcePresentation,
+    name: Rc<RefCell<String>>,
     disabled: Rc<RefCell<HashSet<String>>>,
 }
 
@@ -19,25 +20,28 @@ pub(super) fn setup_flow(
 ) -> Rc<dyn SourceSetupFlow> {
     Rc::new(MusidSetupFlow {
         presentation,
+        name: Rc::new(RefCell::new(presentation.title())),
         disabled: Rc::new(RefCell::new(HashSet::new())),
     })
 }
 
 impl SourceSetupFlow for MusidSetupFlow {
     fn view(&self, shell: &Rc<Shell>, context: &SetupViewContext) -> gtk::Widget {
-        let (scroller, content, _actions, status) =
-            setup_scaffold(shell, context, self.presentation);
+        let (scroller, content, actions, status) =
+            setup_scaffold(shell, self.presentation.icon(), &self.presentation.title());
 
         let general = adw::PreferencesGroup::builder()
-            .title(tr("musid"))
+            .title(self.presentation.title())
             .description(tr(
                 "Aggregated streaming search, daily charts, lyrics, and share-link import",
             ))
             .build();
         let name_row = adw::EntryRow::builder()
             .title(tr("Name"))
-            .text(tr("musid"))
+            .text(self.name.borrow().as_str())
             .build();
+        let draft = Rc::clone(&self.name);
+        name_row.connect_text_notify(move |row| *draft.borrow_mut() = row.text().to_string());
         general.add(&name_row);
         content.append(&general);
 
@@ -50,50 +54,40 @@ impl SourceSetupFlow for MusidSetupFlow {
         let accounts_group = build_accounts_group(shell);
         content.append(&accounts_group);
 
-        let connect = gtk::Button::builder()
-            .label(tr("Connect"))
-            .halign(gtk::Align::Center)
-            .margin_top(6)
-            .build();
+        let connect = text_button("rufin-network-server-symbolic", "Connect");
         connect.add_css_class("suggested-action");
-        connect.add_css_class("pill");
         connect_entry_row_activation(&name_row, &connect);
+        source_enter_controller(&connect);
+        *context.actions.borrow_mut() = Some(SetupActions {
+            status: status.clone(),
+            connect: connect.clone(),
+            ready: Rc::new(|| true),
+        });
 
         let source = shell.products.source.clone();
         let disabled = Rc::clone(&self.disabled);
-        let weak_shell = Rc::downgrade(shell);
-        let connect_ref = connect.clone();
+        let name = Rc::clone(&self.name);
+        let status_for_connect = status.clone();
         connect.connect_clicked(move |button| {
             let mut disabled_providers: Vec<String> = disabled.borrow().iter().cloned().collect();
             disabled_providers.sort();
             let all_count = source.musid_providers().len();
             if all_count > 0 && disabled_providers.len() >= all_count {
-                if let Some(shell) = weak_shell.upgrade() {
-                    shell
-                        .control_feedback
-                        .show_feedback_toast(tr("Enable at least one music service"));
-                }
+                status_for_connect.set_text(&tr("Enable at least one music service"));
+                status_for_connect.add_css_class("error-text");
+                status_for_connect.set_visible(true);
                 return;
             }
-            button.set_sensitive(false);
-            let source = source.clone();
-            let button = connect_ref.clone();
-            let weak_shell = weak_shell.clone();
-            let name = name_row.text().trim().to_string();
-            let settings = MusidSettingsInput { disabled_providers };
-            glib::spawn_future_local(async move {
-                if let Err(error) = source
-                    .add_musid(Some(name).filter(|s| !s.is_empty()), settings)
-                    .await
-                    && let Some(shell) = weak_shell.upgrade()
-                {
-                    shell.control_feedback.show_feedback_toast(error);
-                }
-                button.set_sensitive(true);
+            begin_connect_attempt(&status_for_connect, button, &tr("Preparing library..."));
+            let name = name.borrow().trim().to_string();
+            source.configure_source(SourceSetup::Musid {
+                name: Some(name).filter(|s| !s.is_empty()),
+                settings: MusidSettingsInput { disabled_providers },
             });
         });
 
-        content.append(&connect);
+        actions.append(&connect);
+        content.append(&actions);
         content.append(&status);
         scroller.upcast()
     }

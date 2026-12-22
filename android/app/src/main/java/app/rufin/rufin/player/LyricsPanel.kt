@@ -87,7 +87,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import app.rufin.rufin.shared.lyrics.LyricsAlignment
 import app.rufin.rufin.shared.lyrics.LyricsAgentRole
-import app.rufin.rufin.shared.lyrics.externalLyricsProviderTitle
 import app.rufin.rufin.shared.lyrics.lyricsOffsetForLineAt
 import app.rufin.rufin.shared.playback.CurrentMediaId
 import app.rufin.rufin.shared.playback.TransportStatus
@@ -636,6 +635,10 @@ private fun LyricsDocumentView(player: PlayerConnection, current: AndroidLyricsS
                 line.translation?.let { companion(it, Modifier.padding(top = 6.dp)) }
             }
         }
+        current.credit?.let { credit ->
+            item { Text(credit, Modifier.fillMaxWidth().padding(top = 12.dp), color = normal, textAlign = placement.text,
+                style = MaterialTheme.typography.bodySmall) }
+        }
     }
     }
 }
@@ -790,7 +793,7 @@ private fun LyricsSearchSheet(player: PlayerConnection, token: CurrentMediaId, o
             if (matchingSearch && player.lyricsSearching) CircularProgressIndicator()
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                 items(results.orEmpty(), key = { "${it.provider}:${it.id}" }) { hit ->
-                    ListItem(supportingContent = { Text("${hit.artistName} · ${hit.albumName}\n${externalLyricsProviderTitle(hit.provider)}") },
+                    ListItem(supportingContent = { Text("${hit.artistName} · ${hit.albumName}\n${hit.providerName}") },
                         modifier = Modifier.clickable { player.previewLyrics(token, hit); onDismiss() },
                     ) { Text(hit.trackName) }
                 }

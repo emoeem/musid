@@ -7,7 +7,7 @@ use adw::prelude::*;
 use localization::{msgid, tr, tr_with};
 
 use crate::shell::shell::Shell;
-use crate::widgets::field_layout::{compact_field_row_group, style_compact_field_row};
+use crate::widgets::field_layout::compact_field_row_group;
 use crate::widgets::layout::large_popup_content_width;
 use rufin_core::metadata::MetadataItemId;
 use sources::SourceMetadataError;
@@ -302,7 +302,6 @@ fn append_named_entry(
     if writable {
         row.set_tooltip_text(None);
     }
-    style_compact_field_row(&row);
     entries.push(MetadataEntry {
         field: field.key.clone(),
         group: compact_field_row_group(&row),
@@ -413,7 +412,6 @@ fn append_lock(
         .active(value.unwrap_or(false))
         .build();
     row.set_sensitive(writable);
-    style_compact_field_row(&row);
     *target = Some(row);
 }
 
@@ -904,20 +902,21 @@ fn present_local_access_recovery(
             dialog.close();
         }
     });
-    let access = shell
+    let pairs = shell
         .source
         .configured
         .borrow()
         .local_access
         .iter()
         .find(|summary| summary.source_id == selected.source_id)
-        .and_then(|summary| summary.access.clone());
-    crate::widgets::local_access::mount_metadata_local_access_mapping(
+        .map(|summary| summary.pairs.clone())
+        .unwrap_or_default();
+    crate::widgets::local_access::LocalAccessEditor::mount(
         &shell.products.source,
         &shell.chrome.window,
-        &selected.source_id,
-        access.as_ref(),
-        source_path,
+        selected.source_id.clone(),
+        pairs,
+        Some(source_path.to_owned()),
         &recovery_content,
         retry,
     );

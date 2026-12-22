@@ -39,10 +39,6 @@ impl PlayerUi {
 
         const KEY: &str = "japanese-dictionary";
         match status {
-            JapaneseDictionaryStatus::Downloading => shell.control_feedback.set_sticky(
-                KEY,
-                Notice::working(localization::tr("Downloading Japanese dictionary..."), None),
-            ),
             JapaneseDictionaryStatus::Failed => {
                 let lyrics = shell.products.lyrics.clone();
                 shell.control_feedback.set_sticky(
@@ -550,10 +546,11 @@ impl PlayerUi {
     ) {
         let mut current_provider = None;
         for result in results {
-            if current_provider != Some(result.provider) {
-                current_provider = Some(result.provider);
+            if current_provider != Some(&result.provider) {
+                current_provider = Some(&result.provider);
                 let header = adw::ActionRow::builder()
-                    .title(result.provider.title())
+                    .title(&result.provider_name)
+                    .use_markup(false)
                     .activatable(false)
                     .build();
                 header.add_css_class("property");

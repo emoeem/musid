@@ -495,6 +495,23 @@ pub fn home_provider_title(section_id: &str, title: Option<&str>) -> String {
 }
 use localization::msgid;
 
+/// The tip under a server's Local Address field.
+#[cfg_attr(feature = "bindings", uniffi::export)]
+pub fn local_address_tip() -> String {
+    msgid("Optional, if you entered a public address and want faster connection on LAN.").to_owned()
+}
+
+/// Where the update check looks, under its interval in the first run's setup.
+pub fn release_check_subtitle(channel: crate::release_update::ReleaseChannel) -> &'static str {
+    use crate::release_update::ReleaseChannel;
+    match channel {
+        ReleaseChannel::GitHub => msgid("New Musid releases from GitHub"),
+        ReleaseChannel::FDroid => msgid("New Rufin releases on F-Droid"),
+        ReleaseChannel::Flathub => msgid("New Rufin releases on Flathub"),
+        ReleaseChannel::Nixpkgs => msgid("New Rufin releases in nixos-unstable"),
+    }
+}
+
 pub fn home_block_title(value: HomeBlockKind) -> &'static str {
     match value {
         HomeBlockKind::Showcase => msgid("Showcase"),
@@ -520,6 +537,7 @@ pub fn search_section_title(section: library::SearchSection) -> &'static str {
         SearchSection::Playlists => msgid("Playlists"),
         SearchSection::SmartPlaylists => msgid("Smart Playlists"),
         SearchSection::Stations => msgid("Stations"),
+        SearchSection::Plugins => msgid("Plugins"),
     }
 }
 
@@ -537,6 +555,7 @@ pub fn search_section_icon(section: library::SearchSection) -> &'static str {
         SearchSection::Playlists => Item::Playlists,
         SearchSection::SmartPlaylists => Item::SmartPlaylists,
         SearchSection::Stations => Item::Radio,
+        SearchSection::Plugins => return "rufin-insert-object-symbolic",
     };
     crate::route::sidebar_route_descriptor(item).icon_name
 }
@@ -1175,6 +1194,7 @@ pub fn playback_output_kind(output: &playback::PlaybackOutput) -> Option<String>
             playback::RemoteOutputProtocol::GoogleCast => localization::tr("Google Cast"),
             playback::RemoteOutputProtocol::PlexCompanion => "Plex Companion".into(),
             playback::RemoteOutputProtocol::RufinConnect => localization::tr("Rufin Connect"),
+            playback::RemoteOutputProtocol::Plugin => localization::tr("Plugin"),
         },
     })
 }
@@ -1252,4 +1272,58 @@ pub fn is_local_name(entry: &str) -> bool {
     host.trim_end_matches('.')
         .to_ascii_lowercase()
         .ends_with(".local")
+}
+
+/// What the offline row says under its title, and its title where it has no second line, as
+/// a menu item, for `cause` with the selected `server`'s name. `automatic` is whether pages
+/// narrow by themselves while the server doesn't answer.
+pub fn offline_texts(
+    cause: crate::runtime::source::OfflineCause,
+    server: &str,
+    automatic: bool,
+) -> (String, String) {
+    use crate::runtime::source::OfflineCause;
+    let server = [("server", server)];
+    let offline = || localization::tr("Offline");
+    match cause {
+        OfflineCause::None if automatic => (
+            localization::tr("Turns on by itself when the server doesn't answer"),
+            offline(),
+        ),
+        OfflineCause::None | OfflineCause::Manual => (String::new(), offline()),
+        OfflineCause::Checking => (
+            localization::tr_with("Checking {server}...", &server),
+            localization::tr_with("Offline (checking {server}...)", &server),
+        ),
+        OfflineCause::Unreachable => (
+            localization::tr_with("{server} doesn't answer", &server),
+            localization::tr_with("Offline until {server} answers", &server),
+        ),
+        OfflineCause::ShowingAll => (
+            localization::tr_with("{server} doesn't answer", &server),
+            offline(),
+        ),
+    }
+}
+
+/// What an empty page says while pages show only what plays here: nothing of the selected
+/// `server`'s is on this device.
+pub fn offline_empty(server: &str) -> String {
+    localization::tr_with("Nothing from {server} is downloaded", &[("server", server)])
+}
+
+/// The line under a server's saved folder pairs: how many of the paths it reports they match.
+#[cfg_attr(feature = "bindings", uniffi::export)]
+pub fn local_access_saved_text(status: crate::runtime::source::LocalAccessStatus) -> String {
+    if status.total_track_count == 0 {
+        return localization::tr("Saved");
+    }
+    let total = status.total_track_count.to_string();
+    let matched = status.matched_track_count.to_string();
+    localization::trn_with(
+        "Saved mapping. {matched} of {total} server path matches",
+        "Saved mapping. {matched} of {total} server paths match",
+        status.total_track_count as u64,
+        &[("matched", matched.as_str()), ("total", total.as_str())],
+    )
 }

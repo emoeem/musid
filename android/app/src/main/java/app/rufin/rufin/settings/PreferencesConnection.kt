@@ -30,6 +30,7 @@ internal class PreferencesConnection(private val connection: RufinConnection, co
     private val context = context.applicationContext
     private val packaged = context.assets.list("").orEmpty().filter { it.endsWith(".po") }.toSet()
     val accounts = ScrobblingAccounts(connection, this, this.context)
+    val plugins = PluginsConnection(connection)
     var state by mutableStateOf<AndroidPreferencesState?>(null)
         private set
     var translationRevision by mutableIntStateOf(0)
@@ -49,6 +50,9 @@ internal class PreferencesConnection(private val connection: RufinConnection, co
     var pictureInPicture by mutableStateOf(true)
         private set
     var themeErrors by mutableStateOf<List<String>>(emptyList())
+        private set
+    /** Where the update check looks, untranslated. */
+    var releaseCheckSubtitle by mutableStateOf<String?>(null)
         private set
     val applicationSettings by derivedStateOf(structuralEqualityPolicy()) { connection.preferences?.player?.application }
     val castNetworkInterface by derivedStateOf(structuralEqualityPolicy()) { connection.preferences?.castNetworkInterface }
@@ -89,8 +93,13 @@ internal class PreferencesConnection(private val connection: RufinConnection, co
             service.runtime.collectLatest { result ->
                 val runtime = result?.getOrNull() ?: return@collectLatest
                 val preferences = runtime.preferences()
+                runtime.releaseUpdates().let { owner ->
+                    try { releaseCheckSubtitle = owner.checkSubtitle() } finally { owner.destroy() }
+                }
                 settings = runtime.settings()
                 scrobbling = runtime.scrobbling()
+                val corePlugins = runtime.plugins()
+                plugins.attach(corePlugins)
                 installedCatalogIds = null
                 bridge = preferences
                 val subscription = preferences.subscribe(packaged.map { it.removeSuffix(".po") })
@@ -106,6 +115,8 @@ internal class PreferencesConnection(private val connection: RufinConnection, co
                     preferences.destroy()
                     settings?.destroy(); settings = null
                     scrobbling?.destroy(); scrobbling = null
+                    plugins.attach(null)
+                    corePlugins.destroy()
                 }
             }
         }

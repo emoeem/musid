@@ -74,7 +74,7 @@ impl MetadataEditor {
                 can_search: settings
                     .lyrics
                     .preferences
-                    .external_lyrics_network_allowed(settings.private()),
+                    .external_lyrics_network_allowed(settings.no_third_parties()),
                 storages,
                 storage,
                 artist: state.values.get("artist").cloned().unwrap_or_default(),
@@ -97,18 +97,18 @@ impl MetadataEditor {
             if !settings
                 .lyrics
                 .preferences
-                .external_lyrics_network_allowed(settings.private())
+                .external_lyrics_network_allowed(settings.no_third_parties())
             {
                 return Ok(Vec::new());
             }
             if artist.trim().is_empty() && title.trim().is_empty() {
                 return Ok(Vec::new());
             }
-            let providers = settings
-                .lyrics
-                .preferences
-                .external_lyrics_providers
-                .clone();
+            let providers = self
+                .source
+                .shared
+                .plugins
+                .lyrics_providers(&settings.lyrics.preferences.external_lyrics_providers);
             self.source
                 .shared
                 .runtime
@@ -133,7 +133,7 @@ impl MetadataEditor {
             if !settings
                 .lyrics
                 .preferences
-                .external_lyrics_network_allowed(settings.private())
+                .external_lyrics_network_allowed(settings.no_third_parties())
                 || !settings
                     .lyrics
                     .preferences
@@ -142,11 +142,18 @@ impl MetadataEditor {
             {
                 return Ok(None);
             }
+            let providers = self
+                .source
+                .shared
+                .plugins
+                .lyrics_providers(std::slice::from_ref(&result.provider));
             let bundle = self
                 .source
                 .shared
                 .runtime
-                .spawn(async move { ::lyrics::lyrics_from_search_result(&result).await })
+                .spawn(
+                    async move { ::lyrics::lyrics_from_search_result(&providers, &result).await },
+                )
                 .await
                 .map_err(|error| Error::Write(error.to_string()))?
                 .map_err(Error::Write)?;

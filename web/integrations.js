@@ -1,15 +1,18 @@
 // Integrations, as GTK's page: the list of services beside the open one's page on wide
 // windows; narrow windows open each page from the list, with Back.
 import { api, browserHeaders } from "./connection.js";
+import { openPluginPage } from "./plugins.js";
 import { listRows, openPreferences, set } from "./preferences.js";
-import { openSource } from "./sources.js";
-import { $, el, run, tr } from "./ui.js";
+import { chooseFolder, connectionKind, openSource } from "./sources.js";
+import { $, el, icon, run, tr } from "./ui.js";
 
 let values = {};
 let providers = {};
 let scrobbling = null;
 let folders = [];
 let folderStatus = {};
+// The drive plugins, which get Remote folders pages beside WebDAV and SMB.
+let drives = [];
 let savedRelay = null;
 let selected = "lastfm";
 // The server whose page is open.
@@ -86,6 +89,7 @@ function showStatus() {
       page(id).querySelector("[data-disconnect]").hidden = !account.saved;
     }
     showServers();
+    showPluginScrobblers();
   }
   showRow("add_server", tr("ListenBrainz or Audioscrobbler API"), false);
   const metadata = values["/external_metadata_enabled"] !== false;
@@ -101,8 +105,118 @@ function showStatus() {
   const services = [["/external_site_links/lastfm", "Last.fm"], ["/external_site_links/musicbrainz", "MusicBrainz"], ["/external_site_links/server", tr("Server")]]
     .filter(([path]) => values[path]).map(([, name]) => name);
   showRow("links", links ? services.join(", ") : tr("Off"), links);
+  showNowPlayingFiles();
   for (const kind of ["webdav", "smb"])
-    showRow(kind, folderStatus[kind] || "", folders.some((item) => (item.kind === "smb") === (kind === "smb")));
+    showRow(kind, folderStatus[kind] || "", folders.some((item) => item.kind === kind));
+  for (const entry of driveKinds())
+    showRow(entry.kind, folderStatus.drives?.[entry.plugin] || "", folders.some((item) => connectionKind(item) === entry.kind));
+}
+
+// Now playing files, as GTK's page: the folder, one row a text file and the cover's name.
+function showNowPlayingFiles() {
+  const enabled = values["/now_playing_files/enabled"] === true;
+  const folder = values["/now_playing_files/folder"] || "";
+  showRow("now_playing_files", !enabled ? tr("Off") : folder || tr("Choose a folder"), enabled);
+  $("now-playing-folder").textContent = folder || tr("None chosen");
+  const name = $("now-playing-cover-name");
+  if (document.activeElement !== name) name.value = values["/now_playing_files/cover_name"] || "";
+  const texts = values["/now_playing_files/texts"] || [];
+  $("now-playing-texts").replaceChildren(...texts.map((text, index) => {
+    const row = el("div", "pref-row");
+    const label = el("span", "pref-label");
+    label.append(el("span", "", text.name), el("small", "", text.template));
+    row.append(label);
+    for (const [name, title, action] of [
+      ["rufin-document-edit-symbolic", tr("Edit"), () => editText(index)],
+      ["rufin-user-trash-symbolic", tr("Remove"), () => set("/now_playing_files/texts", texts.filter((_, at) => at !== index))],
+    ]) {
+      const button = el("button", "icon-button");
+      button.type = "button";
+      button.title = title;
+      button.setAttribute("aria-label", `${title}: ${text.name}`);
+      button.append(icon(name));
+      button.addEventListener("click", action);
+      row.append(button);
+    }
+    return row;
+  }));
+}
+
+// The text file being edited in its dialog: its index, or null for a new one.
+let editing = null;
+
+// What the template holds for what plays now, and the fields to insert the first time.
+async function previewText() {
+  const answer = await api("/now-playing-files", "POST", { template: $("now-playing-text-template").value });
+  const fields = $("now-playing-text-fields");
+  if (!fields.childElementCount)
+    fields.replaceChildren(...answer.fields.map(({ field, title }) => {
+      const button = el("button", "", title);
+      button.type = "button";
+      button.addEventListener("click", () => {
+        const input = $("now-playing-text-template");
+        const at = input.selectionStart ?? input.value.length;
+        input.setRangeText(`{${field}}`, at, input.selectionEnd ?? at, "end");
+        input.focus();
+        run(previewText);
+      });
+      return button;
+    }));
+  const preview = $("now-playing-text-preview");
+  preview.classList.toggle("empty", answer.text == null);
+  preview.textContent = answer.text ?? tr("Nothing plays now");
+}
+
+function editText(index) {
+  editing = index;
+  const text = index == null ? { name: "", template: "" } : values["/now_playing_files/texts"][index];
+  $("now-playing-text-name").value = text.name;
+  $("now-playing-text-template").value = text.template;
+  $("now-playing-text-dialog").showModal();
+  $("now-playing-text-name").focus();
+  run(previewText);
+}
+
+function initNowPlayingFiles() {
+  $("now-playing-folder-choose").addEventListener("click", () =>
+    chooseFolder(values["/now_playing_files/folder"], (path) => set("/now_playing_files/folder", path)));
+  $("now-playing-add-text").addEventListener("click", () => editText(null));
+  const name = $("now-playing-cover-name");
+  name.addEventListener("change", () => {
+    if (name.value.trim()) set("/now_playing_files/cover_name", name.value.trim());
+    else name.value = values["/now_playing_files/cover_name"] || "";
+  });
+  $("now-playing-text-template").addEventListener("input", () => run(previewText));
+  $("now-playing-text-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = { name: $("now-playing-text-name").value.trim(), template: $("now-playing-text-template").value };
+    if (!text.name) return;
+    const texts = [...(values["/now_playing_files/texts"] || [])];
+    if (editing == null) texts.push(text);
+    else texts[editing] = text;
+    $("now-playing-text-dialog").close();
+    set("/now_playing_files/texts", texts);
+  });
+}
+
+// One row per scrobbler a plugin adds, before Add server. It opens the plugin's own page,
+// where its settings and its switch are.
+function showPluginScrobblers() {
+  const list = $("integrations-scrobbling");
+  const plugins = scrobbling.plugins;
+  for (const row of list.querySelectorAll("[data-plugin]")) if (!plugins.some((item) => item.id === row.dataset.integration)) row.remove();
+  for (const item of plugins) {
+    let row = rowOf(item.id);
+    if (!row) {
+      row = rowOf("add_server").cloneNode(true);
+      row.dataset.integration = item.id;
+      row.dataset.plugin = "";
+      row.addEventListener("click", () => run(() => openPluginPage(item.id)));
+      list.insertBefore(row, rowOf("add_server"));
+    }
+    row.querySelector(".pref-label > span").textContent = item.name;
+    showRow(item.id, item.status, item.sending);
+  }
 }
 
 // One row per added server, before Add server.
@@ -182,23 +296,74 @@ function showProviders() {
   }
 }
 
+// The drive kinds: each drive plugin, and the plugin of a saved drive connection that is
+// no longer installed, named by its id.
+function driveKinds() {
+  const kinds = drives.map((drive) => ({ kind: `plugin:${drive.plugin}`, plugin: drive.plugin, title: drive.title, installed: true }));
+  for (const item of folders)
+    if (item.kind === "plugin" && !kinds.some((entry) => entry.plugin === item.plugin))
+      kinds.push({ kind: connectionKind(item), plugin: item.plugin, title: item.plugin, installed: false });
+  return kinds;
+}
+
+// A row and a page for each drive kind, after SMB's, made as SMB's are.
+function showDrives() {
+  const kinds = driveKinds();
+  for (const row of document.querySelectorAll(".integration-row[data-drive]"))
+    if (!kinds.some((entry) => entry.kind === row.dataset.integration)) {
+      page(row.dataset.integration)?.remove();
+      row.remove();
+      if (selected === row.dataset.integration) open("lastfm");
+    }
+  let after = [rowOf("smb"), page("smb")];
+  for (const entry of kinds) {
+    let row = rowOf(entry.kind);
+    if (!row) {
+      row = rowOf("smb").cloneNode(true);
+      row.dataset.integration = entry.kind;
+      row.dataset.drive = "";
+      row.setAttribute("aria-current", "false");
+      row.addEventListener("click", () => open(entry.kind));
+      const shown = page("smb").cloneNode(true);
+      shown.dataset.integrationPage = entry.kind;
+      shown.hidden = true;
+      shown.querySelector("[data-folders]").dataset.folders = entry.kind;
+      const add = shown.querySelector("[data-file-connection]");
+      add.dataset.fileConnection = entry.kind;
+      add.addEventListener("click", () => openSource(null, { kind: entry.kind, saved: () => run(loadFolders) }));
+      after[1].after(shown);
+    }
+    after[0].after(row);
+    after = [row, page(entry.kind)];
+    row.querySelector(".pref-label > span").textContent = entry.title;
+    const shown = page(entry.kind);
+    shown.querySelector("[data-hero-name]").textContent = entry.title;
+    shown.querySelector("[data-hero-status]").textContent = tr("Remote folders on {name}", { name: entry.title });
+    const add = shown.querySelector("[data-file-connection]");
+    add.hidden = !entry.installed;
+    add.querySelector(".pref-label > span").textContent = tr("Add {name} folder", { name: entry.title });
+  }
+}
+
 function showFolders() {
   for (const host of document.querySelectorAll("[data-folders]")) {
     const kind = host.dataset.folders;
-    host.replaceChildren(...folders.filter((item) => (item.kind === "smb") === (kind === "smb")).map((item) => {
+    host.replaceChildren(...folders.filter((item) => connectionKind(item) === kind).map((item) => {
       const row = el("button", "pref-row pref-link");
       row.type = "button";
       const label = el("span", "pref-label");
       label.append(el("span", "", item.name));
       row.append(label);
-      row.addEventListener("click", () => openSource(item, { kind: item.kind, saved: () => run(loadFolders) }));
+      const reload = () => run(loadFolders);
+      row.addEventListener("click", () => openSource(item, { kind: item.kind, saved: reload, removed: reload }));
       return row;
     }));
   }
 }
 
 async function loadFolders() {
-  [folders, folderStatus] = await Promise.all([api("/integrations/files"), api("/integrations/files/status")]);
+  [folders, folderStatus, drives] = await Promise.all([api("/integrations/files"), api("/integrations/files/status"), api("/sources/drives")]);
+  showDrives();
   showFolders();
   showStatus();
 }
@@ -454,6 +619,7 @@ function init() {
   for (const input of document.querySelectorAll('[name="add-server-protocol"]')) input.addEventListener("change", showProtocol);
   for (const node of document.querySelectorAll("[data-file-connection]"))
     node.addEventListener("click", () => openSource(null, { kind: node.dataset.fileConnection, saved: () => run(loadFolders) }));
+  initNowPlayingFiles();
   document.querySelector('.pref-tab[data-page="integrations"]').addEventListener("click", () => {
     open(selected);
     closeIntegration();

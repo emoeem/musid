@@ -109,6 +109,7 @@ internal fun settingsSearchItems(model: RufinConnection, preferences: Preference
         rows(null, "Language")
         rows("Accessibility", "Reduce motion")
         rows("App settings", "Starting page", "App icon", "Keep running in the background", "Update check interval")
+        rows("Offline", "Offline", "When the server doesn’t answer")
         rows("Notifications", "Control notifications", "Release notifications")
         rows("Behavior", "Show whole covers", "Prefer distinct track covers")
     }
@@ -172,6 +173,17 @@ internal fun settingsSearchItems(model: RufinConnection, preferences: Preference
     page(MoreDestination.Integration, integration = IntegrationPage("links", translate("Page links"))) {
         rows(null, "Show external site links")
         rows("Services", "Last.fm", "MusicBrainz", "Server")
+    }
+    page(MoreDestination.Plugins) {
+        val plugins = runCatching { preferences.plugins.pageNow() }.getOrNull()
+        group("Sources")
+        plugins?.sources?.forEach { row(it.name, translate("Sources")) }
+        rows("Sources", "Update automatically", "Add Source")
+        group("Plugins")
+        // Its search field ends the group's heading: the group shows.
+        row(translate("Search plugins"), translate("Plugins"), target = translate("Plugins"))
+        plugins?.plugins?.forEach { row(it.name, translate("Plugins"), it.summary) }
+        plugins?.offered?.forEach { row(it.name, translate("Plugins"), it.summary) }
     }
     page(MoreDestination.Playback, PlaybackTab.Queue) {
         // The crossfade rows' words are core's; the seconds are titled for the chosen behavior.

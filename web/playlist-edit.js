@@ -147,7 +147,7 @@ function showFile(settings) {
   if (pill) pill.replaceChildren(icon("rufin-document-open-symbolic"), el("span", "", $("playlist-file-name").value || $("playlist-file-display").dataset.unlinked), icon("rufin-pan-down-symbolic"));
   run(async () => {
     const sources = await api("/sources");
-    $("playlist-file-source").replaceChildren(new Option(tr("Rufin host"), ""), ...sources.sources.filter((source) => ["local", "smb", "webdav"].includes(source.kind)).map((source) => new Option(source.name, source.id)));
+    $("playlist-file-source").replaceChildren(new Option(tr("Musid host"), ""), ...sources.sources.filter((source) => ["local", "smb", "webdav"].includes(source.kind)).map((source) => new Option(source.name, source.id)));
     $("playlist-file-source").value = link?.source_id || "";
   });
 }

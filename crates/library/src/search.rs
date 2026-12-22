@@ -51,10 +51,12 @@ pub enum SearchSection {
     Playlists,
     SmartPlaylists,
     Stations,
+    /// What plugins find, which the library holds none of: its keys count its results.
+    Plugins,
 }
 
 impl SearchSection {
-    pub const COUNT: usize = 9;
+    pub const COUNT: usize = 10;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Tracks,
         Self::Albums,
@@ -65,6 +67,7 @@ impl SearchSection {
         Self::Playlists,
         Self::SmartPlaylists,
         Self::Stations,
+        Self::Plugins,
     ];
     /// The sections a server's search finds, by the index of their kind in its pages.
     pub const SERVER: [Self; 3] = [Self::Tracks, Self::Albums, Self::Artists];
@@ -79,6 +82,7 @@ pub struct SearchRequest {
     query: String,
     source: Option<SourceKey>,
     offline: Vec<SourceKey>,
+    here: bool,
 }
 
 impl SearchRequest {
@@ -92,6 +96,7 @@ impl SearchRequest {
             query,
             source: None,
             offline: Vec::new(),
+            here: false,
         }
     }
 
@@ -107,6 +112,17 @@ impl SearchRequest {
     pub fn offline(mut self, offline: Vec<SourceKey>) -> Self {
         self.offline = offline;
         self
+    }
+
+    /// Finds only what plays on this device, as the library's pages list it while they show
+    /// only that.
+    pub fn here(mut self, here: bool) -> Self {
+        self.here = here;
+        self
+    }
+
+    pub fn only_here(&self) -> bool {
+        self.here
     }
 
     pub fn query(&self) -> &str {
@@ -307,10 +323,16 @@ fn section_read(
     source: SourceKey,
     folder: Option<FolderKey>,
     offline: bool,
+    here: bool,
 ) -> Option<Read> {
     let list = |kind| {
         Read::List(ListRead {
             folder,
+            filters: Filters {
+                here,
+                ..Filters::default()
+            }
+            .into(),
             ..ListRead::new(kind, Some(source), LibraryField::Title)
         })
     };
@@ -319,6 +341,7 @@ fn section_read(
             folder,
             filters: Filters {
                 downloaded: offline,
+                here,
                 ..Filters::default()
             }
             .into(),
@@ -330,7 +353,10 @@ fn section_read(
         }),
         SearchSection::Genres => list(ListKind::Genres),
         SearchSection::Moods => list(ListKind::Moods),
-        SearchSection::Playlists | SearchSection::SmartPlaylists | SearchSection::Stations => {
+        SearchSection::Playlists
+        | SearchSection::SmartPlaylists
+        | SearchSection::Stations
+        | SearchSection::Plugins => {
             return None;
         }
     })
@@ -407,7 +433,7 @@ impl Catalog {
                 SearchSection::SmartPlaylists => {
                     Item::Smart(crate::SmartPlaylistKey::from_raw(key))
                 }
-                SearchSection::Stations => return None,
+                SearchSection::Stations | SearchSection::Plugins => return None,
             })
         };
         let items = (keys.iter().take(crate::read::WINDOW))
@@ -442,7 +468,7 @@ impl Catalog {
                 (snapshot.playlists.get(*key)).is_some_and(|it| !it.deleted())
             }
             SearchSection::SmartPlaylists => snapshot.smart_playlists.contains_key(key),
-            SearchSection::Stations => true,
+            SearchSection::Stations | SearchSection::Plugins => true,
         };
         SearchFound {
             keys: std::array::from_fn(|index| {
@@ -478,9 +504,13 @@ impl Catalog {
         let mut found: [Vec<(Rank, String, i64)>; SearchSection::COUNT] = Default::default();
         for source in sources {
             for section in sections {
-                let Some(read) =
-                    section_read(*section, source, folder, request.offline.contains(&source))
-                else {
+                let Some(read) = section_read(
+                    *section,
+                    source,
+                    folder,
+                    request.offline.contains(&source),
+                    request.here,
+                ) else {
                     continue;
                 };
                 let order = self.order(&read, cancellation).await?;
@@ -549,12 +579,14 @@ impl Catalog {
             };
             if sections.contains(&SearchSection::Playlists) {
                 // The playlists of the source and Rufin's, as the Playlists list shows them.
+                let context = Context::new(&snapshot);
                 let rows = (snapshot.playlists.iter())
                     .filter(|(_, record)| {
                         snapshot.listed_playlist(record)
                             && (record.source == crate::catalog::snapshot::NO_SOURCE
                                 || request.source.is_none()
                                 || source == Some(record.source))
+                            && (!request.here || context.holds_here(record))
                     })
                     .map(|(_, record)| (record.key, snapshot.text(record.name)))
                     .collect();

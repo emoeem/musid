@@ -702,7 +702,6 @@ pub(super) fn dictionary_json(status: &rufin_core::lyrics::JapaneseDictionarySta
     json!(match status {
         JapaneseDictionaryStatus::Idle => "idle",
         JapaneseDictionaryStatus::Loading => "loading",
-        JapaneseDictionaryStatus::Downloading => "downloading",
         JapaneseDictionaryStatus::Ready(_) => "ready",
         JapaneseDictionaryStatus::Failed => "failed",
         JapaneseDictionaryStatus::Private => "private",
@@ -724,7 +723,9 @@ pub(super) fn lyrics_json(
     let mut value = match current {
         CurrentLyrics::Cleared => json!({"state":"empty"}),
         CurrentLyrics::Loading { .. } => json!({"state":"loading"}),
-        CurrentLyrics::Ready { content, .. } => match content {
+        CurrentLyrics::Ready {
+            content, credit, ..
+        } => match content {
             Some(CurrentLyricsContent::Instrumental) => json!({"state":"instrumental"}),
             Some(CurrentLyricsContent::Document {
                 document,
@@ -734,6 +735,7 @@ pub(super) fn lyrics_json(
                 ..
             }) => json!({
                 "state": "ready",
+                "credit": credit,
                 "editing": editing.map(|editing| json!({
                     "can_undo": editing.can_undo,
                     "can_redo": editing.can_redo,

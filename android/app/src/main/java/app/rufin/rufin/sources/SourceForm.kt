@@ -1,11 +1,10 @@
 package app.rufin.rufin.sources
 
-import app.rufin.rufin.shared.rufin_core.*
-
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.*
-import app.rufin.rufin.shared.rufin_core.EditableSource
 import app.rufin.rufin.core.translate
+import app.rufin.rufin.shared.rufin_core.EditableSource
+import app.rufin.rufin.shared.rufin_core.ProviderRow
 import app.rufin.rufin.shared.rufin_core.SourceOwner
 import app.rufin.rufin.shared.sources.*
 
@@ -31,6 +30,8 @@ internal class SourceForm {
     var encryptSmb by mutableStateOf(false)
     var replaceHeaders by mutableStateOf(true)
     var disabledMusidProviders by mutableStateOf(emptySet<String>())
+    /** The plugin row selected for a new drive or music service. */
+    var drive by mutableStateOf<ProviderRow?>(null)
 
     fun load(editable: EditableSource) {
         val saved = editable
@@ -80,7 +81,8 @@ internal class SourceForm {
     fun fileCredentialsEdit(editing: Boolean = true) = FileCredentialsEdit(
         secret.text.toString().takeUnless { editing && it.isEmpty() }, if (!editing || replaceHeaders) fileHeaders() else null)
 
-    suspend fun submit(setup: SourceOwner, sourceId: String?) {
+    /** Saves the form; what it answers is the id of a new file connection or drive, which a picker selects. */
+    suspend fun submit(setup: SourceOwner, sourceId: String?): String? {
         val credentials = CredentialInput(optional(name), url.trim(), optional(localUrl), username.trim(), secret.text.toString(), trustInvalidCertificate)
         when (kind) {
             "jellyfin", "emby" -> setup.saveJellyfinEmby(sourceId,
@@ -89,14 +91,17 @@ internal class SourceForm {
             "navidrome", "subsonic" -> setup.saveSubsonic(sourceId,
                 if (kind == "navidrome") SubsonicFlavor.NAVIDROME else SubsonicFlavor.SUBSONIC,
                 SubsonicAuthentication.valueOf(subsonicAuth.uppercase()), credentials)
-            "webdav", "smb" -> setup.saveFiles(sourceId, kind == "smb", integration, name.trim(),
+            "webdav", "smb" -> return setup.saveFiles(sourceId, kind == "smb", integration, name.trim(),
                 fileSettings(), fileCredentialsEdit(sourceId != null))
             "plex" -> setup.savePlex(sourceId ?: error(translate("Sign in to Plex first")),
                 PlexSettingsInput(name.trim(), optional(url), trustInvalidCertificate))
             "musid" -> setup.saveMusid(sourceId, name.trim().ifEmpty { translate("musid") },
                 MusidSettingsInput(disabledMusidProviders.sorted()))
-            "peer" -> setup.savePeer(sourceId ?: error(translate("Select Source")), name.trim())
+            // Configured Connect and plugin sources only edit their name. New plugins can use their own name.
+            "peer", "plugin", "service" -> if (sourceId != null) setup.renameSource(sourceId, name.trim())
+                else return setup.savePluginSource(drive?.id ?: error(translate("Select Source")), name.trim(), integration)
             else -> error(translate("Select Source"))
         }
+        return null
     }
 }

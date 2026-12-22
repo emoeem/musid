@@ -28,6 +28,9 @@ internal class SourceSetupConnection(private val model: RufinConnection, val sou
         private set
     var musidServices by mutableStateOf<List<MusidProviderInfo>>(emptyList())
         private set
+    /** The drives and music services plugins add, offered after the built-in kinds. */
+    var drives by mutableStateOf<List<ProviderRow>>(emptyList())
+        private set
     var ready by mutableStateOf(false)
         private set
     var working by mutableStateOf(false)
@@ -67,7 +70,9 @@ internal class SourceSetupConnection(private val model: RufinConnection, val sou
                 val setup = runtime.source()
                 bridge = setup
                 musidServices = setup.musidProviders()
-                providers = listOf("local" to "Local", "jellyfin" to "Jellyfin", "emby" to "Emby", "plex" to "Plex", "navidrome" to "Navidrome", "subsonic" to "OpenSubsonic", "webdav" to "WebDAV", "smb" to "SMB / Samba", "musid" to "musid").map { (kind, title) -> kind to translate(title) }
+                providers = listOf("local", "jellyfin", "emby", "plex", "navidrome", "subsonic", "webdav", "smb", "musid")
+                    .mapNotNull { kind -> sourceKindTitle(kind)?.let { kind to it } }
+                if (sourceId == null) drives = withContext(Dispatchers.IO) { runtime.plugins().use { it.sourceRows() } }
                 sourceId?.let { form.load(withContext(Dispatchers.IO) { setup.editable(it) } ?: error(translate("Source is no longer available"))) }
                 ready = true
                 // Where the network needs no prompt, the list opens with what is on it.
@@ -111,6 +116,12 @@ internal class SourceSetupConnection(private val model: RufinConnection, val sou
         }
         discovery = null
         if (kind == "plex") loadSavedAccounts()
+    }
+    /** A plugin's drive: only its name, which starts as the drive's. */
+    fun selectDrive(drive: ProviderRow) {
+        cancelAuthorization()
+        form = SourceForm().also { it.kind = "plugin"; it.drive = drive; it.name = drive.title }
+        discovery = null
     }
     /** Servers on this network and, on the first run, Rufin devices to join; Android asks for the network first. */
     fun find(devices: Boolean) {
@@ -199,11 +210,12 @@ internal class SourceSetupConnection(private val model: RufinConnection, val sou
         if (!model.connectedService().requestLocalNetworkAccess()) error(translate("Local network permission was denied"))
         choices = bridge?.smbShares(form.fileSettings(), form.fileCredentials()).orEmpty()
     }
-    fun submit(onSuccess: () -> Unit) = run {
+    /** Saves the form; `onSuccess` gets the id of a new file connection or drive. */
+    fun submit(onSuccess: (String?) -> Unit) = run {
         if (form.kind in setOf("jellyfin", "emby", "navidrome", "subsonic") && form.localUrl.isNotBlank()
             && !model.connectedService().requestLocalNetworkAccess()) error(translate("Local network permission was denied"))
         val session = auth
-        if (authorized && session != null) {
+        val added = if (authorized && session != null) {
             val input = when (form.kind) {
                 "jellyfin" -> SourceAuthorizationInput.Jellyfin(form.optional(form.localUrl))
                 "emby" -> SourceAuthorizationInput.Emby(selectedServer)
@@ -217,7 +229,7 @@ internal class SourceSetupConnection(private val model: RufinConnection, val sou
             form.secret.clearText()
             auth?.destroy(); auth = null; authorized = false
         }
-        onSuccess()
+        onSuccess(added)
     }
     fun music(onSuccess: () -> Unit) = run {
         if (!model.addMediaLibraryForSetup()) error(translate("Music access permission was denied"))

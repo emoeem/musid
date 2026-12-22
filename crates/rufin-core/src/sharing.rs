@@ -89,7 +89,12 @@ fn link(source: &SourceConfiguration) -> Option<Link> {
         SourceKind::Jellyfin | SourceKind::Emby | SourceKind::Plex | SourceKind::Musid => {
             Some(Link::WebClient)
         }
-        SourceKind::Local | SourceKind::Webdav | SourceKind::Smb | SourceKind::Peer => None,
+        SourceKind::Local
+        | SourceKind::Webdav
+        | SourceKind::Smb
+        | SourceKind::Peer
+        | SourceKind::Plugin
+        | SourceKind::Service => None,
     }
 }
 
@@ -166,18 +171,21 @@ pub fn share(
             .configuration(&source_id)
             .ok_or("The connection no longer exists")?;
         match link(&source).ok_or(msgid("This item has no link to share"))? {
-            Link::Created => owner
-                .client(&source_id)?
-                .create_share(
-                    &object_id,
-                    &sources::NewShare {
-                        description: options.description.trim().to_owned(),
-                        expires_millis: options.expiry.millis(),
-                        downloadable: options.downloadable,
-                    },
-                )
-                .await
-                .map_err(string_error),
+            Link::Created => {
+                sources::offline::check().map_err(string_error)?;
+                owner
+                    .client(&source_id)?
+                    .create_share(
+                        &object_id,
+                        &sources::NewShare {
+                            description: options.description.trim().to_owned(),
+                            expires_millis: options.expiry.millis(),
+                            downloadable: options.downloadable,
+                        },
+                    )
+                    .await
+                    .map_err(string_error)
+            }
             Link::WebClient => source
                 .detail_web_url(&kind, &object_id)
                 .map_err(string_error),

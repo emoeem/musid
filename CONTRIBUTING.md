@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for your interest in contributing to Musid! 
+Thank you for your interest in contributing to Musid!
 
 Contributions are welcome for:
 

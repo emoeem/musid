@@ -16,6 +16,7 @@ use playback::{
 };
 
 use crate::relay::{PublishRequest, PublishedResource, RelayRepresentation, RelayServer};
+use crate::renderer::{Device, Driven, RendererMedia, RendererState, Report};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const STATUS_INTERVAL_MILLIS: u64 = 500;
@@ -29,25 +30,12 @@ struct CastMedia {
     position_observed: Instant,
 }
 
-enum SdkEvent {
-    Connected,
-    Disconnected,
-    Volume(f64),
-    Position(f64),
-    Duration(f64),
-    State(FutoPlaybackState),
-    Source(String),
-    Stopped,
-    Error(String),
-    OperationFailed(String),
-}
-
 struct FutoEventHandler {
-    events: Sender<SdkEvent>,
+    events: Sender<Report>,
 }
 
 impl FutoEventHandler {
-    fn publish(&self, event: SdkEvent) {
+    fn publish(&self, event: Report) {
         let _ = self.events.send(event);
     }
 }
@@ -55,42 +43,48 @@ impl FutoEventHandler {
 impl DeviceEventHandler for FutoEventHandler {
     fn connection_state_changed(&self, state: DeviceConnectionState) {
         match state {
-            DeviceConnectionState::Connected { .. } => self.publish(SdkEvent::Connected),
-            DeviceConnectionState::Disconnected => self.publish(SdkEvent::Disconnected),
+            DeviceConnectionState::Connected { .. } => self.publish(Report::Connected),
+            DeviceConnectionState::Disconnected => self.publish(Report::Disconnected),
             DeviceConnectionState::Connecting | DeviceConnectionState::Reconnecting => {}
         }
     }
 
     fn volume_changed(&self, volume: f64) {
-        self.publish(SdkEvent::Volume(volume));
+        self.publish(Report::Volume(volume));
     }
 
     fn time_changed(&self, time: f64) {
-        self.publish(SdkEvent::Position(time));
+        self.publish(Report::Position(time));
     }
 
     fn playback_state_changed(&self, state: FutoPlaybackState) {
-        self.publish(SdkEvent::State(state));
+        self.publish(Report::State(match state {
+            FutoPlaybackState::Idle => RendererState::Idle,
+            FutoPlaybackState::Buffering => RendererState::Buffering,
+            FutoPlaybackState::Playing => RendererState::Playing,
+            FutoPlaybackState::Paused => RendererState::Paused,
+            FutoPlaybackState::Ended => RendererState::Ended,
+        }));
     }
 
     fn duration_changed(&self, duration: f64) {
-        self.publish(SdkEvent::Duration(duration));
+        self.publish(Report::Duration(duration));
     }
 
     fn speed_changed(&self, _speed: f64) {}
 
     fn source_changed(&self, source: Source) {
         if let Source::Url { url, .. } = source {
-            self.publish(SdkEvent::Source(url));
+            self.publish(Report::Source(url));
         }
     }
 
     fn playback_stopped(&self) {
-        self.publish(SdkEvent::Stopped);
+        self.publish(Report::Stopped);
     }
 
     fn playback_error(&self, message: String) {
-        self.publish(SdkEvent::Error(message));
+        self.publish(Report::Error(message));
     }
 
     fn tracks_available(&self, _tracks: Vec<MediaTrack>) {}
@@ -102,7 +96,7 @@ impl DeviceEventHandler for FutoEventHandler {
     fn queue_changed(&self, _queue: QueueState) {}
 
     fn command_error(&self, error: ReceiverError) {
-        self.publish(SdkEvent::OperationFailed(format!(
+        self.publish(Report::OperationFailed(format!(
             "Google Cast receiver rejected a command: {error:?}"
         )));
     }
@@ -115,11 +109,65 @@ enum CastStateOutcome {
     Ended,
 }
 
-pub(crate) struct GoogleCastController {
-    _context: CastContext,
-    device: Arc<dyn CastingDevice>,
-    events: Receiver<SdkEvent>,
-    pending_events: VecDeque<SdkEvent>,
+/// A Google Cast receiver, as the controller asks it.
+struct CastDevice(Arc<dyn CastingDevice>);
+
+impl Device for CastDevice {
+    fn load(&self, media: &RendererMedia) -> Result<(), String> {
+        let metadata = (media.title.is_some() || media.picture.is_some()).then(|| Metadata {
+            title: media.title.clone(),
+            thumbnail_url: media.picture.clone(),
+        });
+        self.0
+            .load(
+                LoadRequest::Url {
+                    content_type: media.content_type.clone(),
+                    url: media.url.clone(),
+                    resume_position: media.start_seconds,
+                    speed: None,
+                    volume: None,
+                    metadata,
+                    request_headers: None,
+                },
+                Some(STATUS_INTERVAL_MILLIS),
+            )
+            .map_err(string_error)
+    }
+
+    fn resume(&self) -> Result<(), String> {
+        self.0.resume_playback().map_err(string_error)
+    }
+
+    fn pause(&self) -> Result<(), String> {
+        self.0.pause_playback().map_err(string_error)
+    }
+
+    fn stop(&self) -> Result<(), String> {
+        self.0.stop_playback().map_err(string_error)
+    }
+
+    fn seek(&self, seconds: f64) -> Result<(), String> {
+        self.0.seek(seconds).map_err(string_error)
+    }
+
+    fn change_volume(&self, volume: f64) -> Result<(), String> {
+        self.0.change_volume(volume).map_err(string_error)
+    }
+
+    fn disconnect(&self) {
+        let _ = self.0.disconnect();
+    }
+}
+
+/// Plays on a renderer that loads an address the relay serves: a Google Cast receiver, or
+/// one a plugin drives.
+pub(crate) struct RendererController {
+    _context: Option<CastContext>,
+    device: Box<dyn Device>,
+    /// What messages call the renderer.
+    receiver: String,
+    events: Receiver<Report>,
+    pending_events: VecDeque<Report>,
     current: Option<CastMedia>,
     playback_observed: bool,
     output_volume: f64,
@@ -136,8 +184,22 @@ pub(crate) struct GoogleCastController {
     observed_source: Option<String>,
 }
 
-impl GoogleCastController {
-    pub(crate) fn new(address: SocketAddr) -> Result<Self, String> {
+impl RendererController {
+    /// Drives a renderer an outside driver, such as a plugin, offers.
+    pub(crate) fn driven(name: &str, renderer: Arc<dyn crate::Renderer>) -> Self {
+        let (reports, events) = channel();
+        let device = Driven::start(renderer, reports);
+        Self::with(
+            None,
+            Box::new(device),
+            name.to_owned(),
+            events,
+            VecDeque::new(),
+        )
+    }
+
+    /// Connects to the Google Cast receiver at `address`.
+    pub(crate) fn cast(address: SocketAddr) -> Result<Self, String> {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let context = CastContext::new().map_err(|error| error.to_string())?;
         let info = DeviceInfo::chromecast(
@@ -166,19 +228,36 @@ impl GoogleCastController {
                 return Err("Google Cast receiver connection timed out".to_string());
             }
             match events.recv_timeout(remaining) {
-                Ok(SdkEvent::Connected) => break,
-                Ok(SdkEvent::Disconnected) => {
+                Ok(Report::Connected) => break,
+                Ok(Report::Disconnected) => {
                     return Err("Google Cast receiver disconnected while connecting".to_string());
                 }
-                Ok(SdkEvent::Error(error)) => return Err(error),
+                Ok(Report::Error(error)) => return Err(error),
                 Ok(event) => pending_events.push_back(event),
                 Err(_) => return Err("Google Cast receiver connection timed out".to_string()),
             }
         }
 
-        Ok(Self {
+        Ok(Self::with(
+            Some(context),
+            Box::new(CastDevice(device)),
+            "Google Cast receiver".into(),
+            events,
+            pending_events,
+        ))
+    }
+
+    fn with(
+        context: Option<CastContext>,
+        device: Box<dyn Device>,
+        receiver: String,
+        events: Receiver<Report>,
+        pending_events: VecDeque<Report>,
+    ) -> Self {
+        Self {
             _context: context,
             device,
+            receiver,
             events,
             pending_events,
             current: None,
@@ -194,7 +273,7 @@ impl GoogleCastController {
             seekable: false,
             previous: None,
             observed_source: None,
-        })
+        }
     }
 
     pub(crate) fn initial_events(&self) -> Vec<BackendEvent> {
@@ -222,7 +301,7 @@ impl GoogleCastController {
                         relay,
                     )?;
                 } else {
-                    self.device.resume_playback().map_err(string_error)?;
+                    self.device.resume()?;
                 }
                 self.playing = true;
                 if let Some(current) = &mut self.current {
@@ -236,7 +315,7 @@ impl GoogleCastController {
             BackendCommand::Pause { run } | BackendCommand::FadeOut { run, .. }
                 if self.current_run() == Some(run) =>
             {
-                self.device.pause_playback().map_err(string_error)?;
+                self.device.pause()?;
                 self.playing = false;
                 self.visualizer_playing = false;
                 Ok(vec![BackendEvent::State {
@@ -245,7 +324,7 @@ impl GoogleCastController {
                 }])
             }
             BackendCommand::Stop { run } if self.current_run() == Some(run) => {
-                self.device.stop_playback().map_err(string_error)?;
+                self.device.stop()?;
                 self.clear_session();
                 relay.clear();
                 Ok(vec![BackendEvent::State {
@@ -264,15 +343,13 @@ impl GoogleCastController {
                     && stream_duration_millis(&current.stream)
                         .is_some_and(|duration| position_millis >= duration)
                 {
-                    let _ = self.device.stop_playback();
+                    let _ = self.device.stop();
                     self.finish_current(relay);
                     return Ok(vec![BackendEvent::Ended { run }]);
                 }
                 // A native seek keeps the receiver paused and the direct representation.
                 if native {
-                    self.device
-                        .seek(position_millis as f64 / 1_000.0)
-                        .map_err(string_error)?;
+                    self.device.seek(position_millis as f64 / 1_000.0)?;
                     self.current
                         .as_mut()
                         .expect("current cast media")
@@ -295,8 +372,7 @@ impl GoogleCastController {
                 self.output_volume = volume.clamp(0.0, 1.0);
                 self.muted = muted;
                 self.device
-                    .change_volume(if muted { 0.0 } else { self.output_volume })
-                    .map_err(string_error)?;
+                    .change_volume(if muted { 0.0 } else { self.output_volume })?;
                 Ok(vec![BackendEvent::AudioApplied {
                     volume: self.output_volume,
                     muted,
@@ -368,7 +444,7 @@ impl GoogleCastController {
     }
 
     pub(crate) fn shutdown(&mut self) {
-        let _ = self.device.disconnect();
+        self.device.disconnect();
         self.clear_session();
     }
 
@@ -448,30 +524,17 @@ impl GoogleCastController {
         published: &PublishedResource,
         position: u64,
     ) -> Result<(), String> {
-        let title = stream
-            .row
-            .as_ref()
-            .map(|row| row.track.metadata.title.trim())
-            .filter(|title| !title.is_empty())
-            .map(str::to_string);
-        let metadata = (title.is_some() || published.artwork_uri.is_some()).then(|| Metadata {
-            title,
-            thumbnail_url: published.artwork_uri.clone(),
-        });
-        self.device
-            .load(
-                LoadRequest::Url {
-                    content_type: published.content_type.clone(),
-                    url: published.uri.clone(),
-                    resume_position: published.native_seek.then_some(position as f64 / 1000.0),
-                    speed: None,
-                    volume: None,
-                    metadata,
-                    request_headers: None,
-                },
-                Some(STATUS_INTERVAL_MILLIS),
-            )
-            .map_err(string_error)
+        let text = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+        let metadata = stream.row.as_ref().map(|row| &row.track.metadata);
+        self.device.load(&RendererMedia {
+            url: published.uri.clone(),
+            content_type: published.content_type.clone(),
+            start_seconds: published.native_seek.then_some(position as f64 / 1000.0),
+            title: metadata.and_then(|metadata| text(&metadata.title)),
+            artist: metadata.and_then(|metadata| text(&metadata.artist)),
+            album: metadata.and_then(|metadata| text(&metadata.album)),
+            picture: published.artwork_uri.clone(),
+        })
     }
 
     pub(crate) fn set_processing(
@@ -501,7 +564,7 @@ impl GoogleCastController {
         let current = self
             .current
             .as_ref()
-            .ok_or("Google Cast current media is unavailable")?;
+            .ok_or("The renderer's current media is unavailable")?;
         let stream = current.stream.clone();
         let run = current.run;
         let published = relay.publish(&stream, self.publish_request(&stream, position, true))?;
@@ -528,7 +591,7 @@ impl GoogleCastController {
         Ok(())
     }
 
-    fn next_sdk_event(&mut self) -> Option<SdkEvent> {
+    fn next_sdk_event(&mut self) -> Option<Report> {
         self.pending_events
             .pop_front()
             .or_else(|| match self.events.try_recv() {
@@ -539,20 +602,20 @@ impl GoogleCastController {
 
     fn accept_sdk_event(
         &mut self,
-        event: SdkEvent,
+        event: Report,
         relay: &RelayServer,
         update: &mut Vec<BackendEvent>,
     ) -> Result<(), String> {
         match event {
-            SdkEvent::Connected => {}
-            SdkEvent::Disconnected => {
+            Report::Connected => {}
+            Report::Disconnected => {
                 if self.current.is_some() {
                     self.clear_session();
                     relay.clear();
-                    return Err("Google Cast receiver disconnected".to_string());
+                    return Err(format!("{} disconnected", self.receiver));
                 }
             }
-            SdkEvent::Volume(volume) => {
+            Report::Volume(volume) => {
                 if self.muted && volume <= f64::EPSILON {
                     update.push(BackendEvent::AudioApplied {
                         volume: self.output_volume,
@@ -567,8 +630,8 @@ impl GoogleCastController {
                     });
                 }
             }
-            SdkEvent::Source(url) => self.observed_source = Some(url),
-            SdkEvent::Position(seconds) => {
+            Report::Source(url) => self.observed_source = Some(url),
+            Report::Position(seconds) => {
                 let Some(run) = self.current_run() else {
                     return Ok(());
                 };
@@ -588,7 +651,7 @@ impl GoogleCastController {
                     .and_then(|current| current.published.resource_duration_millis)
                     .is_some_and(|duration| renderer_millis >= duration)
                 {
-                    let _ = self.device.stop_playback();
+                    let _ = self.device.stop();
                     self.finish_current(relay);
                     update.push(BackendEvent::Ended { run });
                 } else {
@@ -609,7 +672,7 @@ impl GoogleCastController {
                     }
                 }
             }
-            SdkEvent::Duration(seconds) => {
+            Report::Duration(seconds) => {
                 if let Some(run) = self.current_run()
                     && seconds.is_finite()
                     && seconds > 0.0
@@ -629,17 +692,18 @@ impl GoogleCastController {
                     });
                 }
             }
-            SdkEvent::State(state) => {
+            Report::State(state) => {
                 let Some(run) = self.current_run() else {
                     return Ok(());
                 };
-                let outcome = match cast_state_outcome(state, self.playback_observed) {
-                    Ok(outcome) => outcome,
-                    Err(error) => {
-                        self.finish_current(relay);
-                        return Err(error);
-                    }
-                };
+                let outcome =
+                    match cast_state_outcome(state, self.playback_observed, &self.receiver) {
+                        Ok(outcome) => outcome,
+                        Err(error) => {
+                            self.finish_current(relay);
+                            return Err(error);
+                        }
+                    };
                 match outcome {
                     CastStateOutcome::Ignore => {}
                     CastStateOutcome::State(state) => {
@@ -685,7 +749,7 @@ impl GoogleCastController {
                     }
                 }
             }
-            SdkEvent::Stopped => {
+            Report::Stopped => {
                 if self.awaiting_load {
                     return Ok(());
                 }
@@ -697,7 +761,7 @@ impl GoogleCastController {
                     });
                 }
             }
-            SdkEvent::Error(error) => {
+            Report::Error(error) => {
                 if self.current.is_some() {
                     if self.awaiting_load && self.previous.is_some() {
                         if let Some(rejected) = self.current.take() {
@@ -717,7 +781,7 @@ impl GoogleCastController {
                     return Err(error);
                 }
             }
-            SdkEvent::OperationFailed(error) => {
+            Report::OperationFailed(error) => {
                 update.push(BackendEvent::OperationFailed {
                     run: self.current_run(),
                     error: BackendFailure::new(error),
@@ -783,18 +847,17 @@ fn stream_duration_millis(stream: &PreparedStream) -> Option<u64> {
 }
 
 fn cast_state_outcome(
-    state: FutoPlaybackState,
+    state: RendererState,
     playback_observed: bool,
+    receiver: &str,
 ) -> Result<CastStateOutcome, String> {
     match state {
-        FutoPlaybackState::Idle => Ok(CastStateOutcome::Ignore),
-        FutoPlaybackState::Buffering => Ok(CastStateOutcome::State(BackendState::Buffering)),
-        FutoPlaybackState::Playing => Ok(CastStateOutcome::State(BackendState::Playing)),
-        FutoPlaybackState::Paused => Ok(CastStateOutcome::State(BackendState::Paused)),
-        FutoPlaybackState::Ended if playback_observed => Ok(CastStateOutcome::Ended),
-        FutoPlaybackState::Ended => {
-            Err("Google Cast receiver finished before playback started".to_string())
-        }
+        RendererState::Idle => Ok(CastStateOutcome::Ignore),
+        RendererState::Buffering => Ok(CastStateOutcome::State(BackendState::Buffering)),
+        RendererState::Playing => Ok(CastStateOutcome::State(BackendState::Playing)),
+        RendererState::Paused => Ok(CastStateOutcome::State(BackendState::Paused)),
+        RendererState::Ended if playback_observed => Ok(CastStateOutcome::Ended),
+        RendererState::Ended => Err(format!("{receiver} finished before playback started")),
     }
 }
 
@@ -809,12 +872,12 @@ mod tests {
     #[test]
     fn only_observed_finished_playback_advances_the_queue() {
         assert_eq!(
-            cast_state_outcome(FutoPlaybackState::Idle, false),
+            cast_state_outcome(RendererState::Idle, false, "It"),
             Ok(CastStateOutcome::Ignore)
         );
-        assert!(cast_state_outcome(FutoPlaybackState::Ended, false).is_err());
+        assert!(cast_state_outcome(RendererState::Ended, false, "It").is_err());
         assert_eq!(
-            cast_state_outcome(FutoPlaybackState::Ended, true),
+            cast_state_outcome(RendererState::Ended, true, "It"),
             Ok(CastStateOutcome::Ended)
         );
     }

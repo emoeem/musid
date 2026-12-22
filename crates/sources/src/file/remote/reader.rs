@@ -33,7 +33,6 @@ enum Input {
 struct HttpFile {
     runtime: tokio::runtime::Handle,
     client: Client,
-    uri: String,
     length: u64,
     position: u64,
     buffer: Vec<u8>,
@@ -70,6 +69,9 @@ impl FileReader {
     /// bounded ranges.
     async fn from_stream(stream: ResolvedStream) -> SourceResult<Self> {
         let uri = url::Url::parse(stream.uri()).map_err(|e| SourceError::Other(e.to_string()))?;
+        if stream.proxy().is_some() && !matches!(uri.scheme(), "http" | "https") {
+            return Err(SourceError::InvalidRequest("Proxied media must use HTTP"));
+        }
         let input = if uri.scheme() == "file" {
             let path = uri
                 .to_file_path()
@@ -94,21 +96,31 @@ impl FileReader {
             };
             let mut client = Client::builder()
                 .read_timeout(std::time::Duration::from_secs(30))
+                .no_gzip()
+                .referer(false)
                 .danger_accept_invalid_certs(stream.trust_invalid_certificate());
-            if local {
+            // A plugin's proxy must handle every request, including redirects and seeks.
+            if let Some(proxy) = stream.proxy() {
+                let proxy = reqwest::Proxy::all(proxy)
+                    .map_err(|e| SourceError::Network(e.without_url().to_string()))?;
+                client = client.proxy(proxy);
+            } else if local {
                 client = client.no_proxy();
+            }
+            // Provider headers may be credentials, including names reqwest does not know.
+            // An ordinary header-free media URL can still redirect to its CDN.
+            if !stream.headers().is_empty() {
+                client = client.redirect(crate::remote_http::authenticated_redirect_policy());
             }
             let client = client
                 .build()
                 .map_err(|e| SourceError::Network(e.to_string()))?;
-            let (buffer, length, validator) =
-                read_chunk(&client, stream.uri(), 0, READ_BYTES - 1, None)
-                    .await
-                    .map_err(|e| SourceError::Network(e.to_string()))?;
+            let (buffer, length, validator) = read_chunk(&client, &stream, 0, READ_BYTES - 1, None)
+                .await
+                .map_err(|e| SourceError::Network(e.to_string()))?;
             Input::Http(HttpFile {
                 runtime: tokio::runtime::Handle::current(),
                 client,
-                uri: stream.uri().to_owned(),
                 length,
                 position: 0,
                 buffer,
@@ -173,13 +185,13 @@ impl FileReader {
         {
             let end = input.position.saturating_add(READ_BYTES).min(input.length) - 1;
             let client = input.client.clone();
-            let uri = input.uri.clone();
+            let stream = self.stream.clone();
             let start = input.position;
             let validator = input.validator.clone();
             let (sender, receiver) = tokio::sync::oneshot::channel();
             // Runtime shutdown cancels the request and releases the blocking reader.
             input.runtime.spawn(async move {
-                let result = read_chunk(&client, &uri, start, end, validator.as_ref()).await;
+                let result = read_chunk(&client, &stream, start, end, validator.as_ref()).await;
                 let _ = sender.send(result);
             });
             let (buffer, length, _) = receiver.blocking_recv().map_err(|_| {
@@ -240,15 +252,27 @@ impl Seek for FileReader {
 
 async fn read_chunk(
     client: &Client,
-    uri: &str,
+    stream: &ResolvedStream,
     start: u64,
     end: u64,
     validator: Option<&HeaderValue>,
 ) -> io::Result<(Vec<u8>, u64, Option<HeaderValue>)> {
+    if !stream.local_input {
+        crate::offline::check().map_err(io::Error::other)?;
+    }
     let mut request = client
-        .get(uri)
+        .get(stream.uri())
         .header(header::RANGE, format!("bytes={start}-{end}"))
         .header(header::ACCEPT_ENCODING, "identity");
+    for (name, value) in stream.headers() {
+        // Only the reader chooses the exact bytes, encoding and validator for a read.
+        if ![header::RANGE, header::ACCEPT_ENCODING, header::IF_RANGE]
+            .iter()
+            .any(|reserved| name.eq_ignore_ascii_case(reserved.as_str()))
+        {
+            request = request.header(name.as_str(), value.as_str());
+        }
+    }
     if let Some(validator) = validator {
         request = request.header(header::IF_RANGE, validator);
     }
@@ -279,9 +303,12 @@ async fn read_chunk(
         .or_else(|| response.headers().get(header::LAST_MODIFIED))
         .cloned();
     let expected = actual_end - start + 1;
-    let mut reader =
-        tokio_util::io::StreamReader::new(response.bytes_stream().map_err(io::Error::other))
-            .take(expected + 1);
+    let mut reader = tokio_util::io::StreamReader::new(
+        response
+            .bytes_stream()
+            .map_err(|e| io::Error::other(e.without_url())),
+    )
+    .take(expected + 1);
     let mut bytes = Vec::with_capacity(expected as usize);
     reader.read_to_end(&mut bytes).await?;
     if bytes.len() as u64 != expected {
@@ -303,7 +330,87 @@ pub(crate) fn content_range(value: &str) -> Option<(u64, u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{header as request_header, method, path},
+    };
+
+    #[tokio::test]
+    async fn stream_headers_follow_the_first_range_and_a_seek_through_the_proxy() {
+        let proxy = MockServer::start().await;
+        let origin = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(request_header("Referer", "https://music.example.test/"))
+            .and(request_header("User-Agent", "musid-test"))
+            .and(request_header("Accept-Encoding", "identity"))
+            .respond_with(|request: &wiremock::Request| {
+                let ranges = request.headers.get_all(header::RANGE);
+                assert_eq!(ranges.iter().count(), 1);
+                let range = ranges.iter().next().unwrap().to_str().unwrap();
+                if range == format!("bytes=0-{}", READ_BYTES - 1) {
+                    assert!(!request.headers.contains_key(header::IF_RANGE));
+                    ResponseTemplate::new(206)
+                        .insert_header(
+                            "Content-Range",
+                            format!("bytes 0-{}/{}", READ_BYTES - 1, READ_BYTES + 1),
+                        )
+                        .insert_header("ETag", "\"representation\"")
+                        .set_body_bytes(vec![0_u8; READ_BYTES as usize])
+                } else {
+                    assert_eq!(range, format!("bytes={READ_BYTES}-{READ_BYTES}"));
+                    assert_eq!(request.headers[header::IF_RANGE], "\"representation\"");
+                    assert_eq!(request.headers.get_all(header::IF_RANGE).iter().count(), 1);
+                    ResponseTemplate::new(206)
+                        .insert_header(
+                            "Content-Range",
+                            format!("bytes {READ_BYTES}-{READ_BYTES}/{}", READ_BYTES + 1),
+                        )
+                        .set_body_bytes(vec![1_u8])
+                }
+            })
+            .expect(2)
+            .mount(&proxy)
+            .await;
+        let stream = ResolvedStream::new(format!("{}/track", origin.uri()))
+            .with_proxy(proxy.uri())
+            .with_headers(vec![
+                ("Referer".into(), "https://music.example.test/".into()),
+                ("User-Agent".into(), "musid-test".into()),
+                ("Range".into(), "bytes=1-2".into()),
+                ("IF-RANGE".into(), "stale".into()),
+                ("Accept-Encoding".into(), "gzip".into()),
+            ]);
+        let mut reader = FileReader::from_stream(stream).await.unwrap();
+        tokio::task::spawn_blocking(move || {
+            reader.seek(SeekFrom::Start(READ_BYTES)).unwrap();
+            let mut byte = [0];
+            reader.read_exact(&mut byte).unwrap();
+            assert_eq!(byte, [1]);
+        })
+        .await
+        .unwrap();
+        assert!(origin.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn stream_headers_stay_on_their_original_origin() {
+        let origin = MockServer::start().await;
+        let elsewhere = MockServer::start().await;
+        Mock::given(path("/track"))
+            .respond_with(ResponseTemplate::new(302).insert_header("Location", "/redirect"))
+            .mount(&origin)
+            .await;
+        Mock::given(path("/redirect"))
+            .and(request_header("X-Stream-Token", "test-token"))
+            .respond_with(ResponseTemplate::new(302).insert_header("Location", elsewhere.uri()))
+            .expect(1)
+            .mount(&origin)
+            .await;
+        let stream = ResolvedStream::new(format!("{}/track", origin.uri()))
+            .with_headers(vec![("X-Stream-Token".into(), "test-token".into())]);
+        assert!(FileReader::from_stream(stream).await.is_err());
+        assert!(elsewhere.received_requests().await.unwrap().is_empty());
+    }
 
     #[tokio::test]
     async fn tag_reader_seeks_across_large_files_with_bounded_range_requests() {

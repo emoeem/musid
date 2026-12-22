@@ -113,7 +113,7 @@ async function readStream(current) {
 function startPlayer() {
   if (player) return player.ready;
   const format = streamFormat();
-  if (!format) return Promise.reject(new Error(tr("This browser can't play Rufin's stream")));
+  if (!format) return Promise.reject(new Error(tr("This browser can't play Musid's stream")));
   const audio = new Audio();
   audio.disableRemotePlayback = true;
   const source = new MediaSourceKind();
