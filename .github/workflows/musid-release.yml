@@ -61,7 +61,7 @@ jobs:
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq && apt-get install -y -qq --no-install-recommends \
-              build-essential ca-certificates curl >/dev/null
+              build-essential ca-certificates curl git >/dev/null
             curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
               | sh -s -- -y --profile minimal --default-toolchain stable >/dev/null
             . "$HOME/.cargo/env"
@@ -327,7 +327,9 @@ jobs:
             test -f "dist/$asset" || { echo "missing $asset" >&2; exit 1; }
           done
           test "$(find dist -maxdepth 1 -name 'musid-*.rpm' | wc -l)" -eq 1
-          (cd dist && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          checksums="$(mktemp)"
+          (cd dist && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' | sort -z | xargs -0 sha256sum > "$checksums")
+          mv "$checksums" dist/SHA256SUMS
           ls -l dist
           cat dist/SHA256SUMS
 
