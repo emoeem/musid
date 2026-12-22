@@ -101,6 +101,7 @@ jobs:
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           if published="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
@@ -320,7 +321,6 @@ jobs:
             "Musid-$VERSION-setup.exe"
             "Musid-$VERSION-arm64-setup.exe"
             "Musid-macos-arm64.dmg"
-            "Musid-macos-x86_64.dmg"
             "Musid-$VERSION-x86_64.AppImage"
             "musid_$VERSION-1_amd64.deb"
             "musid-$VERSION-1-x86_64.pkg.tar.zst"
@@ -338,6 +338,7 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           gh release upload "$TAG" dist/* --clobber

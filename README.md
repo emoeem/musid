@@ -107,7 +107,7 @@ Rufin 自身的功能说明见 [Rufin 文档](https://rufin.app/docs)。
 
 ### macOS
 
-`Musid-macos-arm64.dmg` 用于 Apple 芯片，`Musid-macos-x86_64.dmg` 用于 Intel，需要 macOS 15 或更新版本。打开镜像，
+`Musid-macos-arm64.dmg` 用于 Apple 芯片，需要 macOS 15 或更新版本。打开镜像，
 把 **Musid** 拖进“应用程序”。Musid 没有经过公证，第一次启动前清除隔离属性一次：
 
 ```bash

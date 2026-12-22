@@ -70,10 +70,12 @@ but a handful of them the same few kinds every time.
   catalog entry by entry from the fork's, upstream's and the base's. A message is looked up
   under both spellings of the product's name, because the fork's builder strings say Musid where
   upstream's say Rufin.
-- **Release pipeline.** `macos-build.yml` keeps the Intel leg upstream dropped (#2137): the
-  `musid-v0.1.0` release shipped `Musid-macos-x86_64.dmg`, and `macos-15-intel` is still a
-  runner. `musid-release.yml` is the fork's own; upstream's `release.yml` and `nightly.yml` do not
-  run here, since they trigger on `v*` tags and on a schedule forks do not start.
+- **Release pipeline.** `macos-build.yml` builds Apple-silicon packages only, matching upstream's
+  removal of the Intel macOS leg (#2137). Homebrew moved Intel x86_64 to Tier 3 in September 2026
+  and no longer provides bottles for macOS 15 Intel, so `brew install` builds the whole stack from
+  source (CMake, LLVM and GStreamer take hours). `musid-release.yml` is the fork's own; upstream's
+  `release.yml` and `nightly.yml` do not run here, since they trigger on `v*` tags and on a
+  schedule forks do not start.
 
 ## What every change must keep
 
