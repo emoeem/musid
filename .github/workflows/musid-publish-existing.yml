@@ -1,0 +1,122 @@
+name: Publish existing Musid artifacts
+
+# Publishes the packages already uploaded by a Musid release run without rebuilding them.
+# Used when one platform (currently macOS arm64) is delayed or unavailable while the other
+# packages are ready. The tag still names the source commit of the release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Actions run containing the package artifacts
+        required: true
+        type: string
+      tag:
+        description: Release tag to publish (musid-vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    name: Publish available packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Validate the release tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^musid-v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || {
+            echo "A Musid release tag looks like musid-vX.Y.Z, not $TAG" >&2
+            exit 1
+          }
+          echo "VERSION=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
+
+      - name: Collect artifacts from the release run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          rm -rf artifacts dist
+          mkdir -p artifacts dist
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --dir artifacts
+          find artifacts -mindepth 1 -maxdepth 2 -type f -printf '%P\t%s\n' | sort
+          for dir in artifacts/*/; do
+            name="$(basename "$dir")"
+            case "$name" in
+              *unstripped*)
+                continue
+                ;;
+              Musid-windows-*-setup.exe)
+                file="$(find "$dir" -maxdepth 1 -type f -name '*-setup.exe' -print -quit)"
+                test -n "$file" || { echo "No installer in $dir" >&2; exit 1; }
+                if [[ "$name" == *arm64* ]]; then
+                  cp "$file" "dist/Musid-$VERSION-arm64-setup.exe"
+                else
+                  cp "$file" "dist/Musid-$VERSION-setup.exe"
+                fi
+                ;;
+              *)
+                cp -a "${dir}." dist/
+                ;;
+            esac
+          done
+          ls -l dist
+
+      - name: Name and check the packages
+        run: |
+          set -euo pipefail
+          expected=(
+            "Musid-$VERSION-setup.exe"
+            "Musid-$VERSION-arm64-setup.exe"
+            "Musid-macos-arm64.dmg"
+            "Musid-$VERSION-x86_64.AppImage"
+            "musid_$VERSION-1_amd64.deb"
+            "musid-$VERSION-1-x86_64.pkg.tar.zst"
+          )
+          # macOS is optional for this publisher: it may still be waiting for a runner.
+          for asset in "${expected[@]}"; do
+            if [[ "$asset" == Musid-macos-* ]]; then
+              if [[ -f "dist/$asset" ]]; then
+                echo "present: $asset"
+              else
+                echo "optional, not yet attached: $asset"
+              fi
+            else
+              test -f "dist/$asset" || { echo "missing $asset" >&2; exit 1; }
+            fi
+          done
+          test "$(find dist -maxdepth 1 -name 'musid-*.rpm' | wc -l)" -eq 1
+          checksums="$(mktemp)"
+          (cd dist && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' | sort -z | xargs -0 sha256sum > "$checksums")
+          mv "$checksums" dist/SHA256SUMS
+          cat dist/SHA256SUMS
+
+      - name: Update the release notes and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" --json isDraft --jq .isDraft >/dev/null 2>&1; then
+            echo "Draft release $TAG does not exist" >&2
+            exit 1
+          fi
+          body_file="$(mktemp)"
+          gh release view "$TAG" --json body --jq .body > "$body_file"
+          if [[ ! -f dist/Musid-macos-arm64.dmg ]] && ! grep -qF 'macOS arm64 DMG is not attached yet' "$body_file"; then
+            printf '\n\nmacOS arm64 DMG is not attached yet: the GitHub-hosted macOS arm64 runner was unavailable when the other packages were published. It will be uploaded when the macOS build succeeds.\n' >> "$body_file"
+            gh release edit "$TAG" --notes-file "$body_file"
+          fi
+          gh release upload "$TAG" dist/* --clobber
+          if [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == true ]]; then
+            gh release edit "$TAG" --verify-tag --draft=false --latest
+          fi
+          gh release view "$TAG" --json url,isDraft,assets --jq '{url,isDraft,assets:[.assets[].name]}'
