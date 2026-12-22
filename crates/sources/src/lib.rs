@@ -36,6 +36,11 @@ mod remote_json;
 pub mod smart_rules;
 mod subsonic;
 
+// rquickjs-sys has no bundled binding for aarch64-pc-windows-gnullvm; the direct dependency
+// enables its bindgen feature on that target.
+#[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+use rquickjs as _;
+
 /// What a test's Catalog committed since the last call, merged as the one publication clients
 /// would see: the first source whose shown rows changed, with everything it changed.
 #[cfg(test)]

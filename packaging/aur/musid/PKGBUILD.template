@@ -39,8 +39,9 @@ options=('!lto' '!debug')
 source=("musid-$pkgver.tar.gz::https://github.com/emoeem/musid/archive/refs/tags/musid-v$pkgver.tar.gz")
 sha256sums=('@SOURCE_SHA256@')
 
-# A Musid release tag is `musid-vX.Y.Z`, and GitHub unpacks its archive into `rufin-musid-vX.Y.Z`.
-_srcdir="rufin-musid-v$pkgver"
+# A Musid release tag is `musid-vX.Y.Z`, and GitHub unpacks the archive from
+# emoeem/musid into `musid-musid-vX.Y.Z`.
+_srcdir="musid-musid-v$pkgver"
 
 prepare() {
   cd "$_srcdir" || return

@@ -71,5 +71,11 @@ wiremock.workspace = true
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 winsafe.workspace = true
 
+# rquickjs-sys 0.9, pulled in by musid-dli's YouTube Music client, has no bundled bindings for
+# aarch64-pc-windows-gnullvm (MSYS2 CLANGARM64). Enabling its bindgen feature on that target
+# generates them with libclang instead.
+[target.'cfg(all(target_os = "windows", target_arch = "aarch64"))'.dependencies]
+rquickjs = { version = "0.9.0", features = ["bindgen"] }
+
 [lints]
 workspace = true
