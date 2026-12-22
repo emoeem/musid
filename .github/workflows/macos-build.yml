@@ -44,7 +44,7 @@ concurrency:
 jobs:
   build:
     name: Build macOS arm64 disk image
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 150
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.local/target
