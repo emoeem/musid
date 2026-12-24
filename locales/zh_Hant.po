@@ -7,7 +7,7 @@ msgstr ""
 "Project-Id-Version: Rufin\n"
 "Report-Msgid-Bugs-To: https://github.com/rufin-app/rufin/issues\n"
 "POT-Creation-Date: YEAR-MO-DA HO:MI+ZONE\n"
-"PO-Revision-Date: 2026-12-22 20:51+0000\n"
+"PO-Revision-Date: 2026-12-25 07:51+0000\n"
 "Last-Translator: ByronJY <byronjy@users.noreply.hosted.weblate.org>\n"
 "Language-Team: Chinese (Traditional Han script) <https://hosted.weblate.org/"
 "projects/rufin/app/zh_Hant/>\n"
@@ -2988,15 +2988,11 @@ msgstr "邀請"
 msgid "Iroh relay"
 msgstr "Iroh 中繼"
 
-#, fuzzy
-#| msgid "Add a source to configure downloads."
 msgid "Is told of downloads"
-msgstr "新增來源以配置下載。"
+msgstr "獲取已下載內容"
 
-#, fuzzy
-#| msgid "Favorites and ratings"
 msgid "Is told of favorites and ratings"
-msgstr "最愛與評分"
+msgstr "獲取最愛與評分"
 
 msgid "Is told what plays"
 msgstr ""
@@ -4344,10 +4340,8 @@ msgstr "輸出增益"
 msgid "Output"
 msgstr "輸出"
 
-#, fuzzy
-#| msgid "Artist play count"
 msgid "Outputs to play on"
-msgstr "藝人播放次數"
+msgstr "可播放的輸出"
 
 msgid "Overview"
 msgstr "總覽"
@@ -5359,8 +5353,6 @@ msgstr ""
 msgid "Scrobble plays"
 msgstr "記錄播放"
 
-#, fuzzy
-#| msgid "Scrobbling"
 msgid "Scrobbler"
 msgstr "播放紀錄"
 
@@ -5784,10 +5776,8 @@ msgstr "正在登入…"
 msgid "Silence before playback, for receivers slow to lock"
 msgstr ""
 
-#, fuzzy
-#| msgid "Similar artists from ListenBrainz"
 msgid "Similar artists for Radio and Auto DJ"
-msgstr "ListenBrainz 上的相似藝人"
+msgstr "為電台和自動 DJ 提供相似藝人"
 
 msgid "Similar artists from ListenBrainz"
 msgstr "ListenBrainz 上的相似藝人"
@@ -5924,10 +5914,8 @@ msgstr "原聲帶"
 msgid "Soundtracks"
 msgstr "原聲帶"
 
-#, fuzzy
-#| msgid "Source type"
 msgid "Source code"
-msgstr "來源類型"
+msgstr "原始碼"
 
 msgid "Source is no longer available"
 msgstr "來源已失效"
@@ -6055,10 +6043,8 @@ msgstr "錄音室"
 msgid "Style"
 msgstr "樣式"
 
-#, fuzzy
-#| msgid "Sort name"
 msgid "Submit {name}"
-msgstr "名稱 (排序)"
+msgstr "提交 {name}"
 
 msgid "Submit"
 msgstr ""
