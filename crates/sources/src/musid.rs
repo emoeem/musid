@@ -381,9 +381,19 @@ pub struct MusidBrowseTrack {
     pub format_badge: String,
 }
 
+/// Whether this build has a service: YouTube Music is left out of Android builds, where its
+/// client's QuickJS bindings do not exist (see Cargo.toml).
+fn built_in(spec: &ProviderSpec) -> bool {
+    spec.id != YOUTUBE_MUSIC || !cfg!(target_os = "android")
+}
+
 /// Lists all providers compiled into this build of musid.
 pub fn musid_providers() -> Vec<MusidProviderInfo> {
-    PROVIDERS.iter().map(provider_info).collect()
+    PROVIDERS
+        .iter()
+        .filter(|spec| built_in(spec))
+        .map(provider_info)
+        .collect()
 }
 
 fn provider_info(spec: &ProviderSpec) -> MusidProviderInfo {
@@ -541,7 +551,7 @@ fn shared_runtime() -> &'static SharedRuntime {
 pub async fn musid_provider_statuses() -> Vec<MusidProviderStatus> {
     let runtime = shared_runtime();
     let mut out = Vec::with_capacity(PROVIDERS.len());
-    for spec in PROVIDERS {
+    for spec in PROVIDERS.iter().filter(|spec| built_in(spec)) {
         let login = match runtime.auth_registry.authentication_provider(spec.id) {
             Some(_) if crate::offline::is_offline() => {
                 saved_login_status(&runtime.sessions, spec.id)
@@ -588,7 +598,7 @@ pub(crate) fn saved_login_status(sessions: &SessionStore, provider: &str) -> Mus
 pub(crate) fn provider_info_by_id(provider_id: &str) -> Option<MusidProviderInfo> {
     PROVIDERS
         .iter()
-        .find(|spec| spec.id == provider_id)
+        .find(|spec| spec.id == provider_id && built_in(spec))
         .map(provider_info)
 }
 
@@ -1550,6 +1560,8 @@ fn build_registry(
         .with_session_store(sessions.clone())
         .register(&mut registry);
 
+    // YouTube Music's client is left out of Android builds (see Cargo.toml).
+    #[cfg(not(target_os = "android"))]
     if let Some(dir) = youtube_dir {
         match musid_dli::source_youtube_music::RustyPipeProvider::new(dir) {
             Ok(youtube) => {
@@ -1562,6 +1574,8 @@ fn build_registry(
             }
         }
     }
+    #[cfg(target_os = "android")]
+    let _ = youtube_dir;
 
     // Disabling a provider removes it from discovery (search, charts,
     // playlists, links) while keeping stream/lyrics slots active so tracks
@@ -3840,8 +3854,18 @@ pub(crate) fn settings_from_configuration(
 /// Summary text of enabled platforms for a configured musid source row.
 pub fn musid_enabled_summary(configuration: &crate::SourceConfiguration) -> Option<String> {
     let config = MusidSourceConfig::from_configuration(configuration).ok()?;
-    let total = PROVIDERS.len();
-    let enabled = total.saturating_sub(config.disabled_providers.len());
+    let total = PROVIDERS.iter().filter(|spec| built_in(spec)).count();
+    // A configuration saved elsewhere may still name a service this build leaves out.
+    let disabled = config
+        .disabled_providers
+        .iter()
+        .filter(|id| {
+            PROVIDERS
+                .iter()
+                .any(|spec| spec.id == *id && built_in(spec))
+        })
+        .count();
+    let enabled = total.saturating_sub(disabled);
     Some(format!("{enabled} / {total} services enabled"))
 }
 

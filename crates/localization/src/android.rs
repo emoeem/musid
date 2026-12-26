@@ -41,7 +41,7 @@ pub fn install_catalogs(catalogs: &[&str]) -> Result<HashMap<String, String>, St
 
 pub(crate) fn tr(message: &str) -> String {
     let catalogs = CATALOGS.read();
-    catalogs
+    let text = catalogs
         .iter()
         .find(|catalog| catalog.index().contains_key(message))
         .map_or(message, |catalog| catalog.gettext(message))
@@ -52,7 +52,7 @@ pub(crate) fn tr(message: &str) -> String {
 pub(crate) fn trn(singular: &str, plural: &str, count: u64) -> String {
     let count = count.min(u64::from(u32::MAX)) as usize;
     let catalogs = CATALOGS.read();
-    catalogs
+    let text = catalogs
         .iter()
         .find(|catalog| catalog.index().contains_key(singular))
         .map_or_else(
