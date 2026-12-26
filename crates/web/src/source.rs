@@ -76,6 +76,18 @@ pub(super) fn routes() -> Router<ProductHandles> {
         .route("/api/sources/musid/lx/move", post(musid_lx_move))
         .route("/api/sources/musid/lx/reload", post(musid_lx_reload))
         .route(
+            "/api/sources/musid/sync/providers",
+            get(musid_sync_providers),
+        )
+        .route(
+            "/api/sources/musid/sync/collections",
+            get(musid_sync_collections),
+        )
+        .route("/api/sources/musid/sync/progress", get(musid_sync_progress))
+        .route("/api/sources/musid/sync/plan", post(musid_sync_plan))
+        .route("/api/sources/musid/sync/run", post(musid_sync_run))
+        .route("/api/sources/musid/sync/cancel", post(musid_sync_cancel))
+        .route(
             "/api/integrations/files",
             get(file_integrations)
                 .post(add_file_integration)
@@ -1097,6 +1109,86 @@ async fn musid_logout(
         .await
         .map_err(|error| bad_request(error.to_string()))?;
     Ok(json_response(StatusCode::OK, json!({ "logged_out": true })))
+}
+
+async fn musid_sync_providers(
+    State(products): State<ProductHandles>,
+) -> Result<Response<Body>, Error> {
+    let providers = products
+        .source
+        .musid_sync_providers()
+        .await
+        .map_err(|error| bad_request(error.to_string()))?;
+    Ok(json_response(
+        StatusCode::OK,
+        json!({ "providers": providers }),
+    ))
+}
+
+async fn musid_sync_collections(
+    State(products): State<ProductHandles>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response<Body>, Error> {
+    let provider_id = query
+        .get("provider_id")
+        .ok_or_else(|| bad_request("provider_id is missing"))?;
+    let collections = products
+        .source
+        .musid_sync_collections(provider_id.clone())
+        .await
+        .map_err(|error| bad_request(error.to_string()))?;
+    Ok(json_response(
+        StatusCode::OK,
+        json!({ "collections": collections }),
+    ))
+}
+
+async fn musid_sync_progress(State(products): State<ProductHandles>) -> Response<Body> {
+    json_response(StatusCode::OK, json!(products.source.musid_sync_progress()))
+}
+
+async fn musid_sync_cancel(State(products): State<ProductHandles>) -> Response<Body> {
+    products.source.musid_sync_cancel();
+    json_response(StatusCode::OK, json!({ "cancelled": true }))
+}
+
+async fn musid_sync_plan(
+    State(products): State<ProductHandles>,
+    request: Request<Body>,
+) -> Result<Response<Body>, Error> {
+    #[derive(Deserialize)]
+    struct Input {
+        source: sources::MusidSyncCollection,
+        target: sources::MusidSyncTarget,
+        #[serde(default)]
+        options: sources::MusidSyncOptions,
+    }
+    let input: Input = body(request).await?;
+    let plans = products
+        .source
+        .musid_sync_plan(input.source, input.target, input.options)
+        .await
+        .map_err(|error| bad_request(error.to_string()))?;
+    Ok(json_response(StatusCode::OK, json!({ "plans": plans })))
+}
+
+async fn musid_sync_run(
+    State(products): State<ProductHandles>,
+    request: Request<Body>,
+) -> Result<Response<Body>, Error> {
+    #[derive(Deserialize)]
+    struct Input {
+        plans: Vec<sources::MusidSyncPlan>,
+        #[serde(default)]
+        options: sources::MusidSyncOptions,
+    }
+    let input: Input = body(request).await?;
+    let reports = products
+        .source
+        .musid_sync_run(input.plans, input.options)
+        .await
+        .map_err(|error| bad_request(error.to_string()))?;
+    Ok(json_response(StatusCode::OK, json!({ "reports": reports })))
 }
 
 async fn musid_lx_get(State(products): State<ProductHandles>) -> Response<Body> {

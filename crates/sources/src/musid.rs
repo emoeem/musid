@@ -567,7 +567,7 @@ pub async fn musid_provider_statuses() -> Vec<MusidProviderStatus> {
     out
 }
 
-fn saved_login_status(sessions: &SessionStore, provider: &str) -> MusidLoginState {
+pub(crate) fn saved_login_status(sessions: &SessionStore, provider: &str) -> MusidLoginState {
     let Some(session) = sessions.get(provider) else {
         return MusidLoginState::LoggedOut;
     };
@@ -581,6 +581,28 @@ fn saved_login_status(sessions: &SessionStore, provider: &str) -> MusidLoginStat
     MusidLoginState::LoggedIn {
         user_id: session.user_id,
         display_name: session.display_name,
+    }
+}
+
+/// The compiled-in metadata of the provider `provider_id`.
+pub(crate) fn provider_info_by_id(provider_id: &str) -> Option<MusidProviderInfo> {
+    PROVIDERS
+        .iter()
+        .find(|spec| spec.id == provider_id)
+        .map(provider_info)
+}
+
+/// What a sync between two signed-in services needs of the shared runtime.
+pub(crate) struct SyncRuntime {
+    pub(crate) sessions: SessionStore,
+    pub(crate) registry: Arc<ProviderRegistry>,
+}
+
+pub(crate) fn sync_runtime() -> SyncRuntime {
+    let runtime = shared_runtime();
+    SyncRuntime {
+        sessions: runtime.sessions.clone(),
+        registry: Arc::clone(&runtime.auth_registry),
     }
 }
 

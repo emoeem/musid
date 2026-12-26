@@ -5639,6 +5639,79 @@ impl SourceOwner {
         Ok(rows)
     }
 
+    /// The services a playlist sync can write to, each with a signed-in account.
+    pub async fn musid_sync_providers(
+        &self,
+    ) -> sources::SourceResult<Vec<sources::MusidProviderInfo>> {
+        let (sender, receiver) = async_channel::bounded(1);
+        self.shared.runtime.spawn(async move {
+            let _ = sender.try_send(Ok(sources::musid_sync_providers()));
+        });
+        receiver
+            .recv()
+            .await
+            .map_err(|error| SourceError::Other(error.to_string()))?
+    }
+
+    /// The playlists and the liked songs of one signed-in account.
+    pub async fn musid_sync_collections(
+        &self,
+        provider_id: String,
+    ) -> sources::SourceResult<Vec<sources::MusidSyncCollection>> {
+        let (sender, receiver) = async_channel::bounded(1);
+        self.shared.runtime.spawn(async move {
+            let _ = sender.try_send(sources::musid_sync_collections(&provider_id).await);
+        });
+        receiver
+            .recv()
+            .await
+            .map_err(|error| SourceError::Other(error.to_string()))?
+    }
+
+    /// What a sync would do, for the owner to confirm before `musid_sync_run`.
+    pub async fn musid_sync_plan(
+        &self,
+        source: sources::MusidSyncCollection,
+        target: sources::MusidSyncTarget,
+        options: sources::MusidSyncOptions,
+    ) -> sources::SourceResult<Vec<sources::MusidSyncPlan>> {
+        let (sender, receiver) = async_channel::bounded(1);
+        self.shared.runtime.spawn(async move {
+            let _ = sender.try_send(sources::musid_sync_plan(source, target, options).await);
+        });
+        receiver
+            .recv()
+            .await
+            .map_err(|error| SourceError::Other(error.to_string()))?
+    }
+
+    /// Does what the plans say, and answers with what each did; after `musid_sync_cancel` the
+    /// report of the sync that was stopped says so, and what it had written.
+    pub async fn musid_sync_run(
+        &self,
+        plans: Vec<sources::MusidSyncPlan>,
+        options: sources::MusidSyncOptions,
+    ) -> sources::SourceResult<Vec<sources::MusidSyncReport>> {
+        let (sender, receiver) = async_channel::bounded(1);
+        self.shared.runtime.spawn(async move {
+            let _ = sender.try_send(sources::musid_sync_run(plans, options).await);
+        });
+        receiver
+            .recv()
+            .await
+            .map_err(|error| SourceError::Other(error.to_string()))?
+    }
+
+    /// Stops the sync that is running, if one is.
+    pub fn musid_sync_cancel(&self) {
+        sources::musid_sync_cancel();
+    }
+
+    /// Where the sync that runs is.
+    pub fn musid_sync_progress(&self) -> sources::MusidSyncProgress {
+        sources::musid_sync_progress()
+    }
+
     /// Compatibility name used by the Android client to rename another device's Local source.
     pub async fn save_peer(&self, source_id: SourceId, name: String) -> sources::SourceResult<()> {
         self.rename_source(source_id, name).await

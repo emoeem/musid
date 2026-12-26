@@ -23,6 +23,9 @@ msgid ""
 "setting also increases resource usage."
 msgstr "将下载日语词典以提供假名注音和罗马音。此设置会增加资源占用。"
 
+msgid "A new playlist"
+msgstr "新建播放列表"
+
 msgid ""
 "A relay helps your devices and rooms reach each other when they cannot "
 "connect directly."
@@ -55,6 +58,15 @@ msgid ""
 "skipped listens."
 msgstr "备份已恢复，跳过了 {entries} 个播放列表项和 {listens} 条收听记录。"
 
+msgid "Both ways"
+msgstr "双向"
+
+msgid "Choose a playlist and a target"
+msgstr "请选择一个歌单和目标"
+
+msgid "Choose what to sync, then Preview tells what it would do."
+msgstr "先选择要同步的内容，“预览”会列出将要做的改动。"
+
 msgid "Choose which platforms participate in aggregated search, charts, and link resolution"
 msgstr "选择参与聚合搜索、每日榜单同步与分享链接解析的音乐平台"
 
@@ -62,6 +74,9 @@ msgid ""
 "Commit and push your changes first: the entry names the commit its folder "
 "has checked out."
 msgstr "请先提交并推送改动：条目指向文件夹当前检出的提交。"
+
+msgid "Comparing the two collections..."
+msgstr "正在比较两个歌单..."
 
 msgid ""
 "Connecting an existing profile will remove all data in this device, do you "
@@ -76,9 +91,18 @@ msgid ""
 "settings and library size"
 msgstr "复制和保存的日志开头会列出 Rufin 版本、系统、播放设置和媒体库大小"
 
+msgid "Copy playlists and liked songs between two signed-in services"
+msgstr "在两个已登录的服务之间复制歌单和喜欢的音乐"
+
+msgid "Could not read this account's playlists"
+msgstr "无法读取此账号的播放列表"
+
 msgid ""
 "Devices using Rufin Connect are no longer compatible. Please update Rufin."
 msgstr "设备上的Rufin Connect已不再兼容，请更新Rufin。"
+
+msgid "Direction"
+msgstr "方向"
 
 msgid ""
 "Do you want to cache all lyrics automatically? You can also enable this from "
@@ -111,6 +135,12 @@ msgid ""
 "per artist"
 msgstr "无专辑艺人标签的文件按文件夹合并为专辑，而非按艺人"
 
+msgid "Finding a match for {done} of {total} songs"
+msgstr "正在查找匹配歌曲：{done}/{total}"
+
+msgid "From"
+msgstr "来源"
+
 msgid ""
 "GNU FM, Maloja and other Last.fm-style servers. On Maloja, the password is "
 "an API key."
@@ -133,12 +163,21 @@ msgstr ""
 msgid "Import LX Music (.js) custom audio source scripts to unlock high-bitrate and VIP streams across NetEase, QQ Music, KuGou, KuWo, and Migu"
 msgstr "导入洛雪音乐 (.js) 自定义音源脚本，用于解锁网易云、QQ、酷狗、酷我与咪咕音乐的高码率无损及 VIP 曲目"
 
+msgid "In {target}:"
+msgstr "{target}："
+
+msgid "Into"
+msgstr "同步到"
+
 msgid ""
 "Its entry opens to be edited: put this in it, for commit {commit}, then "
 "press Propose changes and Create pull request."
 msgstr ""
 "条目已打开供编辑：请填入这段内容，对应提交 {commit}，然后点击 Propose "
 "changes 和 Create pull request。"
+
+msgid "Keep them"
+msgstr "保留"
 
 msgid ""
 "Leave out the silence before and after each track's sound; albums keep their "
@@ -193,6 +232,9 @@ msgstr ""
 "以 .local 结尾的主机名只适用于渲染端本地网络，所以其他网络中的配对设备可能无"
 "法访问。"
 
+msgid "New playlist name"
+msgstr "新播放列表的名称"
+
 msgid "No browser has signed in to this Musid yet. The first one needs no access token."
 msgstr "尚无浏览器登录此 Musid。首次登录无需访问令牌。"
 
@@ -217,6 +259,9 @@ msgstr ""
 
 msgid "Node.js (>= 20) was not detected in PATH — install Node.js to execute LX Music custom source scripts"
 msgstr "未在系统中检测到 Node.js (>= 20)，请先安装 Node.js 以运行洛雪自定义音源脚本"
+
+msgid "One way"
+msgstr "单向"
 
 msgid ""
 "Only downloads from this rule will be deleted. Shared and manual downloads "
@@ -250,6 +295,9 @@ msgid ""
 "Press Time word as each word starts; a word ends where the next one starts"
 msgstr "在每个字开始时按下“逐字计时”；一个字到下一个字开始时结束"
 
+msgid "Preview"
+msgstr "预览"
+
 msgid ""
 "Profiles come from AutoEQ, which picks the best measurement of each "
 "headphone. The one you choose becomes this output's equalizer."
@@ -266,6 +314,12 @@ msgid ""
 "their files. Only values a source supports are written"
 msgstr ""
 "修改后的评分及 Rufin 测得的响度、速度会写入对应文件。仅会写入数据源支持的数值"
+
+msgid "Reading the collections..."
+msgstr "正在读取歌单..."
+
+msgid "Reading the playlists..."
+msgstr "正在读取播放列表..."
 
 msgid ""
 "Relative paths start at the music folder or source URL. Local paths can also "
@@ -296,6 +350,9 @@ msgid ""
 "Remove everything Rufin keeps about {name}, including its favorites, ratings "
 "and lyrics?"
 msgstr "是否移除 Rufin 保留的关于“{name}”的所有内容，包括收藏、评分和歌词？"
+
+msgid "Remove them"
+msgstr "移除"
 
 msgid ""
 "Replace the selected contents and remove these configured sources?\n"
@@ -342,6 +399,9 @@ msgid ""
 "Run by the Iroh project. They see who connects to whom, never what is sent."
 msgstr "由 Iroh 项目运营。它们仅看得到连接方，而非传输内容。"
 
+msgid "Sign in to two services to sync between them"
+msgstr "登录两个服务后才能在它们之间同步"
+
 msgid "Sign in via QR code or browser cookies to unlock full-track and high-bitrate streams"
 msgstr "扫码或导入浏览器 Cookie 登录，解锁完整曲目、个人歌单与高码率无损音源"
 
@@ -349,6 +409,21 @@ msgid ""
 "Some changes were saved. Close this editor and reopen it to review the "
 "result."
 msgstr "部分更改已保存。请重新打开编辑器以查看结果。"
+
+msgid "Songs the target has beyond the source"
+msgstr "目标多出的歌曲"
+
+msgid "Stopped before the end, in {target}:"
+msgstr "已在 {target} 中途停止："
+
+msgid "Sync"
+msgstr "同步"
+
+msgid "Sync Playlists"
+msgstr "同步歌单"
+
+msgid "Sync..."
+msgstr "同步..."
 
 msgid ""
 "Temporary library storage is in use. Changes may be lost when Musid closes."
@@ -363,6 +438,9 @@ msgid ""
 "The cover's color in the fullscreen player, the app accent elsewhere, with "
 "lighter and darker tones"
 msgstr "全屏播放器用封面颜色，其他位置用应用强调色，均带深浅变化"
+
+msgid "This account has no playlists"
+msgstr "此账号没有播放列表"
 
 msgid ""
 "This Rufin came from F-Droid. Plugins are downloaded from elsewhere, so they "
@@ -411,6 +489,9 @@ msgid ""
 "connects to whom, never what is sent."
 msgstr "通过公共中继让设备发现彼此。中继仅看得到连接方，而非传输内容。"
 
+msgid "To"
+msgstr "目标"
+
 msgid ""
 "Track evens out every song, while Album preserves the intended differences "
 "within each album"
@@ -451,6 +532,9 @@ msgid ""
 "what Rufin held before"
 msgstr "启用后无需其他操作：“写入现有数值” 仅用于 Rufin 此前保存的数据"
 
+msgid "Writing {done} of {total} songs"
+msgstr "正在写入歌曲：{done}/{total}"
+
 msgid ""
 "You have set Rufin to automatically download your entire library. This can "
 "use a lot of data. Do you confirm?"
@@ -459,6 +543,37 @@ msgstr "Rufin 已设为自动下载整个媒体库，可能消耗大量流量。
 msgid ""
 "You will need to reconnect through the clients you use with the new API key."
 msgstr "需要使用新 API 密钥在各客户端重新连接。"
+
+msgid "{count} song added"
+msgid_plural "{count} songs added"
+msgstr[0] "已添加 {count} 首"
+
+msgid "{count} song already there"
+msgid_plural "{count} songs already there"
+msgstr[0] "{count} 首已存在"
+
+msgid "{count} song removed"
+msgid_plural "{count} songs removed"
+msgstr[0] "已移除 {count} 首"
+
+msgid "{count} song to add"
+msgid_plural "{count} songs to add"
+msgstr[0] "{count} 首待添加"
+
+msgid "{count} song to remove"
+msgid_plural "{count} songs to remove"
+msgstr[0] "{count} 首待移除"
+
+msgid "{count} song was already there"
+msgid_plural "{count} songs were already there"
+msgstr[0] "{count} 首原本就在"
+
+msgid "{count} song was not found there:"
+msgid_plural "{count} songs were not found there:"
+msgstr[0] "有 {count} 首在那里找不到："
+
+msgid "{name} (a new playlist)"
+msgstr "{name}（新建播放列表）"
 
 msgid "{name} at {address} will be able to control Musid and manage your library."
 msgstr "{name} ({address}) 可控制 Musid 并管理你的媒体库。"

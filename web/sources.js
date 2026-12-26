@@ -695,6 +695,11 @@ async function renderMusidFields(disabledIds = []) {
   }
   host.append(qrBox);
 
+  // Syncing playlists and liked songs goes between two signed-in services.
+  const syncable = await api("/sources/musid/sync/providers").catch(() => null);
+  if (draw !== musidDraw) return;
+  if (syncable?.providers?.length >= 2) host.append(musidSyncFields(syncable.providers));
+
   const lxState = await api("/sources/musid/lx").catch(() => null);
   if (draw !== musidDraw) return;
   if (lxState) {
@@ -772,6 +777,277 @@ function selectedDisabledMusidProviders() {
   return [...document.querySelectorAll("#musid-fields input[data-musid-provider]")]
     .filter((input) => !input.checked)
     .map((input) => input.dataset.musidProvider);
+}
+
+// The form that syncs a playlist, or the liked songs, of one signed-in service into another:
+// what goes where and how, a preview of it, and then the sync, which can be stopped.
+function musidSyncFields(providers) {
+  const fragment = document.createDocumentFragment();
+  fragment.append(el("h4", "", tr("Sync Playlists")));
+
+  const state = {
+    from: providers[0].id,
+    fromCollection: null,
+    to: providers[1].id,
+    // A playlist of the target account, or null for one the sync creates.
+    toCollection: undefined,
+    name: "",
+  };
+  let plans = [];
+  // Each service's collections, read once per form.
+  const collectionsOf = new Map();
+
+  const choose = (entries) => {
+    const select = el("select");
+    select.append(...entries.map(([value, label]) => new Option(label, value)));
+    return select;
+  };
+  const row = (title, control) => {
+    const line = el("div", "pref-row");
+    line.append(el("span", "pref-label", title), control);
+    return line;
+  };
+  const listTitle = (collection) =>
+    `${collection.name} · ${collection.track_count === 1 ? tr("{count} track", { count: 1 }) : tr("{count} tracks", { count: collection.track_count })}`;
+  // A count of songs as GTK words it: the singular for one, else the plural. Both messages
+  // are written where `tr` takes them, which is where the translation template reads them.
+  const toAdd = (count) => (count === 1 ? tr("{count} song to add", { count }) : tr("{count} songs to add", { count }));
+  const alreadyThere = (count) => (count === 1 ? tr("{count} song already there", { count }) : tr("{count} songs already there", { count }));
+  const toRemove = (count) => (count === 1 ? tr("{count} song to remove", { count }) : tr("{count} songs to remove", { count }));
+  const added = (count) => (count === 1 ? tr("{count} song added", { count }) : tr("{count} songs added", { count }));
+  const wasThere = (count) => (count === 1 ? tr("{count} song was already there", { count }) : tr("{count} songs were already there", { count }));
+  const removed = (count) => (count === 1 ? tr("{count} song removed", { count }) : tr("{count} songs removed", { count }));
+  const notFound = (count) => (count === 1 ? tr("{count} song was not found there:", { count }) : tr("{count} songs were not found there:", { count }));
+  const show = (text, failed) => {
+    output.textContent = text;
+    output.classList.toggle("error", Boolean(failed));
+    output.hidden = false;
+  };
+  const invalidate = () => {
+    plans = [];
+    output.hidden = true;
+    syncBtn.disabled = true;
+  };
+  const options = () => ({ direction: direction.value, policy: policy.value });
+
+  const collections = (providerId) => {
+    if (!collectionsOf.has(providerId)) {
+      const read = api(`/sources/musid/sync/collections?provider_id=${encodeURIComponent(providerId)}`)
+        .then((answer) => answer.collections || [])
+        .catch((error) => {
+          collectionsOf.delete(providerId);
+          notice(error.message);
+          return [];
+        });
+      collectionsOf.set(providerId, read);
+    }
+    return collectionsOf.get(providerId);
+  };
+
+  async function redraw() {
+    fromService.value = state.from;
+    toService.replaceChildren(
+      ...providers
+        .filter((info) => info.id !== state.from)
+        .map((info) => new Option(tr(info.name), info.id)),
+    );
+    toService.value = state.to;
+    for (const select of [fromCollection, toCollection]) {
+      select.replaceChildren(new Option(tr("Reading the playlists..."), ""));
+      select.disabled = true;
+    }
+    const [fromLists, toLists] = [await collections(state.from), await collections(state.to)];
+    fromCollection.replaceChildren(
+      ...(fromLists.length
+        ? fromLists.map((collection) => new Option(listTitle(collection), collection.id))
+        : [new Option(tr("This account has no playlists"), "")]),
+    );
+    fromCollection.disabled = !fromLists.length;
+    if (!fromLists.some((collection) => collection.id === state.fromCollection))
+      state.fromCollection = fromLists[0]?.id ?? null;
+    fromCollection.value = state.fromCollection ?? "";
+    toCollection.replaceChildren(
+      new Option(tr("A new playlist"), ""),
+      ...toLists.map((collection) => new Option(listTitle(collection), collection.id)),
+    );
+    toCollection.disabled = false;
+    // The first playlist of the account, or a new one when it has none.
+    if (state.toCollection === undefined) state.toCollection = toLists[0]?.id ?? null;
+    if (state.toCollection && !toLists.some((collection) => collection.id === state.toCollection))
+      state.toCollection = null;
+    toCollection.value = state.toCollection ?? "";
+    nameRow.hidden = Boolean(state.toCollection);
+    if (newPlaylist.value !== state.name) newPlaylist.value = state.name;
+  }
+
+  // What the form has chosen, once every part of it was read.
+  async function selection() {
+    const [fromLists, toLists] = [await collections(state.from), await collections(state.to)];
+    const source = fromLists.find((collection) => collection.id === state.fromCollection);
+    if (!source) return null;
+    if (state.toCollection) {
+      const collection = toLists.find((item) => item.id === state.toCollection);
+      return collection ? { source, target: { Existing: { collection } } } : null;
+    }
+    const name = state.name.trim();
+    return name ? { source, target: { NewPlaylist: { provider_id: state.to, name } } } : null;
+  }
+
+  const targetName = (target) =>
+    target.Existing
+      ? target.Existing.collection.name
+      : tr("{name} (a new playlist)", { name: target.NewPlaylist.name });
+  const planText = (plan) =>
+    `${plan.source.name} → ${targetName(plan.target)}: ${[
+      toAdd(plan.additions),
+      alreadyThere(plan.already_present),
+      toRemove(plan.removals),
+    ].join(" · ")}`;
+  const reportText = (report) => [
+    report.cancelled
+      ? tr("Stopped before the end, in {target}:", { target: report.target_name })
+      : tr("In {target}:", { target: report.target_name }),
+    added(report.added),
+    wasThere(report.already_present),
+    ...(report.cancelled ? [] : [removed(report.removed)]),
+    ...(report.failed?.length
+      ? [
+        notFound(report.failed.length),
+        ...report.failed.map((failed) => `${failed.title} · ${failed.artist}`),
+      ]
+      : []),
+  ].join("\n");
+  const progressText = (where) =>
+    where.to_write > 0
+      ? tr("Writing {done} of {total} songs", { done: where.written, total: where.to_write })
+      : where.to_place > 0
+        ? tr("Finding a match for {done} of {total} songs", { done: where.placed, total: where.to_place })
+        : tr("Reading the collections...");
+
+  const fromService = choose(providers.map((info) => [info.id, tr(info.name)]));
+  const fromCollection = choose([]);
+  const toService = choose([]);
+  const toCollection = choose([]);
+  const newPlaylist = el("input");
+  newPlaylist.type = "text";
+  newPlaylist.placeholder = tr("New playlist name");
+  const nameRow = row(tr("New playlist name"), newPlaylist);
+  nameRow.hidden = true;
+  const direction = choose([
+    ["SourceToTarget", tr("One way")],
+    ["Bidirectional", tr("Both ways")],
+  ]);
+  const policy = choose([
+    ["Additive", tr("Keep them")],
+    ["Mirror", tr("Remove them")],
+  ]);
+  const progress = el("p", "pref-note", tr("Reading the collections..."));
+  progress.hidden = true;
+  const output = el("p", "musid-sync-output");
+  output.hidden = true;
+  const stopBtn = button(tr("Stop"), () => api("/sources/musid/sync/cancel", "POST"), null, "text-button");
+  stopBtn.hidden = true;
+  const previewBtn = button(tr("Preview"), async () => {
+    try {
+      // Nothing can be compared while a service's playlists are still being read, or without
+      // a playlist of the source and a target.
+      const chosen = await selection();
+      if (!chosen) {
+        show(tr("Choose a playlist and a target"), false);
+        return;
+      }
+      show(tr("Comparing the two collections..."), false);
+      const answer = await api("/sources/musid/sync/plan", "POST", { ...chosen, options: options() });
+      plans = answer.plans || [];
+      show(plans.map(planText).join("\n"), false);
+      syncBtn.disabled = !plans.length;
+    } catch (error) {
+      show(error.message, true);
+    }
+  }, null, "text-button");
+  const syncBtn = button(tr("Sync"), async () => {
+    if (!plans.length) return;
+    const waiting = [fromService, fromCollection, toService, toCollection, newPlaylist, direction, policy, previewBtn];
+    for (const control of waiting) control.disabled = true;
+    syncBtn.hidden = true;
+    stopBtn.hidden = false;
+    progress.hidden = false;
+    output.hidden = true;
+    // The run says nothing until it ends, so where it is gets read as it goes.
+    const ticker = setInterval(() => api("/sources/musid/sync/progress")
+      .then((where) => {
+        progress.textContent = progressText(where);
+      })
+      .catch(() => {}), 400);
+    try {
+      const answer = await api("/sources/musid/sync/run", "POST", { plans, options: options() });
+      show((answer.reports || []).map(reportText).join("\n\n"), false);
+    } catch (error) {
+      show(error.message, true);
+    } finally {
+      clearInterval(ticker);
+      stopBtn.hidden = true;
+      syncBtn.hidden = false;
+      progress.hidden = true;
+      plans = [];
+      syncBtn.disabled = true;
+      for (const control of waiting) control.disabled = false;
+      await redraw();
+    }
+  }, null, "primary");
+  syncBtn.disabled = true;
+
+  fromService.addEventListener("change", () => {
+    state.from = fromService.value;
+    // Another service's collections are other ones.
+    state.fromCollection = null;
+    invalidate();
+    redraw();
+  });
+  fromCollection.addEventListener("change", () => {
+    state.fromCollection = fromCollection.value;
+    invalidate();
+  });
+  toService.addEventListener("change", () => {
+    state.to = toService.value;
+    state.toCollection = undefined;
+    invalidate();
+    redraw();
+  });
+  toCollection.addEventListener("change", () => run(async () => {
+    state.toCollection = toCollection.value || null;
+    // A new playlist takes the source's name until the owner gives it one.
+    if (!state.toCollection && !state.name.trim()) {
+      const lists = await collections(state.from);
+      state.name = lists.find((collection) => collection.id === state.fromCollection)?.name || "";
+      newPlaylist.value = state.name;
+    }
+    nameRow.hidden = Boolean(state.toCollection);
+    invalidate();
+  }));
+  newPlaylist.addEventListener("input", () => {
+    state.name = newPlaylist.value;
+    invalidate();
+  });
+  direction.addEventListener("change", invalidate);
+  policy.addEventListener("change", invalidate);
+
+  fragment.append(
+    row(tr("From"), fromService),
+    row(tr("Playlist"), fromCollection),
+    row(tr("To"), toService),
+    row(tr("Into"), toCollection),
+    nameRow,
+    row(tr("Direction"), direction),
+    row(tr("Songs the target has beyond the source"), policy),
+    progress,
+    output,
+  );
+  const actions = el("div", "pref-row musid-sync-actions");
+  actions.append(stopBtn, previewBtn, syncBtn);
+  fragment.append(actions);
+  redraw();
+  return fragment;
 }
 
 // The folders chosen on the device itself: each with where it is, and Remove. Adding one

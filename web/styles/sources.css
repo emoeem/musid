@@ -363,3 +363,15 @@
   flex: 1;
   margin: 0;
 }
+
+/* The buttons of a musid sync, at the row's end as the desktop dialog has them. */
+.musid-sync-actions {
+  justify-content: flex-end;
+  gap: 6px;
+}
+/* What a musid sync would do, and what it did: a line per playlist, the songs it could not
+   place under them. */
+.musid-sync-output {
+  white-space: pre-wrap;
+  margin: 0 0 12px;
+}

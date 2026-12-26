@@ -54,7 +54,7 @@ const SINGULAR_KEYWORDS: &[(&str, usize)] = &[
     ("smart_playlist_dialog", 0),
 ];
 
-const PLURAL_KEYWORDS: &[&str] = &["trn", "trn_with"];
+const PLURAL_KEYWORDS: &[&str] = &["trn", "trn_with", "sync_count"];
 
 #[derive(Clone, Debug, Default)]
 struct Message {

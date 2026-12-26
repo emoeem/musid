@@ -520,6 +520,9 @@ msgstr ""
 msgid "A music service in Add Source"
 msgstr ""
 
+msgid "A new playlist"
+msgstr ""
+
 msgid "A new update is available, restart to apply"
 msgstr ""
 
@@ -1246,6 +1249,9 @@ msgstr ""
 msgid "Blue"
 msgstr ""
 
+msgid "Both ways"
+msgstr ""
+
 msgid "Bottom bar"
 msgstr ""
 
@@ -1462,6 +1468,9 @@ msgstr ""
 msgid "Choose a local music folder"
 msgstr ""
 
+msgid "Choose a playlist and a target"
+msgstr ""
+
 msgid "Choose an address"
 msgstr ""
 
@@ -1481,6 +1490,9 @@ msgid "Choose one or more folders to scan and play directly from this computer"
 msgstr ""
 
 msgid "Choose playback output"
+msgstr ""
+
+msgid "Choose what to sync, then Preview tells what it would do."
 msgstr ""
 
 msgid "Choose where your music is. Add more places later in Preferences."
@@ -1665,6 +1677,9 @@ msgstr ""
 msgid "Compare these emoji on both devices"
 msgstr ""
 
+msgid "Comparing the two collections..."
+msgstr ""
+
 msgid "Compilation"
 msgstr ""
 
@@ -1822,6 +1837,9 @@ msgstr ""
 msgid "Copy lyrics to download folders"
 msgstr ""
 
+msgid "Copy playlists and liked songs between two signed-in services"
+msgstr ""
+
 msgid "Copy"
 msgstr ""
 
@@ -1861,6 +1879,9 @@ msgid "Could not play this track"
 msgstr ""
 
 msgid "Could not read artwork"
+msgstr ""
+
+msgid "Could not read this account's playlists"
 msgstr ""
 
 msgid "Could not receive live updates"
@@ -2148,6 +2169,9 @@ msgid "Diagnostic log"
 msgstr ""
 
 msgid "Direct"
+msgstr ""
+
+msgid "Direction"
 msgstr ""
 
 msgid "Director"
@@ -2706,6 +2730,10 @@ msgstr ""
 msgid "Find your token"
 msgstr ""
 
+#, rust-format
+msgid "Finding a match for {done} of {total} songs"
+msgstr ""
+
 msgid "Finding lyrics..."
 msgstr ""
 
@@ -2822,6 +2850,9 @@ msgstr ""
 
 #, rust-format
 msgid "From {year}"
+msgstr ""
+
+msgid "From"
 msgstr ""
 
 msgid "Full Bass & Treble"
@@ -3092,6 +3123,10 @@ msgstr ""
 msgid "In playlist"
 msgstr ""
 
+#, rust-format
+msgid "In {target}:"
+msgstr ""
+
 msgid "Inactive at this sample rate"
 msgstr ""
 
@@ -3142,6 +3177,9 @@ msgstr ""
 
 #, rust-format
 msgid "Internet: {sites}"
+msgstr ""
+
+msgid "Into"
 msgstr ""
 
 msgid "Invite link"
@@ -3270,6 +3308,9 @@ msgid "Keep room link persistent"
 msgstr ""
 
 msgid "Keep running in the background"
+msgstr ""
+
+msgid "Keep them"
 msgstr ""
 
 msgid "Keeps installed plugins current from the sources that are on"
@@ -4095,6 +4136,9 @@ msgstr ""
 msgid "New invite link"
 msgstr ""
 
+msgid "New playlist name"
+msgstr ""
+
 msgid "New playlist"
 msgstr ""
 
@@ -4444,6 +4488,9 @@ msgid "One path per line"
 msgstr ""
 
 msgid "One row shows albums and artists as cards"
+msgstr ""
+
+msgid "One way"
 msgstr ""
 
 msgid "Online Lookups"
@@ -4916,6 +4963,9 @@ msgstr ""
 msgid "Prevent automatic metadata refreshes from replacing these values"
 msgstr ""
 
+msgid "Preview"
+msgstr ""
+
 msgid "Previous Track"
 msgstr ""
 
@@ -5061,6 +5111,12 @@ msgid "Ratings"
 msgstr ""
 
 msgid "Reading tags..."
+msgstr ""
+
+msgid "Reading the collections..."
+msgstr ""
+
+msgid "Reading the playlists..."
 msgstr ""
 
 msgid "Ready to submit."
@@ -5301,6 +5357,9 @@ msgid "Remove server"
 msgstr ""
 
 msgid "Remove sort"
+msgstr ""
+
+msgid "Remove them"
 msgstr ""
 
 msgid "Remove unavailable tracks"
@@ -6122,6 +6181,9 @@ msgstr ""
 msgid "Sign in to Plex first"
 msgstr ""
 
+msgid "Sign in to two services to sync between them"
+msgstr ""
+
 msgid "Sign in with Nextcloud"
 msgstr ""
 
@@ -6240,6 +6302,9 @@ msgid "Song title"
 msgstr ""
 
 msgid "Song"
+msgstr ""
+
+msgid "Songs the target has beyond the source"
 msgstr ""
 
 msgid "Sort album artist"
@@ -6388,6 +6453,10 @@ msgid "Stop"
 msgstr ""
 
 #, rust-format
+msgid "Stopped before the end, in {target}:"
+msgstr ""
+
+#, rust-format
 msgid "Stopped: {why}"
 msgstr ""
 
@@ -6470,7 +6539,16 @@ msgstr ""
 msgid "Symbolic"
 msgstr ""
 
+msgid "Sync Playlists"
+msgstr ""
+
 msgid "Sync folder"
+msgstr ""
+
+msgid "Sync"
+msgstr ""
+
+msgid "Sync..."
 msgstr ""
 
 msgid "Synced and plain lyrics"
@@ -6632,6 +6710,9 @@ msgstr ""
 msgid "They go at the end of the queue."
 msgstr ""
 
+msgid "This account has no playlists"
+msgstr ""
+
 msgid "This browser can't play Musid's stream"
 msgstr ""
 
@@ -6753,6 +6834,9 @@ msgid "Title (merged)"
 msgstr ""
 
 msgid "Title"
+msgstr ""
+
+msgid "To"
 msgstr ""
 
 msgid "Toggle Fullscreen"
@@ -7265,6 +7349,10 @@ msgstr ""
 msgid "Writes what plays into files that streaming software such as OBS can show"
 msgstr ""
 
+#, rust-format
+msgid "Writing {done} of {total} songs"
+msgstr ""
+
 msgid "Year"
 msgstr ""
 
@@ -7632,10 +7720,84 @@ msgstr[0] ""
 msgstr[1] ""
 
 #, rust-format
+msgid "{count} song added"
+msgid_plural "{count} songs added"
+msgstr[0] ""
+msgstr[1] ""
+
+#, rust-format
+msgid "{count} song already there"
+msgid_plural "{count} songs already there"
+msgstr[0] ""
+msgstr[1] ""
+
+#, rust-format
+msgid "{count} song removed"
+msgid_plural "{count} songs removed"
+msgstr[0] ""
+msgstr[1] ""
+
+#, rust-format
+msgid "{count} song to add"
+msgid_plural "{count} songs to add"
+msgstr[0] ""
+msgstr[1] ""
+
+#, rust-format
+msgid "{count} song to remove"
+msgid_plural "{count} songs to remove"
+msgstr[0] ""
+msgstr[1] ""
+
+#, rust-format
+msgid "{count} song was already there"
+msgid_plural "{count} songs were already there"
+msgstr[0] ""
+msgstr[1] ""
+
+#, rust-format
+msgid "{count} song was not found there:"
+msgid_plural "{count} songs were not found there:"
+msgstr[0] ""
+msgstr[1] ""
+
+#, rust-format
+msgid "{count} songs added"
+msgstr ""
+
+#, rust-format
+msgid "{count} songs already there"
+msgstr ""
+
+#, rust-format
+msgid "{count} songs removed"
+msgstr ""
+
+#, rust-format
+msgid "{count} songs to add"
+msgstr ""
+
+#, rust-format
+msgid "{count} songs to remove"
+msgstr ""
+
+#, rust-format
+msgid "{count} songs were already there"
+msgstr ""
+
+#, rust-format
+msgid "{count} songs were not found there:"
+msgstr ""
+
+#, rust-format
 msgid "{count} track"
 msgid_plural "{count} tracks"
 msgstr[0] ""
 msgstr[1] ""
+
+#, rust-format
+msgid "{count} tracks"
+msgstr ""
 
 #, rust-format
 msgid "{count} video"
@@ -7691,6 +7853,10 @@ msgstr ""
 
 #, rust-format
 msgid "{minutes} min"
+msgstr ""
+
+#, rust-format
+msgid "{name} (a new playlist)"
 msgstr ""
 
 #, rust-format

@@ -1,11 +1,14 @@
 use super::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gtk::{gdk, gio, glib};
+use localization::{track_count_text, trn_with};
 use sources::{
     MusidLoginState, MusidLxScriptInfo, MusidLxState, MusidProviderInfo, MusidProviderStatus,
-    MusidQrPoll, MusidQrPollState, MusidSettingsInput,
+    MusidQrPoll, MusidQrPollState, MusidSettingsInput, MusidSyncCollection, MusidSyncDirection,
+    MusidSyncOptions, MusidSyncPlan, MusidSyncPolicy, MusidSyncProgress, MusidSyncReport,
+    MusidSyncTarget,
 };
 
 struct MusidSetupFlow {
@@ -223,14 +226,46 @@ fn build_accounts_group(shell: &Rc<Shell>) -> adw::PreferencesGroup {
         .build();
 
     let rows: Rc<RefCell<Vec<AccountRowWidgets>>> = Rc::new(RefCell::new(Vec::new()));
+
+    // Syncing goes between two signed-in services, so it is offered once two are.
+    let sync_row = adw::ActionRow::builder()
+        .title(tr("Sync Playlists"))
+        .subtitle(tr(
+            "Copy playlists and liked songs between two signed-in services",
+        ))
+        .visible(false)
+        .build();
+    let sync_btn = gtk::Button::builder()
+        .label(tr("Sync..."))
+        .valign(gtk::Align::Center)
+        .build();
+    sync_btn.add_css_class("suggested-action");
+    {
+        let weak_shell = Rc::downgrade(shell);
+        sync_btn.connect_clicked(move |_| {
+            if let Some(shell) = weak_shell.upgrade() {
+                present_sync_dialog(&shell);
+            }
+        });
+    }
+    sync_row.add_suffix(&sync_btn);
+    group.add(&sync_row);
+    let sync_row: glib::WeakRef<adw::ActionRow> = sync_row.downgrade();
+
     let refresh: Rc<dyn Fn()> = {
         let source = shell.products.source.clone();
         let rows_ref = Rc::clone(&rows);
+        let sync_row = sync_row.clone();
         Rc::new(move || {
             let source = source.clone();
             let rows_ref = Rc::clone(&rows_ref);
+            let sync_row = sync_row.clone();
             glib::spawn_future_local(async move {
                 let statuses = source.musid_provider_statuses().await;
+                let services = source.musid_sync_providers().await.unwrap_or_default();
+                if let Some(row) = sync_row.upgrade() {
+                    row.set_visible(services.len() >= 2);
+                }
                 let items = rows_ref.borrow();
                 for widget in items.iter() {
                     if let Some(status) = statuses
@@ -383,6 +418,960 @@ fn apply_account_status(widget: &AccountRowWidgets, status: &MusidProviderStatus
             logout_btn.set_visible(true);
         }
     }
+}
+
+/// Where reading a service's collections stands.
+#[derive(Clone)]
+enum SyncRead {
+    /// Being read, which nothing can show yet.
+    Reading,
+    /// Could not be read, until the dialog is opened again.
+    Failed,
+    Read(Vec<MusidSyncCollection>),
+}
+
+/// Which of the target account's playlists a sync writes into.
+#[derive(Clone, PartialEq)]
+enum SyncTo {
+    /// The first one the account has, or a new playlist when it has none.
+    First,
+    /// A playlist the sync creates.
+    New,
+    /// One the account has, by its id.
+    Playlist(String),
+}
+
+/// What a sync is set up to do while its dialog is open.
+struct SyncDraft {
+    providers: Vec<MusidProviderInfo>,
+    /// Each service's collections, as far as they were read.
+    collections: HashMap<String, SyncRead>,
+    from_provider: String,
+    from_collection: Option<String>,
+    to_provider: String,
+    to: SyncTo,
+    new_name: String,
+    options: MusidSyncOptions,
+    /// What the last preview found, which the sync does.
+    plans: Vec<MusidSyncPlan>,
+}
+
+impl SyncDraft {
+    /// A service's collections, once they were read.
+    fn collections_of(&self, provider_id: &str) -> Option<&[MusidSyncCollection]> {
+        match self.collections.get(provider_id)? {
+            SyncRead::Read(collections) => Some(collections),
+            _ => None,
+        }
+    }
+
+    fn collection(&self, provider_id: &str, id: &str) -> Option<MusidSyncCollection> {
+        self.collections_of(provider_id)?
+            .iter()
+            .find(|collection| collection.id == id)
+            .cloned()
+    }
+
+    /// Where reading a service's collections stands, which starts reading them when nobody has
+    /// yet: the service is added to `reading` then.
+    fn read_collections(&mut self, provider_id: &str, reading: &mut Vec<String>) -> SyncRead {
+        match self.collections.entry(provider_id.to_owned()) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.get().clone(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(SyncRead::Reading);
+                reading.push(provider_id.to_owned());
+                SyncRead::Reading
+            }
+        }
+    }
+
+    /// The id of the playlist chosen as the target, once its service's collections were read.
+    fn to_id(&self) -> Option<&str> {
+        match &self.to {
+            SyncTo::Playlist(id) => Some(id.as_str()),
+            SyncTo::First => self
+                .collections_of(&self.to_provider)?
+                .first()
+                .map(|collection| collection.id.as_str()),
+            SyncTo::New => None,
+        }
+    }
+
+    /// What the dialog has chosen, once every part of it was read.
+    fn selection(&self) -> Option<(MusidSyncCollection, MusidSyncTarget)> {
+        let source = self.collection(&self.from_provider, self.from_collection.as_deref()?)?;
+        let target = if self.to == SyncTo::New {
+            let name = self.new_name.trim();
+            (!name.is_empty()).then_some(MusidSyncTarget::NewPlaylist {
+                provider_id: self.to_provider.clone(),
+                name: name.to_owned(),
+            })?
+        } else {
+            MusidSyncTarget::Existing {
+                collection: self.collection(&self.to_provider, self.to_id()?)?,
+            }
+        };
+        Some((source, target))
+    }
+}
+
+/// The widgets of the sync dialog. Its rows reach the other rows through a weak reference to
+/// this, or the widgets would keep each other.
+struct SyncWidgets {
+    choices: adw::PreferencesGroup,
+    how: adw::PreferencesGroup,
+    from_service: adw::ComboRow,
+    from_collection: adw::ComboRow,
+    to_service: adw::ComboRow,
+    to_collection: adw::ComboRow,
+    new_name: adw::EntryRow,
+    direction: adw::ComboRow,
+    policy: adw::ComboRow,
+    preview: gtk::Label,
+    preview_btn: gtk::Button,
+    sync_btn: gtk::Button,
+    stop_btn: gtk::Button,
+    spinner: gtk::Spinner,
+}
+
+/// Lists `titles` in `row` and selects the one at `selected`.
+fn sync_combo(row: &adw::ComboRow, titles: &[String], selected: usize) {
+    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+    row.set_model(Some(&gtk::StringList::new(&titles)));
+    row.set_selected(selected.min(titles.len().saturating_sub(1)) as u32);
+}
+
+/// A collection as the dialog lists it.
+fn sync_collection_title(collection: &MusidSyncCollection) -> String {
+    format!(
+        "{} · {}",
+        collection.name,
+        track_count_text(u64::from(collection.track_count))
+    )
+}
+
+/// Lists `lead` and then the service's collections in `row`, the one `select` picks among them
+/// chosen when there are any, else the first, or `lead`. Says which collection is chosen: none
+/// while they are being read, when they could not be or when `lead` is.
+fn sync_collections_combo(
+    row: &adw::ComboRow,
+    read: SyncRead,
+    lead: Option<String>,
+    select: impl FnOnce(&[MusidSyncCollection]) -> Option<usize>,
+) -> Option<MusidSyncCollection> {
+    let collections = match read {
+        SyncRead::Read(collections) => collections,
+        SyncRead::Reading => {
+            sync_combo(row, &[tr("Reading the playlists...")], 0);
+            row.set_sensitive(false);
+            return None;
+        }
+        SyncRead::Failed => {
+            sync_combo(row, &[tr("Could not read this account's playlists")], 0);
+            row.set_sensitive(false);
+            return None;
+        }
+    };
+    row.set_sensitive(!collections.is_empty());
+    if collections.is_empty() && lead.is_none() {
+        sync_combo(row, &[tr("This account has no playlists")], 0);
+        return None;
+    }
+    let chosen = select(&collections).unwrap_or(0);
+    let has_lead = lead.is_some();
+    let titles: Vec<String> = lead
+        .into_iter()
+        .chain(collections.iter().map(sync_collection_title))
+        .collect();
+    sync_combo(row, &titles, if has_lead { chosen + 1 } else { chosen });
+    collections.get(chosen).cloned()
+}
+
+/// `count` of a sync's songs, as one line of its preview or report says it.
+fn sync_count(singular: &str, plural: &str, count: u32) -> String {
+    trn_with(
+        singular,
+        plural,
+        u64::from(count),
+        &[("count", &count.to_string())],
+    )
+}
+
+/// The collection a plan writes into, as the preview names it.
+fn sync_target_title(target: &MusidSyncTarget) -> String {
+    match target {
+        MusidSyncTarget::Existing { collection } => collection.name.clone(),
+        MusidSyncTarget::NewPlaylist { name, .. } => {
+            tr_with("{name} (a new playlist)", &[("name", name)])
+        }
+    }
+}
+
+/// What one plan would do, as the preview shows it.
+fn sync_plan_text(plan: &MusidSyncPlan) -> String {
+    format!(
+        "{} → {}: {}",
+        plan.source.name,
+        sync_target_title(&plan.target),
+        [
+            sync_count(
+                "{count} song to add",
+                "{count} songs to add",
+                plan.additions
+            ),
+            sync_count(
+                "{count} song already there",
+                "{count} songs already there",
+                plan.already_present,
+            ),
+            sync_count(
+                "{count} song to remove",
+                "{count} songs to remove",
+                plan.removals,
+            ),
+        ]
+        .join(" · ")
+    )
+}
+
+/// What one sync did, as the dialog shows it.
+fn sync_report_text(report: &MusidSyncReport) -> String {
+    let mut lines = vec![if report.cancelled {
+        tr_with(
+            "Stopped before the end, in {target}:",
+            &[("target", &report.target_name)],
+        )
+    } else {
+        tr_with("In {target}:", &[("target", &report.target_name)])
+    }];
+    lines.push(sync_count(
+        "{count} song added",
+        "{count} songs added",
+        report.added,
+    ));
+    lines.push(sync_count(
+        "{count} song was already there",
+        "{count} songs were already there",
+        report.already_present,
+    ));
+    if !report.cancelled {
+        lines.push(sync_count(
+            "{count} song removed",
+            "{count} songs removed",
+            report.removed,
+        ));
+    }
+    if !report.failed.is_empty() {
+        lines.push(sync_count(
+            "{count} song was not found there:",
+            "{count} songs were not found there:",
+            report.failed.len() as u32,
+        ));
+        lines.extend(
+            report
+                .failed
+                .iter()
+                .map(|failed| format!("{} · {}", failed.title, failed.artist)),
+        );
+    }
+    lines.join("\n")
+}
+
+/// Where the running sync is, as its dialog shows it.
+fn sync_progress_text(progress: &MusidSyncProgress) -> String {
+    let count = |count: u32| count.to_string();
+    if progress.to_write > 0 {
+        tr_with(
+            "Writing {done} of {total} songs",
+            &[
+                ("done", &count(progress.written)),
+                ("total", &count(progress.to_write)),
+            ],
+        )
+    } else if progress.to_place > 0 {
+        tr_with(
+            "Finding a match for {done} of {total} songs",
+            &[
+                ("done", &count(progress.placed)),
+                ("total", &count(progress.to_place)),
+            ],
+        )
+    } else {
+        tr("Reading the collections...")
+    }
+}
+
+/// What the dialog says until there is a preview or a report.
+fn sync_hint() -> String {
+    tr("Choose what to sync, then Preview tells what it would do.")
+}
+
+/// Shows `text` where the dialog says what it found or did, as an error when `failed` is set.
+fn sync_show_preview(preview: &gtk::Label, text: &str, failed: bool) {
+    preview.set_text(text);
+    if failed {
+        preview.add_css_class("error-text");
+    } else {
+        preview.remove_css_class("error-text");
+    }
+}
+
+/// Shows the dialog of a sync that runs, or of one that waits for its choices again.
+fn sync_running(widgets: &SyncWidgets, running: bool) {
+    widgets.choices.set_sensitive(!running);
+    widgets.how.set_sensitive(!running);
+    widgets.preview_btn.set_sensitive(!running);
+    widgets.sync_btn.set_visible(!running);
+    widgets.sync_btn.set_sensitive(false);
+    widgets.stop_btn.set_visible(running);
+    widgets.spinner.set_visible(running);
+}
+
+/// Opens the sync dialog, once it knows which services can be synced between.
+fn present_sync_dialog(shell: &Rc<Shell>) {
+    let source = shell.products.source.clone();
+    let weak_shell = Rc::downgrade(shell);
+    glib::spawn_future_local(async move {
+        let providers = source.musid_sync_providers().await.unwrap_or_default();
+        let Some(shell) = weak_shell.upgrade() else {
+            return;
+        };
+        // A sync goes from one service to another, so it needs two signed-in accounts.
+        if providers.len() < 2 {
+            shell
+                .control_feedback
+                .show_feedback_toast(tr("Sign in to two services to sync between them"));
+            return;
+        }
+        show_sync_dialog(&shell, providers);
+    });
+}
+
+/// The dialog that syncs a playlist, or the liked songs, from one signed-in service into
+/// another: what goes where and how, a preview of it, and then the sync, which can be stopped.
+fn show_sync_dialog(shell: &Rc<Shell>, providers: Vec<MusidProviderInfo>) {
+    let dialog = adw::Dialog::builder().title(tr("Sync Playlists")).build();
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&adw::HeaderBar::new());
+
+    let body = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(16)
+        .margin_bottom(20)
+        .margin_start(20)
+        .margin_end(20)
+        .build();
+
+    let choices = adw::PreferencesGroup::builder().build();
+    let from_service = adw::ComboRow::builder().title(tr("From")).build();
+    let from_collection = adw::ComboRow::builder().title(tr("Playlist")).build();
+    let to_service = adw::ComboRow::builder().title(tr("To")).build();
+    let to_collection = adw::ComboRow::builder().title(tr("Into")).build();
+    let new_name = adw::EntryRow::builder()
+        .title(tr("New playlist name"))
+        .visible(false)
+        .build();
+    choices.add(&from_service);
+    choices.add(&from_collection);
+    choices.add(&to_service);
+    choices.add(&to_collection);
+    choices.add(&new_name);
+    body.append(&choices);
+
+    let how = adw::PreferencesGroup::builder().build();
+    let direction = adw::ComboRow::builder().title(tr("Direction")).build();
+    let policy = adw::ComboRow::builder()
+        .title(tr("Songs the target has beyond the source"))
+        .build();
+    how.add(&direction);
+    how.add(&policy);
+    body.append(&how);
+
+    // What the dialog says: how to start, then what the preview found, where a sync is while it
+    // runs and what it did. Always as tall, so the dialog keeps its size while one replaces the
+    // other, and a long report scrolls in it.
+    let said = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    let spinner = gtk::Spinner::builder()
+        .spinning(true)
+        .valign(gtk::Align::Start)
+        .visible(false)
+        .build();
+    let preview = gtk::Label::builder()
+        .label(sync_hint())
+        .xalign(0.0)
+        .wrap(true)
+        .selectable(true)
+        .hexpand(true)
+        .valign(gtk::Align::Start)
+        .build();
+    said.append(&spinner);
+    said.append(&preview);
+    let said_window = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .min_content_height(120)
+        .max_content_height(120)
+        .build();
+    said_window.set_child(Some(&said));
+    body.append(&said_window);
+
+    let actions = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .halign(gtk::Align::End)
+        .build();
+    let stop_btn = gtk::Button::builder()
+        .label(tr("Stop"))
+        .visible(false)
+        .build();
+    let preview_btn = gtk::Button::builder().label(tr("Preview")).build();
+    let sync_btn = gtk::Button::builder()
+        .label(tr("Sync"))
+        .sensitive(false)
+        .build();
+    sync_btn.add_css_class("suggested-action");
+    actions.append(&stop_btn);
+    actions.append(&preview_btn);
+    actions.append(&sync_btn);
+    body.append(&actions);
+
+    // On a window shorter than the form, the rest of it scrolls.
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .build();
+    scroller.set_child(Some(&body));
+    toolbar.set_content(Some(&scroller));
+    dialog.set_child(Some(&toolbar));
+
+    let draft = Rc::new(RefCell::new(SyncDraft {
+        from_provider: providers[0].id.clone(),
+        to_provider: providers[1].id.clone(),
+        providers,
+        collections: HashMap::new(),
+        from_collection: None,
+        to: SyncTo::First,
+        new_name: String::new(),
+        options: MusidSyncOptions::default(),
+        plans: Vec::new(),
+    }));
+    let widgets = Rc::new(SyncWidgets {
+        choices,
+        how,
+        from_service,
+        from_collection,
+        to_service,
+        to_collection,
+        new_name,
+        direction,
+        policy,
+        preview,
+        preview_btn,
+        sync_btn,
+        stop_btn,
+        spinner,
+    });
+    let weak_widgets = Rc::downgrade(&widgets);
+    let source = shell.products.source.clone();
+    let weak_shell = Rc::downgrade(shell);
+    // Whether the rows are being set from the draft, and not by their owner.
+    let updating = Rc::new(Cell::new(false));
+    let running = Rc::new(Cell::new(false));
+
+    // The rows' handlers reach the other rows through a weak reference to their widgets, which
+    // would keep each other alive for ever when held strongly: the dialog's own handler holds
+    // them instead, and lets go as the dialog closes. A sync nobody watches any more is stopped:
+    // what it wrote stays.
+    let held_widgets = Rc::new(RefCell::new(Some(Rc::clone(&widgets))));
+    dialog.connect_closed({
+        let held_widgets = Rc::clone(&held_widgets);
+        let running = Rc::clone(&running);
+        let source = source.clone();
+        move |_| {
+            if running.get() {
+                source.musid_sync_cancel();
+            }
+            held_widgets.borrow_mut().take();
+        }
+    });
+    {
+        let source = source.clone();
+        widgets
+            .stop_btn
+            .connect_clicked(move |_| source.musid_sync_cancel());
+    }
+
+    let invalidate: Rc<dyn Fn()> = Rc::new({
+        let draft = Rc::clone(&draft);
+        let weak_widgets = weak_widgets.clone();
+        move || {
+            draft.borrow_mut().plans.clear();
+            if let Some(widgets) = weak_widgets.upgrade() {
+                sync_show_preview(&widgets.preview, &sync_hint(), false);
+                widgets.sync_btn.set_sensitive(false);
+            }
+        }
+    });
+
+    // Where the redraw reaches itself from once a service's collections were read.
+    let again: Rc<RefCell<Option<std::rc::Weak<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+
+    // Shows the draft in the dialog, reading a service's collections when they are first asked for.
+    let redraw: Rc<dyn Fn()> = Rc::new({
+        let again = Rc::clone(&again);
+        let weak_widgets = weak_widgets.clone();
+        let weak_shell = weak_shell.clone();
+        let updating = Rc::clone(&updating);
+        let draft = Rc::clone(&draft);
+        let source = source.clone();
+        move || {
+            let Some(widgets) = weak_widgets.upgrade() else {
+                return;
+            };
+            let mut reading = Vec::new();
+            updating.set(true);
+            {
+                let mut draft = draft.borrow_mut();
+                let names: Vec<String> =
+                    draft.providers.iter().map(|info| tr(&info.name)).collect();
+                let from = draft
+                    .providers
+                    .iter()
+                    .position(|info| info.id == draft.from_provider)
+                    .unwrap_or(0);
+                if let Some(info) = draft.providers.get(from) {
+                    draft.from_provider = info.id.clone();
+                }
+                sync_combo(&widgets.from_service, &names, from);
+                let from_provider = draft.from_provider.clone();
+                let chosen = draft.from_collection.clone();
+                let read = draft.read_collections(&from_provider, &mut reading);
+                draft.from_collection =
+                    sync_collections_combo(&widgets.from_collection, read, None, |collections| {
+                        Some(
+                            chosen
+                                .as_deref()
+                                .and_then(|id| {
+                                    collections
+                                        .iter()
+                                        .position(|collection| collection.id == id)
+                                })
+                                .unwrap_or(0),
+                        )
+                    })
+                    .map(|collection| collection.id);
+
+                // Nobody syncs a service into itself.
+                if draft.to_provider == draft.from_provider
+                    && let Some(other) = draft
+                        .providers
+                        .iter()
+                        .find(|info| info.id != draft.from_provider)
+                {
+                    draft.to_provider = other.id.clone();
+                }
+                let others: Vec<usize> = (0..draft.providers.len())
+                    .filter(|index| draft.providers[*index].id != draft.from_provider)
+                    .collect();
+                let names: Vec<String> = others
+                    .iter()
+                    .map(|index| tr(&draft.providers[*index].name))
+                    .collect();
+                let selected = others
+                    .iter()
+                    .position(|index| draft.providers[*index].id == draft.to_provider)
+                    .unwrap_or(0);
+                if let Some(index) = others.get(selected) {
+                    draft.to_provider = draft.providers[*index].id.clone();
+                }
+                sync_combo(&widgets.to_service, &names, selected);
+
+                let to_provider = draft.to_provider.clone();
+                let read = draft.read_collections(&to_provider, &mut reading);
+                let to = draft.to.clone();
+                let chosen = sync_collections_combo(
+                    &widgets.to_collection,
+                    read,
+                    Some(tr("A new playlist")),
+                    |collections| match &to {
+                        SyncTo::Playlist(id) => collections
+                            .iter()
+                            .position(|collection| &collection.id == id),
+                        _ => None,
+                    },
+                );
+                // Until they are read, the target stays what it was. A playlist the account no
+                // longer has gives way to the first, or to a new one when there is none.
+                if draft
+                    .collections
+                    .get(&to_provider)
+                    .is_some_and(|read| matches!(read, SyncRead::Read(_)))
+                {
+                    draft.to = chosen
+                        .map_or_else(|| SyncTo::New, |collection| SyncTo::Playlist(collection.id));
+                }
+                widgets.new_name.set_visible(draft.to == SyncTo::New);
+                if widgets.new_name.text() != draft.new_name {
+                    widgets.new_name.set_text(&draft.new_name);
+                }
+                sync_combo(
+                    &widgets.direction,
+                    &[tr("One way"), tr("Both ways")],
+                    usize::from(draft.options.direction == MusidSyncDirection::Bidirectional),
+                );
+                sync_combo(
+                    &widgets.policy,
+                    &[tr("Keep them"), tr("Remove them")],
+                    usize::from(draft.options.policy == MusidSyncPolicy::Mirror),
+                );
+            }
+            updating.set(false);
+            // The services whose collections were asked for first are read now.
+            for provider_id in reading {
+                let source = source.clone();
+                let draft = Rc::clone(&draft);
+                let redraw = again.borrow().as_ref().and_then(std::rc::Weak::upgrade);
+                let weak_shell = weak_shell.clone();
+                glib::spawn_future_local(async move {
+                    let read = source.musid_sync_collections(provider_id.clone()).await;
+                    if let Err(error) = &read
+                        && let Some(shell) = weak_shell.upgrade()
+                    {
+                        shell
+                            .control_feedback
+                            .show_feedback_toast(error.to_string());
+                    }
+                    // A service that could not be read says so, until the dialog is opened again.
+                    draft.borrow_mut().collections.insert(
+                        provider_id,
+                        match read {
+                            Ok(collections) => SyncRead::Read(collections),
+                            Err(_) => SyncRead::Failed,
+                        },
+                    );
+                    if let Some(redraw) = redraw {
+                        redraw();
+                    }
+                });
+            }
+        }
+    });
+    *again.borrow_mut() = Some(Rc::downgrade(&redraw));
+    {
+        let draft = Rc::clone(&draft);
+        let invalidate = Rc::clone(&invalidate);
+        let redraw = Rc::clone(&redraw);
+        let updating = Rc::clone(&updating);
+        widgets.from_service.connect_selected_notify(move |row| {
+            if updating.get() {
+                return;
+            }
+            let chosen = {
+                let state = draft.borrow();
+                state
+                    .providers
+                    .get(row.selected() as usize)
+                    .filter(|info| info.id != state.from_provider)
+                    .map(|info| info.id.clone())
+            };
+            let Some(provider) = chosen else {
+                return;
+            };
+            // Another service's collections are other ones.
+            let mut draft = draft.borrow_mut();
+            draft.from_provider = provider;
+            draft.from_collection = None;
+            drop(draft);
+            invalidate();
+            redraw();
+        });
+    }
+    {
+        let draft = Rc::clone(&draft);
+        let invalidate = Rc::clone(&invalidate);
+        let redraw = Rc::clone(&redraw);
+        let updating = Rc::clone(&updating);
+        widgets.from_collection.connect_selected_notify(move |row| {
+            if updating.get() {
+                return;
+            }
+            let chosen = {
+                let state = draft.borrow();
+                state
+                    .collections_of(&state.from_provider)
+                    .and_then(|collections| collections.get(row.selected() as usize))
+                    .filter(|collection| {
+                        Some(collection.id.as_str()) != state.from_collection.as_deref()
+                    })
+                    .map(|collection| collection.id.clone())
+            };
+            let Some(id) = chosen else {
+                return;
+            };
+            draft.borrow_mut().from_collection = Some(id);
+            invalidate();
+            redraw();
+        });
+    }
+    {
+        let draft = Rc::clone(&draft);
+        let invalidate = Rc::clone(&invalidate);
+        let redraw = Rc::clone(&redraw);
+        let updating = Rc::clone(&updating);
+        widgets.to_service.connect_selected_notify(move |row| {
+            if updating.get() {
+                return;
+            }
+            let chosen = {
+                let state = draft.borrow();
+                state
+                    .providers
+                    .iter()
+                    .filter(|info| info.id != state.from_provider)
+                    .nth(row.selected() as usize)
+                    .filter(|info| info.id != state.to_provider)
+                    .map(|info| info.id.clone())
+            };
+            let Some(provider) = chosen else {
+                return;
+            };
+            let mut draft = draft.borrow_mut();
+            draft.to_provider = provider;
+            // The first playlist the account has, or a new one when it has none.
+            draft.to = SyncTo::First;
+            drop(draft);
+            invalidate();
+            redraw();
+        });
+    }
+    {
+        let draft = Rc::clone(&draft);
+        let invalidate = Rc::clone(&invalidate);
+        let redraw = Rc::clone(&redraw);
+        let updating = Rc::clone(&updating);
+        widgets.to_collection.connect_selected_notify(move |row| {
+            if updating.get() {
+                return;
+            }
+            let chosen = {
+                let state = draft.borrow();
+                // Before the first playlist of the account, the row offers a new one.
+                let id = row.selected().checked_sub(1).and_then(|index| {
+                    state
+                        .collections_of(&state.to_provider)
+                        .and_then(|collections| collections.get(index as usize))
+                        .map(|collection| collection.id.clone())
+                });
+                match id {
+                    Some(id) => SyncTo::Playlist(id),
+                    None => SyncTo::New,
+                }
+            };
+            {
+                let mut draft = draft.borrow_mut();
+                if draft.to == chosen {
+                    return;
+                }
+                // A new playlist takes the source's name until the owner gives it one.
+                if chosen == SyncTo::New
+                    && draft.new_name.trim().is_empty()
+                    && let Some(name) = draft
+                        .from_collection
+                        .as_ref()
+                        .and_then(|id| draft.collection(&draft.from_provider, id))
+                        .map(|collection| collection.name)
+                {
+                    draft.new_name = name;
+                }
+                draft.to = chosen;
+            }
+            invalidate();
+            redraw();
+        });
+    }
+    {
+        let draft = Rc::clone(&draft);
+        let invalidate = Rc::clone(&invalidate);
+        let updating = Rc::clone(&updating);
+        widgets.new_name.connect_text_notify(move |row| {
+            if updating.get() {
+                return;
+            }
+            let text = row.text().to_string();
+            let changed = {
+                let mut draft = draft.borrow_mut();
+                if text == draft.new_name {
+                    false
+                } else {
+                    draft.new_name = text;
+                    true
+                }
+            };
+            if changed {
+                invalidate();
+            }
+        });
+    }
+    for (row, both) in [(&widgets.direction, true), (&widgets.policy, false)] {
+        let draft = Rc::clone(&draft);
+        let invalidate = Rc::clone(&invalidate);
+        let updating = Rc::clone(&updating);
+        row.connect_selected_notify(move |row| {
+            if updating.get() {
+                return;
+            }
+            let changed = {
+                let mut draft = draft.borrow_mut();
+                if both {
+                    let direction = if row.selected() == 1 {
+                        MusidSyncDirection::Bidirectional
+                    } else {
+                        MusidSyncDirection::SourceToTarget
+                    };
+                    if direction == draft.options.direction {
+                        false
+                    } else {
+                        draft.options.direction = direction;
+                        true
+                    }
+                } else {
+                    let policy = if row.selected() == 1 {
+                        MusidSyncPolicy::Mirror
+                    } else {
+                        MusidSyncPolicy::Additive
+                    };
+                    if policy == draft.options.policy {
+                        false
+                    } else {
+                        draft.options.policy = policy;
+                        true
+                    }
+                }
+            };
+            if changed {
+                invalidate();
+            }
+        });
+    }
+    {
+        let draft = Rc::clone(&draft);
+        let weak_widgets = weak_widgets.clone();
+        let source = source.clone();
+        widgets.preview_btn.connect_clicked(move |_| {
+            let (selection, options) = {
+                let state = draft.borrow();
+                (state.selection(), state.options)
+            };
+            let Some(widgets) = weak_widgets.upgrade() else {
+                return;
+            };
+            // Nothing can be compared without a playlist of the source and a target.
+            let Some((collection, target)) = selection else {
+                sync_show_preview(
+                    &widgets.preview,
+                    &tr("Choose a playlist and a target"),
+                    false,
+                );
+                return;
+            };
+            sync_show_preview(
+                &widgets.preview,
+                &tr("Comparing the two collections..."),
+                false,
+            );
+            widgets.preview_btn.set_sensitive(false);
+            let draft = Rc::clone(&draft);
+            let weak_widgets = weak_widgets.clone();
+            let source = source.clone();
+            glib::spawn_future_local(async move {
+                let plans = source.musid_sync_plan(collection, target, options).await;
+                let Some(widgets) = weak_widgets.upgrade() else {
+                    return;
+                };
+                widgets.preview_btn.set_sensitive(true);
+                match plans {
+                    Ok(plans) => {
+                        let text = plans
+                            .iter()
+                            .map(sync_plan_text)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        sync_show_preview(&widgets.preview, &text, false);
+                        widgets.sync_btn.set_sensitive(true);
+                        draft.borrow_mut().plans = plans;
+                    }
+                    Err(error) => {
+                        sync_show_preview(&widgets.preview, &error.to_string(), true);
+                    }
+                }
+            });
+        });
+    }
+    {
+        let draft = Rc::clone(&draft);
+        let weak_widgets = weak_widgets.clone();
+        let running = Rc::clone(&running);
+        let source = source.clone();
+        widgets.sync_btn.connect_clicked(move |_| {
+            let (plans, options) = {
+                let state = draft.borrow();
+                (state.plans.clone(), state.options)
+            };
+            if plans.is_empty() {
+                return;
+            }
+            let Some(widgets) = weak_widgets.upgrade() else {
+                return;
+            };
+            running.set(true);
+            sync_running(&widgets, true);
+            // The run says nothing until it ends, so where it is gets read as it goes.
+            let ticking = Rc::clone(&running);
+            let label = widgets.preview.clone();
+            let ticked = source.clone();
+            glib::timeout_add_local(Duration::from_millis(250), move || {
+                if !ticking.get() {
+                    return glib::ControlFlow::Break;
+                }
+                label.set_text(&sync_progress_text(&ticked.musid_sync_progress()));
+                glib::ControlFlow::Continue
+            });
+            let ended = Rc::clone(&running);
+            let draft = Rc::clone(&draft);
+            let weak_widgets = weak_widgets.clone();
+            let source = source.clone();
+            glib::spawn_future_local(async move {
+                let reports = source.musid_sync_run(plans, options).await;
+                ended.set(false);
+                draft.borrow_mut().plans.clear();
+                let Some(widgets) = weak_widgets.upgrade() else {
+                    return;
+                };
+                sync_running(&widgets, false);
+                match reports {
+                    Ok(reports) => {
+                        let text = reports
+                            .iter()
+                            .map(sync_report_text)
+                            .collect::<Vec<_>>()
+                            .join("\n\n");
+                        sync_show_preview(&widgets.preview, &text, false);
+                    }
+                    Err(error) => {
+                        sync_show_preview(&widgets.preview, &error.to_string(), true);
+                    }
+                }
+            });
+        });
+    }
+
+    redraw();
+    // As tall as the form and the message area, up to the large popup height.
+    crate::widgets::popup::present_settings_dialog(&dialog, &shell.chrome.window);
 }
 
 /// What the QR dialog says while a login waits: the provider's own word (risk control, the

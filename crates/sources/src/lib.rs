@@ -30,6 +30,7 @@ mod jellyfin_emby;
 mod listen_moe;
 mod musid;
 mod musid_lx;
+mod musid_sync;
 pub use jellyfin_emby::ServerKind;
 pub use listen_moe::{ListenMoeSong, listen_moe_feed, listen_moe_songs};
 mod remote_http;
@@ -376,6 +377,12 @@ pub use musid::{
     musid_providers, musid_set_cookies, musid_start_qr_login, musid_start_wechat_qr_login,
 };
 pub use musid_lx::{MusidLxScriptInfo, MusidLxState};
+pub use musid_sync::{
+    MusidSyncCollection, MusidSyncDirection, MusidSyncFailure, MusidSyncKind, MusidSyncOptions,
+    MusidSyncPlan, MusidSyncPolicy, MusidSyncProgress, MusidSyncReport, MusidSyncTarget,
+    musid_sync_cancel, musid_sync_collections, musid_sync_plan, musid_sync_progress,
+    musid_sync_providers, musid_sync_run,
+};
 pub use operations::{
     ArtworkChange, ArtworkEdit, ArtworkEditing, ArtworkStorage, ImageBytes, LyricsStorage,
     MetadataChanges, MetadataDraft, MetadataEdit, MetadataField, MetadataFieldKind, RATING_FIELD,
