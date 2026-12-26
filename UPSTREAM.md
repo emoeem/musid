@@ -10,8 +10,8 @@ as Musid.
 |---|---|
 | Upstream | `https://github.com/rufin-app/rufin` |
 | Forked from commit | `55d944fe` ("Merge pull request #1866 from weblate/weblate-rufin-app", 2026-12-07) |
-| Last merged | `origin/master` at `cc1a933c9` ("release: publish prep for v0.23.0 (#2263)", 2026-12-20) |
-| What that merge brought | 101 commits since `7a9c1a9ee`: Luau plugins, offline mode, multiple local paths per server library, playback and casting changes, and translations |
+| Last merged | `origin/master` at `56299c848` ("i18n: update translations (#2291)", 2026-12-25) |
+| What that merge brought | 15 commits since `cc1a933c9`: a README rephrase and translation updates for German, Estonian, French, Russian, Swedish and both Chinese scripts |
 
 ## Why a fork instead of tracking upstream
 
