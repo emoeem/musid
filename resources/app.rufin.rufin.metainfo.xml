@@ -131,6 +131,7 @@
           <li>The sync is on the Musid source's page: in the desktop app under its accounts, and in the browser controller as a form. The HTTP API has it under /api/sources/musid/sync.</li>
           <li>The texts of the sync are in Simplified Chinese as well.</li>
           <li>Rufin's changes since 0.23.0: updated translations, among them German, Estonian, Russian, Simplified and Traditional Chinese, Swedish and French.</li>
+          <li>The Android packages leave YouTube Music out, because its client has no bindings for any Android target.</li>
         </ul>
         <p xml:lang="zh_CN">Musid 0.2.0 新增在两个已登录的服务之间同步歌单和喜欢的音乐，并首次提供 Android 安装包。</p>
         <ul>
@@ -139,6 +140,7 @@
           <li xml:lang="zh_CN">同步入口在 Musid 源的页面：桌面应用在账号登录一栏，浏览器控制器里是一个表单。HTTP API 位于 /api/sources/musid/sync。</li>
           <li xml:lang="zh_CN">同步功能的界面文字提供简体中文。</li>
           <li xml:lang="zh_CN">合并了上游 Rufin 自 0.23.0 以来的改动：更新了德语、爱沙尼亚语、俄语、简体与繁体中文、瑞典语和法语等翻译。</li>
+          <li xml:lang="zh_CN">Android 安装包不含 YouTube 音乐，因为它的客户端没有为任何 Android 目标提供绑定。</li>
         </ul>
       </description>
     </release>

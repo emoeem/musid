@@ -35,10 +35,11 @@ localization = { path = "crates/localization" }
 # to review, not a silent upgrade.
 # Only what the source reads: its local library, cover, watch and download faces
 # are the app's own, and off they bring no second copy of notify or lofty.
+# YouTube Music is left to the sources crate, which leaves it out under Android.
 musid-dli = { version = "=0.2.2", default-features = false, features = [
     "lyrics", "lyrics-cache", "session-file",
     "source-netease", "source-qqmusic", "source-kugou", "source-kuwo",
-    "source-migu", "source-bilibili", "source-youtube-music",
+    "source-migu", "source-bilibili",
     "source-jamendo", "source-apple", "source-fivesing", "source-qianqian", "source-joox",
 ] }
 lyrics = { path = "crates/lyrics" }

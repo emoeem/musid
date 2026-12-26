@@ -71,6 +71,11 @@ wiremock.workspace = true
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 winsafe.workspace = true
 
+# YouTube Music's client needs QuickJS bindings that rquickjs-sys 0.9 bundles for no Android
+# target, so Android builds leave the service out; every other target has it.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+musid-dli = { workspace = true, features = ["source-youtube-music"] }
+
 # rquickjs-sys 0.9, pulled in by musid-dli's YouTube Music client, has no bundled bindings for
 # aarch64-pc-windows-gnullvm (MSYS2 CLANGARM64). Enabling its bindgen feature on that target
 # generates them with libclang instead.
