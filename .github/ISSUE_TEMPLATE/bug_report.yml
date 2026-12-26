@@ -18,9 +18,10 @@ body:
       label: Musid version
       description: Shown in About Musid, in the main menu
       options:
-        - 0.1.0 (latest release)
+        - 0.2.0 (latest release)
         - Nightly
         - master (development)
+        - 0.1.0
       default: 0
     validations:
       required: true

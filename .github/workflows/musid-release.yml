@@ -2,9 +2,10 @@ name: Musid release
 run-name: Musid release ${{ inputs.tag || github.ref_name }}
 
 # A pushed `musid-vX.Y.Z` tag builds every package into the tag's draft release and publishes
-# it once all of them are there: Windows, macOS, and for Linux a Debian package, a Fedora
-# package, an AppImage and an Arch package. A failed job is re-run from the run; a fix needs
-# the tag moved, which starts over.
+# it once all of them are there: Android, Windows, macOS, and for Linux a Debian package, a
+# Fedora package, an AppImage and an Arch package. The Android packages are signed with the
+# release keystore in the repository's RUFIN_ANDROID_KEYSTORE_* secrets. A failed job is re-run
+# from the run; a fix needs the tag moved, which starts over.
 on:
   push:
     tags:
@@ -286,6 +287,19 @@ jobs:
       release_tag: ${{ inputs.tag || github.ref_name }}
       verify_signed_tag: false
 
+  android:
+    name: Android
+    uses: ./.github/workflows/android-build.yml
+    with:
+      ref: ${{ inputs.tag || github.ref_name }}
+      release_tag: ${{ inputs.tag || github.ref_name }}
+      verify_signed_tag: false
+    secrets:
+      RUFIN_ANDROID_KEYSTORE_BASE64: ${{ secrets.RUFIN_ANDROID_KEYSTORE_BASE64 }}
+      RUFIN_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.RUFIN_ANDROID_KEYSTORE_PASSWORD }}
+      RUFIN_ANDROID_KEY_ALIAS: ${{ secrets.RUFIN_ANDROID_KEY_ALIAS }}
+      RUFIN_ANDROID_KEY_PASSWORD: ${{ secrets.RUFIN_ANDROID_KEY_PASSWORD }}
+
   macos:
     name: macOS
     uses: ./.github/workflows/macos-build.yml
@@ -296,7 +310,7 @@ jobs:
 
   publish:
     name: Publish
-    needs: [prepare, deb, appimage, arch, rpm, windows, macos]
+    needs: [prepare, deb, appimage, arch, rpm, windows, macos, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -305,7 +319,7 @@ jobs:
       - name: Collect the packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: "{musid-*,Musid-windows-x64-setup.exe,Musid-windows-arm64-setup.exe,Musid-macos-*.dmg}"
+          pattern: "{musid-*,Rufin-android-apks,Musid-windows-x64-setup.exe,Musid-windows-arm64-setup.exe,Musid-macos-*.dmg}"
           merge-multiple: true
           path: dist
 
@@ -317,10 +331,16 @@ jobs:
           # An installer is named after the project, which keeps the name its data folder has.
           mv "dist/Rufin-$VERSION-setup.exe" "dist/Musid-$VERSION-setup.exe"
           mv "dist/Rufin-$VERSION-arm64-setup.exe" "dist/Musid-$VERSION-arm64-setup.exe"
+          for apk in dist/Rufin-android-*.apk; do
+            mv "$apk" "dist/Musid-android-${apk#*Rufin-android-}"
+          done
           expected=(
             "Musid-$VERSION-setup.exe"
             "Musid-$VERSION-arm64-setup.exe"
             "Musid-macos-arm64.dmg"
+            "Musid-android-arm64-v8a.apk"
+            "Musid-android-armeabi-v7a.apk"
+            "Musid-android-x86_64.apk"
             "Musid-$VERSION-x86_64.AppImage"
             "musid_$VERSION-1_amd64.deb"
             "musid-$VERSION-1-x86_64.pkg.tar.zst"

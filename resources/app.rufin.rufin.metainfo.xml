@@ -43,67 +43,67 @@
   <screenshots>
     <screenshot type="default">
       <caption>Browse your music library</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/Rufin.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.2.0/resources/screenshots/Rufin.png</image>
     </screenshot>
     <screenshot>
       <caption>View artist details</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/artist_detail.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.2.0/resources/screenshots/artist_detail.png</image>
     </screenshot>
     <screenshot>
       <caption>Browse artists</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/artists.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.2.0/resources/screenshots/artists.png</image>
     </screenshot>
     <screenshot>
       <caption>View an album with the compact sidebar</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/compact_sidebar.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.2.0/resources/screenshots/compact_sidebar.png</image>
     </screenshot>
     <screenshot>
       <caption>Listen to internet radio</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/radio.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.2.0/resources/screenshots/radio.png</image>
     </screenshot>
     <screenshot>
       <caption>Use the fullscreen player</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/fullscreen_player.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.2.0/resources/screenshots/fullscreen_player.png</image>
     </screenshot>
     <screenshot>
       <caption>Browse playlists in a custom theme</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/custom_theme.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.2.0/resources/screenshots/custom_theme.png</image>
     </screenshot>
     <screenshot>
       <caption>Create smart playlists</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/smart_playlists.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.2.0/resources/screenshots/smart_playlists.png</image>
     </screenshot>
     <screenshot>
       <caption>Edit a playlist</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/playlist_settings.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.2.0/resources/screenshots/playlist_settings.png</image>
     </screenshot>
     <screenshot>
       <caption>Edit metadata of several tracks</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/edit_metadata.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.2.0/resources/screenshots/edit_metadata.png</image>
     </screenshot>
     <screenshot>
       <caption>Look up metadata on MusicBrainz</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/edit_metadata_lookup.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.2.0/resources/screenshots/edit_metadata_lookup.png</image>
     </screenshot>
     <screenshot>
       <caption>Find and replace artwork</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/edit_metadata_artwork.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.2.0/resources/screenshots/edit_metadata_artwork.png</image>
     </screenshot>
     <screenshot>
       <caption>Find and sync lyrics</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/edit_metadata_lyrics.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.2.0/resources/screenshots/edit_metadata_lyrics.png</image>
     </screenshot>
     <screenshot>
       <caption>Adjust preferences</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/settings.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.2.0/resources/screenshots/settings.png</image>
     </screenshot>
     <screenshot>
       <caption>Tune Auto DJ and radio picks</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/auto_dj.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.2.0/resources/screenshots/auto_dj.png</image>
     </screenshot>
     <screenshot>
       <caption>Tune the equalizer</caption>
-      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.1.0/resources/screenshots/equalizer_settings.png</image>
+      <image type="source" width="1000" height="700">https://raw.githubusercontent.com/emoeem/musid/musid-v0.2.0/resources/screenshots/equalizer_settings.png</image>
     </screenshot>
   </screenshots>
   <launchable type="desktop-id">app.rufin.rufin.desktop</launchable>
@@ -122,6 +122,26 @@
     <control>touch</control>
   </supports>
   <releases>
+    <release version="0.2.0" date="2026-12-26">
+      <description>
+        <p>Musid 0.2.0 syncs playlists and liked songs between two signed-in services, and ships Android packages.</p>
+        <ul>
+          <li>Sync playlists and liked songs between NetEase Cloud Music and QQ Music: choose a service and one of its playlists or its liked songs, then a target service and one of its playlists or a new one.</li>
+          <li>A preview lists what a sync would add, what the target has already and what it would remove. A sync runs one way or both ways, keeps or removes the songs the target has beyond the source, and can be stopped half way, keeping what it wrote. A report names what was added and which songs could not be found on the target.</li>
+          <li>The sync is on the Musid source's page: in the desktop app under its accounts, and in the browser controller as a form. The HTTP API has it under /api/sources/musid/sync.</li>
+          <li>The texts of the sync are in Simplified Chinese as well.</li>
+          <li>Rufin's changes since 0.23.0: updated translations, among them German, Estonian, Russian, Simplified and Traditional Chinese, Swedish and French.</li>
+        </ul>
+        <p xml:lang="zh_CN">Musid 0.2.0 新增在两个已登录的服务之间同步歌单和喜欢的音乐，并首次提供 Android 安装包。</p>
+        <ul>
+          <li xml:lang="zh_CN">在网易云音乐与 QQ 音乐之间同步歌单和喜欢的音乐：先选择一个服务及其歌单或喜欢的音乐，再选择目标服务及其歌单或新建的歌单。</li>
+          <li xml:lang="zh_CN">预览会列出将要添加、目标已有和将要移除的歌曲。同步可以单向或双向进行，可以保留或移除目标多出的歌曲，中途可以停止并保留已写入的部分。报告会写明添加了什么，以及哪些歌曲在目标服务上找不到。</li>
+          <li xml:lang="zh_CN">同步入口在 Musid 源的页面：桌面应用在账号登录一栏，浏览器控制器里是一个表单。HTTP API 位于 /api/sources/musid/sync。</li>
+          <li xml:lang="zh_CN">同步功能的界面文字提供简体中文。</li>
+          <li xml:lang="zh_CN">合并了上游 Rufin 自 0.23.0 以来的改动：更新了德语、爱沙尼亚语、俄语、简体与繁体中文、瑞典语和法语等翻译。</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-22">
       <description>
         <p>First Musid release. Musid is a fork of Rufin that adds streaming from Chinese and international music services.</p>

@@ -234,7 +234,10 @@ pub(crate) fn fastlane() -> Result<()> {
         .find(|node| node.has_tag_name("release") && node.attribute("version") == Some(&version))
         .ok_or_else(|| format!("MetaInfo has no release {version}"))?;
     let summary = text(child(child(release, "description")?, "p")?);
-    let link = format!("\n\nhttps://github.com/rufin-app/rufin/releases/tag/v{version}\n");
+    let link = format!(
+        "\n\nhttps://github.com/emoeem/musid/releases/tag/{}v{version}\n",
+        crate::release::MUSID_TAG_PREFIX
+    );
     let room = CHANGELOG_LIMIT - link.chars().count();
     let changelog = if summary.chars().count() <= room {
         summary + &link

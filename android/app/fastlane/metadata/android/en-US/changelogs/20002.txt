@@ -1,0 +1,3 @@
+Musid 0.2.0 syncs playlists and liked songs between two signed-in services, and ships Android packages.
+
+https://github.com/emoeem/musid/releases/tag/musid-v0.2.0

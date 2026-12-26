@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 %global rustflags_debuginfo 0
 Name:           musid
-Version:        0.1.0
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Multi-source streaming and local music player built on Rufin
 
