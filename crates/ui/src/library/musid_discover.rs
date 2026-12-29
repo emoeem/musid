@@ -13,7 +13,9 @@ use sources::{MusidBrowseTrack, MusidChartSummary, MusidPlaylistSummary, MusidPr
 
 use crate::library::CatalogUi;
 use crate::library::route_layout::{PRIMARY_ROUTE_HORIZONTAL_INSET, ROUTE_TOP_MARGIN};
-use crate::preferences::preferences::present_lx_sources_preferences_dialog;
+use crate::preferences::preferences::{
+    present_library_preferences_dialog, present_lx_sources_preferences_dialog,
+};
 use crate::shell::shell::Shell;
 use crate::widgets::artwork::ArtworkTile;
 use crate::widgets::library_fields::opaque_artwork;
@@ -23,7 +25,32 @@ const PLAYLIST_PAGE_SIZE: u32 = 24;
 const PLAYLIST_COVER_SIZE: i32 = 152;
 const DETAIL_COVER_SIZE: i32 = 112;
 const TRACK_COVER_SIZE: i32 = 42;
-const MAX_CATEGORY_CHIPS: usize = 18;
+
+#[derive(Default)]
+struct PlaylistPages {
+    loaded: u32,
+    ids: std::collections::HashSet<String>,
+    cards: Vec<MusidPlaylistSummary>,
+}
+
+impl PlaylistPages {
+    // Only a successful response advances the page. Retry repeats the failed request.
+    fn next_page(&self) -> u32 {
+        self.loaded.saturating_add(1)
+    }
+
+    fn append(&mut self, items: Vec<MusidPlaylistSummary>) -> &[MusidPlaylistSummary] {
+        // Providers may overlap adjacent pages or repeat their last page.
+        let start = self.cards.len();
+        self.cards.extend(
+            items
+                .into_iter()
+                .filter(|item| self.ids.insert(item.playlist_id.clone())),
+        );
+        self.loaded = self.next_page();
+        &self.cards[start..]
+    }
+}
 
 fn format_play_count(count: u64) -> String {
     if count >= 100_000_000 {
@@ -79,6 +106,39 @@ fn build_lx_status_button(shell: &Rc<Shell>) -> (gtk::Button, Rc<dyn Fn()>) {
     });
 
     (button, refresh)
+}
+
+fn source_settings_button(shell: &Rc<Shell>) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .label(tr("Settings and sources"))
+        .visible(false)
+        .css_classes(["pill"])
+        .build();
+    let shell = Rc::downgrade(shell);
+    button.connect_clicked(move |_| {
+        if let Some(shell) = shell.upgrade() {
+            present_library_preferences_dialog(&shell);
+        }
+    });
+    button
+}
+
+fn show_track_error(
+    label: &gtk::Label,
+    settings: &glib::WeakRef<gtk::Button>,
+    error: &sources::SourceError,
+) {
+    let message = match error {
+        sources::SourceError::InvalidConfig(_) => {
+            if let Some(button) = settings.upgrade() {
+                button.set_visible(true);
+            }
+            tr("Source is no longer available")
+        }
+        _ => tr("Could not load page"),
+    };
+    label.set_label(&message);
+    label.set_tooltip_text(Some(&error.to_string()));
 }
 
 fn play_browse_tracks(shell: &Shell, tracks: &[MusidBrowseTrack], placement: QueuePlacement) {
@@ -203,9 +263,9 @@ impl CatalogUi {
             .vexpand(true)
             .build();
 
-        let top_row = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(12)
+        let top_row = adw::WrapBox::builder()
+            .child_spacing(12)
+            .line_spacing(6)
             .build();
         let page_title = gtk::Label::builder()
             .label(tr("Charts"))
@@ -241,7 +301,7 @@ impl CatalogUi {
 
         let left_frame = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .width_request(248)
+            .width_request(192)
             .vexpand(true)
             .build();
         left_frame.add_css_class("musid-discover-surface");
@@ -318,10 +378,28 @@ impl CatalogUi {
             .build();
         save_board_btn.add_css_class("pill");
 
-        board_header.append(&play_all_btn);
-        board_header.append(&queue_all_btn);
-        board_header.append(&save_board_btn);
+        let refresh = gtk::Button::builder()
+            .icon_name("rufin-view-refresh-symbolic")
+            .tooltip_text(tr("Refresh"))
+            .css_classes(["flat", "circular"])
+            .valign(gtk::Align::Center)
+            .build();
+        board_header.append(&refresh);
         right_frame.append(&board_header);
+
+        let actions = adw::WrapBox::builder()
+            .css_classes(["musid-actions"])
+            .child_spacing(8)
+            .line_spacing(6)
+            .margin_start(16)
+            .margin_end(16)
+            .build();
+        let settings = source_settings_button(&shell);
+        actions.append(&settings);
+        actions.append(&play_all_btn);
+        actions.append(&queue_all_btn);
+        actions.append(&save_board_btn);
+        right_frame.append(&actions);
 
         let track_scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -375,6 +453,7 @@ impl CatalogUi {
         {
             let weak_shell = Rc::downgrade(&shell);
             let active_chart = Rc::clone(&active_chart);
+            let track_gen = Rc::clone(&track_gen);
             save_board_btn.connect_clicked(move |btn| {
                 let Some(shell) = weak_shell.upgrade() else {
                     return;
@@ -383,7 +462,9 @@ impl CatalogUi {
                     return;
                 };
                 btn.set_sensitive(false);
-                let btn_ref = btn.clone();
+                let saved_gen = track_gen.get();
+                let track_gen = Rc::clone(&track_gen);
+                let btn_ref = btn.downgrade();
                 let source = shell.products.source.clone();
                 let weak_shell = Rc::downgrade(&shell);
                 glib::spawn_future_local(async move {
@@ -408,7 +489,11 @@ impl CatalogUi {
                             }
                         }
                     }
-                    btn_ref.set_sensitive(true);
+                    if track_gen.get() == saved_gen
+                        && let Some(btn) = btn_ref.upgrade()
+                    {
+                        btn.set_sensitive(true);
+                    }
                 });
             });
         }
@@ -434,6 +519,7 @@ impl CatalogUi {
 
         let load_chart_tracks: Rc<dyn Fn(MusidChartSummary)> = {
             let weak_shell = Rc::downgrade(&shell);
+            let settings_weak = settings.downgrade();
             let track_list_weak = track_list.downgrade();
             let title_weak = board_title_lbl.downgrade();
             let sub_weak = board_sub_lbl.downgrade();
@@ -453,10 +539,14 @@ impl CatalogUi {
                 *active_chart.borrow_mut() = Some(chart.clone());
                 tracks_state.borrow_mut().clear();
 
+                if let Some(settings) = settings_weak.upgrade() {
+                    settings.set_visible(false);
+                }
                 if let Some(lbl) = title_weak.upgrade() {
                     lbl.set_label(&chart.title);
                 }
                 if let Some(sub) = sub_weak.upgrade() {
+                    sub.set_tooltip_text(None);
                     sub.set_label(&tr("Loading tracks..."));
                 }
                 for btn in [
@@ -477,6 +567,7 @@ impl CatalogUi {
 
                 let source = shell.products.source.clone();
                 let weak_shell = Rc::downgrade(&shell);
+                let settings_weak = settings_weak.clone();
                 let track_list_weak = track_list_weak.clone();
                 let sub_weak = sub_weak.clone();
                 let play_weak = play_weak.clone();
@@ -533,7 +624,7 @@ impl CatalogUi {
                         }
                         Err(err) => {
                             if let Some(sub) = sub_weak.upgrade() {
-                                sub.set_label(&err.to_string());
+                                show_track_error(&sub, &settings_weak, &err);
                             }
                         }
                     }
@@ -559,9 +650,12 @@ impl CatalogUi {
             });
         }
 
+        let current_provider = Rc::new(RefCell::new(String::new()));
         let load_provider_boards: Rc<dyn Fn(String)> = {
+            let current_provider = Rc::clone(&current_provider);
             let weak_shell = Rc::downgrade(&shell);
             let board_list_weak = board_list.downgrade();
+            let settings_weak = settings.downgrade();
             let track_list_weak = track_list.downgrade();
             let title_weak = board_title_lbl.downgrade();
             let sub_weak = board_sub_lbl.downgrade();
@@ -578,6 +672,7 @@ impl CatalogUi {
                 let Some(shell) = weak_shell.upgrade() else {
                     return;
                 };
+                *current_provider.borrow_mut() = provider_id.clone();
                 let next_gen = board_gen.get().wrapping_add(1);
                 board_gen.set(next_gen);
                 boards_state.borrow_mut().clear();
@@ -612,9 +707,13 @@ impl CatalogUi {
                     lbl.set_label(&tr("Loading charts..."));
                 }
                 if let Some(sub) = sub_weak.upgrade() {
+                    sub.set_tooltip_text(None);
                     sub.set_label("");
                 }
 
+                if let Some(settings) = settings_weak.upgrade() {
+                    settings.set_visible(false);
+                }
                 let source = shell.products.source.clone();
                 let board_list_weak = board_list_weak.clone();
                 let title_weak = title_weak.clone();
@@ -676,6 +775,7 @@ impl CatalogUi {
                             }
                             if let Some(sub) = sub_weak.upgrade() {
                                 sub.set_label(&err.to_string());
+                                sub.set_tooltip_text(Some(&err.to_string()));
                             }
                         }
                     }
@@ -708,6 +808,20 @@ impl CatalogUi {
             }
         }
 
+        if providers.is_empty() {
+            board_title_lbl.set_label(&tr("Nothing here yet"));
+            refresh.set_visible(false);
+        }
+        refresh.connect_clicked(move |_| {
+            let chart = active_chart.borrow().clone();
+            if let Some(chart) = chart {
+                load_chart_tracks(chart);
+            } else {
+                let provider = current_provider.borrow().clone();
+                load_provider_boards(provider);
+            }
+        });
+
         MountedRoute::new(root.upcast(), Rc::new(|| {}))
             .with_catalog_refresh(Rc::new(move || refresh_lx()))
     }
@@ -730,9 +844,9 @@ impl CatalogUi {
             .vexpand(true)
             .build();
 
-        let top_row = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(12)
+        let top_row = adw::WrapBox::builder()
+            .child_spacing(12)
+            .line_spacing(6)
             .build();
         let page_title = gtk::Label::builder()
             .label(tr("Playlist Square"))
@@ -743,14 +857,14 @@ impl CatalogUi {
 
         let search_entry = gtk::SearchEntry::builder()
             .placeholder_text(tr("Search playlists..."))
-            .width_chars(24)
+            .width_chars(16)
+            .hexpand(true)
             .valign(gtk::Align::Center)
             .build();
         crate::widgets::controls::configure_search_entry(&search_entry);
 
         let (lx_btn, refresh_lx) = build_lx_status_button(&shell);
         top_row.append(&page_title);
-        top_row.append(&search_entry);
         top_row.append(&lx_btn);
         square_box.append(&top_row);
 
@@ -768,11 +882,14 @@ impl CatalogUi {
             .build();
         square_box.append(&provider_wrap);
 
-        let category_wrap = adw::WrapBox::builder()
-            .child_spacing(6)
+        let filters = adw::WrapBox::builder()
+            .child_spacing(10)
             .line_spacing(6)
             .build();
-        square_box.append(&category_wrap);
+        let category_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        filters.append(&category_box);
+        filters.append(&search_entry);
+        square_box.append(&filters);
 
         let grid_scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -785,16 +902,24 @@ impl CatalogUi {
             .build();
         let status_label = gtk::Label::builder()
             .label(tr("Loading playlists..."))
-            .xalign(0.0)
-            .margin_top(6)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .justify(gtk::Justification::Center)
+            .max_width_chars(52)
+            .halign(gtk::Align::Center)
             .build();
         status_label.add_css_class("dim-label");
+        let spinner = adw::Spinner::builder()
+            .width_request(28)
+            .height_request(28)
+            .halign(gtk::Align::Center)
+            .build();
 
         let flowbox = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .activate_on_single_click(true)
             .homogeneous(true)
-            .min_children_per_line(2)
+            .min_children_per_line(1)
             .max_children_per_line(8)
             .column_spacing(12)
             .row_spacing(14)
@@ -811,9 +936,17 @@ impl CatalogUi {
             .build();
         load_more_btn.add_css_class("pill");
 
-        grid_col.append(&status_label);
+        let footer = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .vexpand(true)
+            .valign(gtk::Align::Center)
+            .build();
+        footer.append(&spinner);
+        footer.append(&status_label);
+        footer.append(&load_more_btn);
         grid_col.append(&flowbox);
-        grid_col.append(&load_more_btn);
+        grid_col.append(&footer);
         grid_scroller.set_child(Some(&grid_col));
         square_box.append(&grid_scroller);
 
@@ -827,8 +960,7 @@ impl CatalogUi {
         ));
         let current_category = Rc::new(RefCell::new(String::new()));
         let current_keyword = Rc::new(RefCell::new(String::new()));
-        let current_page = Rc::new(Cell::new(1u32));
-        let cards_state: Rc<RefCell<Vec<MusidPlaylistSummary>>> = Rc::new(RefCell::new(Vec::new()));
+        let pages = Rc::new(RefCell::new(PlaylistPages::default()));
         let list_gen = Rc::new(Cell::new(0u64));
         let cat_gen = Rc::new(Cell::new(0u64));
 
@@ -873,6 +1005,7 @@ impl CatalogUi {
                 hero.append(&back_btn);
 
                 let cover = ArtworkTile::new(DETAIL_COVER_SIZE);
+                cover.area.add_css_class("musid-playlist-cover");
                 shell.artwork.bind_artwork_tile(
                     &cover,
                     opaque_artwork(playlist.artwork_binding.as_deref()),
@@ -906,9 +1039,10 @@ impl CatalogUi {
                 sub_lbl.add_css_class("dim-label");
                 meta_col.append(&sub_lbl);
 
-                let btn_row = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Horizontal)
-                    .spacing(8)
+                let btn_row = adw::WrapBox::builder()
+                    .css_classes(["musid-actions"])
+                    .child_spacing(8)
+                    .line_spacing(6)
                     .margin_top(4)
                     .build();
                 let play_btn = gtk::Button::builder()
@@ -930,6 +1064,9 @@ impl CatalogUi {
                     .build();
                 save_btn.add_css_class("pill");
 
+                let settings = source_settings_button(&shell);
+                let settings_weak = settings.downgrade();
+                btn_row.append(&settings);
                 btn_row.append(&play_btn);
                 btn_row.append(&queue_btn);
                 btn_row.append(&save_btn);
@@ -1107,7 +1244,7 @@ impl CatalogUi {
                         }
                         Err(err) => {
                             if let Some(sub) = sub_weak.upgrade() {
-                                sub.set_label(&err.to_string());
+                                show_track_error(&sub, &settings_weak, &err);
                             }
                         }
                     }
@@ -1116,14 +1253,14 @@ impl CatalogUi {
         };
 
         {
-            let cards_state = Rc::clone(&cards_state);
+            let pages = Rc::clone(&pages);
             let open_detail = Rc::clone(&open_playlist_detail);
             flowbox.connect_child_activated(move |_, child| {
                 let idx = child.index();
                 if idx < 0 {
                     return;
                 }
-                let chosen = cards_state.borrow().get(idx as usize).cloned();
+                let chosen = pages.borrow().cards.get(idx as usize).cloned();
                 if let Some(pl) = chosen {
                     open_detail(pl);
                 }
@@ -1138,8 +1275,9 @@ impl CatalogUi {
             let current_provider = Rc::clone(&current_provider);
             let current_category = Rc::clone(&current_category);
             let current_keyword = Rc::clone(&current_keyword);
-            let current_page = Rc::clone(&current_page);
-            let cards_state = Rc::clone(&cards_state);
+            let spinner_weak = spinner.downgrade();
+            let category_weak = category_box.downgrade();
+            let pages = Rc::clone(&pages);
             let list_gen = Rc::clone(&list_gen);
 
             Rc::new(move |append: bool| {
@@ -1149,25 +1287,26 @@ impl CatalogUi {
                 let next_gen = list_gen.get().wrapping_add(1);
                 list_gen.set(next_gen);
 
-                let page = if append {
-                    current_page.get().saturating_add(1)
-                } else {
-                    current_page.set(1);
-                    cards_state.borrow_mut().clear();
+                if !append {
+                    *pages.borrow_mut() = PlaylistPages::default();
                     if let Some(flow) = flow_weak.upgrade() {
-                        while let Some(child) = flow.first_child() {
-                            flow.remove(&child);
-                        }
+                        flow.remove_all();
                     }
-                    1
-                };
-
+                }
+                let page = pages.borrow().next_page();
+                if let Some(spinner) = spinner_weak.upgrade() {
+                    spinner.set_visible(true);
+                }
+                // The service searches across all categories. Restore the selection on clear.
+                if let Some(categories) = category_weak.upgrade() {
+                    categories.set_visible(current_keyword.borrow().is_empty());
+                }
                 if let Some(status) = status_weak.upgrade() {
                     status.set_visible(true);
                     status.set_label(&tr("Loading playlists..."));
                 }
                 if let Some(more) = more_weak.upgrade() {
-                    more.set_sensitive(false);
+                    more.set_visible(false);
                 }
 
                 let provider_id = current_provider.borrow().clone();
@@ -1178,8 +1317,8 @@ impl CatalogUi {
                 let flow_weak = flow_weak.clone();
                 let status_weak = status_weak.clone();
                 let more_weak = more_weak.clone();
-                let current_page = Rc::clone(&current_page);
-                let cards_state = Rc::clone(&cards_state);
+                let spinner_weak = spinner_weak.clone();
+                let pages = Rc::clone(&pages);
                 let list_gen = Rc::clone(&list_gen);
 
                 glib::spawn_future_local(async move {
@@ -1187,7 +1326,7 @@ impl CatalogUi {
                         .musid_browse_playlists(
                             provider_id,
                             category,
-                            keyword,
+                            keyword.clone(),
                             page,
                             PLAYLIST_PAGE_SIZE,
                         )
@@ -1198,22 +1337,26 @@ impl CatalogUi {
                     let Some(shell) = weak_shell.upgrade() else {
                         return;
                     };
+                    if let Some(spinner) = spinner_weak.upgrade() {
+                        spinner.set_visible(false);
+                    }
                     match res {
                         Ok(items) => {
-                            current_page.set(page);
-                            let batch_count = items.len();
+                            let mut pages = pages.borrow_mut();
+                            let added = pages.append(items);
                             if let Some(flow) = flow_weak.upgrade() {
-                                for pl in &items {
+                                for pl in added {
                                     let card = gtk::Box::builder()
                                         .orientation(gtk::Orientation::Vertical)
                                         .spacing(6)
-                                        .width_request(PLAYLIST_COVER_SIZE + 16)
+                                        .width_request(PLAYLIST_COVER_SIZE)
                                         .halign(gtk::Align::Center)
                                         .tooltip_text(&pl.title)
                                         .build();
                                     card.add_css_class("musid-playlist-card");
 
                                     let tile = ArtworkTile::new(PLAYLIST_COVER_SIZE);
+                                    tile.area.add_css_class("musid-playlist-cover");
                                     let tile_widget = tile.widget();
                                     tile_widget.set_halign(gtk::Align::Center);
                                     shell.artwork.bind_artwork_tile(
@@ -1228,7 +1371,7 @@ impl CatalogUi {
                                         .xalign(0.0)
                                         .wrap(true)
                                         .lines(2)
-                                        .max_width_chars(18)
+                                        .max_width_chars(10)
                                         .ellipsize(gtk::pango::EllipsizeMode::End)
                                         .build();
                                     name_lbl.add_css_class("heading");
@@ -1248,7 +1391,7 @@ impl CatalogUi {
                                             .label(sub_parts.join(" · "))
                                             .xalign(0.0)
                                             .single_line_mode(true)
-                                            .max_width_chars(18)
+                                            .max_width_chars(10)
                                             .ellipsize(gtk::pango::EllipsizeMode::End)
                                             .build();
                                         sub_lbl.add_css_class("dim-label");
@@ -1259,19 +1402,18 @@ impl CatalogUi {
                                     flow.append(&card);
                                 }
                             }
-                            cards_state.borrow_mut().extend(items);
-                            let total_now = cards_state.borrow().len();
-                            if let Some(status) = status_weak.upgrade() {
-                                if total_now == 0 {
-                                    status.set_visible(true);
-                                    status.set_label(&tr("Nothing here yet"));
-                                } else {
-                                    status.set_visible(false);
-                                }
-                            }
                             if let Some(more) = more_weak.upgrade() {
-                                more.set_visible(batch_count >= 10);
-                                more.set_sensitive(true);
+                                // Search providers choose their own page size.
+                                more.set_label(&tr("Load More"));
+                                more.set_visible(!added.is_empty());
+                            }
+                            if let Some(status) = status_weak.upgrade() {
+                                status.set_visible(pages.cards.is_empty());
+                                status.set_label(&if keyword.is_empty() {
+                                    tr("Nothing here yet")
+                                } else {
+                                    tr("No results")
+                                });
                             }
                         }
                         Err(err) => {
@@ -1280,7 +1422,8 @@ impl CatalogUi {
                                 status.set_label(&err.to_string());
                             }
                             if let Some(more) = more_weak.upgrade() {
-                                more.set_sensitive(true);
+                                more.set_label(&tr("Retry"));
+                                more.set_visible(true);
                             }
                         }
                     }
@@ -1314,7 +1457,7 @@ impl CatalogUi {
 
         let load_categories_and_playlists: Rc<dyn Fn(String)> = {
             let weak_shell = Rc::downgrade(&shell);
-            let cat_wrap_weak = category_wrap.downgrade();
+            let cat_wrap_weak = category_box.downgrade();
             let current_provider = Rc::clone(&current_provider);
             let current_category = Rc::clone(&current_category);
             let cat_gen = Rc::clone(&cat_gen);
@@ -1332,7 +1475,7 @@ impl CatalogUi {
                 cat_gen.set(next_gen);
 
                 if let Some(wrap) = cat_wrap_weak.upgrade() {
-                    while let Some(child) = wrap.first_child() {
+                    if let Some(child) = wrap.first_child() {
                         wrap.remove(&child);
                     }
                 }
@@ -1353,55 +1496,37 @@ impl CatalogUi {
                     let Some(wrap) = cat_wrap_weak.upgrade() else {
                         return;
                     };
-                    while let Some(child) = wrap.first_child() {
-                        wrap.remove(&child);
-                    }
                     if cats.is_empty() {
                         return;
                     }
                     cats.sort_by_key(|c| !c.hot);
-                    cats.truncate(MAX_CATEGORY_CHIPS);
-
-                    let all_btn = gtk::ToggleButton::builder()
-                        .label(tr("Recommended"))
-                        .active(true)
-                        .build();
-                    all_btn.add_css_class("flat");
-                    all_btn.add_css_class("musid-chip-button");
-                    {
-                        let current_category = Rc::clone(&current_category);
-                        let load_playlists = Rc::clone(&load_playlists);
-                        all_btn.connect_toggled(move |toggle| {
-                            if toggle.is_active() && !current_category.borrow().is_empty() {
-                                current_category.borrow_mut().clear();
-                                load_playlists(false);
-                            }
-                        });
-                    }
-                    wrap.append(&all_btn);
-
-                    for cat in cats {
-                        let btn = gtk::ToggleButton::builder()
-                            .label(&cat.name)
-                            .group(&all_btn)
-                            .build();
-                        btn.add_css_class("flat");
-                        btn.add_css_class("musid-chip-button");
-                        let cat_id = cat.id.clone();
-                        let current_category = Rc::clone(&current_category);
-                        let load_playlists = Rc::clone(&load_playlists);
-                        btn.connect_toggled(move |toggle| {
-                            if toggle.is_active() {
-                                *current_category.borrow_mut() = cat_id.clone();
-                                load_playlists(false);
-                            }
-                        });
-                        wrap.append(&btn);
-                    }
+                    let recommended = tr("Recommended");
+                    let titles: Vec<_> = std::iter::once(recommended.as_str())
+                        .chain(cats.iter().map(|cat| cat.name.as_str()))
+                        .collect();
+                    let dropdown = gtk::DropDown::from_strings(&titles);
+                    dropdown.set_tooltip_text(Some(&tr("Filter")));
+                    dropdown.set_enable_search(true);
+                    dropdown.set_search_match_mode(gtk::StringFilterMatchMode::Substring);
+                    dropdown.connect_selected_notify(move |dropdown| {
+                        let id = match dropdown.selected() {
+                            gtk::INVALID_LIST_POSITION => return,
+                            0 => String::new(),
+                            index => cats[index as usize - 1].id.clone(),
+                        };
+                        *current_category.borrow_mut() = id;
+                        load_playlists(false);
+                    });
+                    wrap.append(&dropdown);
                 });
             })
         };
 
+        if providers.is_empty() {
+            spinner.set_visible(false);
+            search_entry.set_sensitive(false);
+            status_label.set_label(&tr("Nothing here yet"));
+        }
         let mut first_provider_btn: Option<gtk::ToggleButton> = None;
         for (idx, provider) in providers.iter().enumerate() {
             let btn = gtk::ToggleButton::builder()
@@ -1428,9 +1553,13 @@ impl CatalogUi {
         }
 
         let search_for_route = search_entry.clone();
+        let nav_weak = nav.downgrade();
         MountedRoute::new(nav.upcast(), Rc::new(|| {}))
             .with_catalog_refresh(Rc::new(move || refresh_lx()))
             .with_search_provider(Rc::new(move || {
+                if nav_weak.upgrade()?.visible_page().as_ref() != Some(&root_page) {
+                    return None;
+                }
                 let entry = search_for_route.clone();
                 Some(MountedRouteSearchTarget {
                     search: entry.clone(),
@@ -1439,5 +1568,40 @@ impl CatalogUi {
                     })),
                 })
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn playlist(id: &str) -> MusidPlaylistSummary {
+        MusidPlaylistSummary {
+            provider_id: "netease".into(),
+            playlist_id: id.into(),
+            title: id.into(),
+            description: None,
+            artwork_url: None,
+            artwork_binding: None,
+            track_count: None,
+            play_count: None,
+            creator: None,
+        }
+    }
+
+    #[test]
+    fn playlist_pages_keep_card_order_across_retries_and_overlapping_results() {
+        let mut pages = PlaylistPages::default();
+        assert_eq!(pages.next_page(), 1);
+        pages.append(vec![playlist("a"), playlist("b")]);
+        let failed_request = pages.next_page();
+        assert_eq!(failed_request, 2);
+        assert_eq!(pages.next_page(), failed_request);
+        assert_eq!(
+            pages.append(vec![playlist("b"), playlist("c")]),
+            &[playlist("c")]
+        );
+        assert!(pages.append(vec![playlist("c")]).is_empty());
+        assert_eq!(pages.cards, [playlist("a"), playlist("b"), playlist("c")]);
     }
 }

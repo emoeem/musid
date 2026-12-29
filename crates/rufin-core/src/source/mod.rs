@@ -5762,9 +5762,15 @@ impl SourceOwner {
                 })?
             }
         };
-        self.cached_client(&source_id).ok_or_else(|| {
-            SourceError::InvalidConfig("musid source client is not ready yet".into())
-        })
+        // Discovery also runs before a search or a scan has opened the source. GTK polls
+        // this future on its main context, so use the owner's runtime for the blocking open.
+        let owner = self.clone();
+        self.shared
+            .runtime
+            .spawn_blocking(move || owner.client(&source_id))
+            .await
+            .map_err(|error| SourceError::Other(error.to_string()))?
+            .map_err(SourceError::InvalidConfig)
     }
 }
 

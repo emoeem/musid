@@ -4651,8 +4651,19 @@ listview.search-found-list > row {
   background-color: color-mix(in srgb, var(--accent-bg-color) 24%, transparent);
 }
 
+.musid-actions button.pill {
+  min-height: 32px;
+  padding: 2px 13px;
+}
+
+.cover-tile.cover-fallback.musid-playlist-cover {
+  color: var(--accent-color);
+  background-color: color-mix(in srgb, var(--accent-bg-color) 13%, var(--window-bg-color));
+  background-size: 32px 32px;
+}
+
 .musid-playlist-card {
-  padding: 8px;
+  padding: 6px;
   border-radius: 12px;
   transition: background-color 140ms ease-out;
 }
