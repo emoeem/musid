@@ -1,0 +1,3 @@
+Music discovery on desktop, Android and the web
+
+https://github.com/emoeem/musid/releases/tag/musid-v0.2.1
