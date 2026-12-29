@@ -676,6 +676,9 @@ msgstr ""
 msgid "A music service in Add Source"
 msgstr "Un service de musique dans « Ajouter une source »"
 
+msgid "A new playlist"
+msgstr ""
+
 msgid "A new update is available, restart to apply"
 msgstr "Une nouvelle mise à jour est disponible, redémarrer pour l'appliquer"
 
@@ -1507,6 +1510,9 @@ msgstr "Blocs"
 msgid "Blue"
 msgstr "Bleu"
 
+msgid "Both ways"
+msgstr ""
+
 msgid "Bottom bar"
 msgstr "Barre du bas"
 
@@ -1740,6 +1746,9 @@ msgstr ""
 msgid "Choose a local music folder"
 msgstr "Choisissez un dossier local de musique"
 
+msgid "Choose a playlist and a target"
+msgstr ""
+
 msgid "Choose an address"
 msgstr "Choisissez une adresse"
 
@@ -1762,6 +1771,9 @@ msgstr ""
 
 msgid "Choose playback output"
 msgstr "Choisir la sortie de lecture"
+
+msgid "Choose what to sync, then Preview tells what it would do."
+msgstr ""
 
 msgid "Choose where your music is. Add more places later in Preferences."
 msgstr ""
@@ -1957,6 +1969,9 @@ msgstr "Compacte"
 msgid "Compare these emoji on both devices"
 msgstr "Comparez ces émojis sur les deux appareils"
 
+msgid "Comparing the two collections..."
+msgstr ""
+
 msgid "Compilation"
 msgstr "Compilation"
 
@@ -2121,6 +2136,9 @@ msgstr "Copier le lien"
 msgid "Copy lyrics to download folders"
 msgstr "Sélectionner le dossier de téléchargement"
 
+msgid "Copy playlists and liked songs between two signed-in services"
+msgstr ""
+
 msgid "Copy"
 msgstr "Copier"
 
@@ -2161,6 +2179,9 @@ msgstr "Impossible de lire ce morceau"
 
 msgid "Could not read artwork"
 msgstr "Impossible de lire l’illustration"
+
+msgid "Could not read this account's playlists"
+msgstr ""
 
 msgid "Could not receive live updates"
 msgstr "Impossible de recevoir les mises à jour en direct"
@@ -2457,6 +2478,9 @@ msgstr "Journal de diagnostic"
 msgid "Direct"
 msgstr "Direct"
 
+msgid "Direction"
+msgstr ""
+
 #, fuzzy
 #| msgid "Direct"
 msgid "Director"
@@ -2535,10 +2559,10 @@ msgid "Do you want to use the existing configuration?"
 msgstr "Voulez-vous utiliser la configuration existante ?"
 
 msgid "Dolby Digital Plus"
-msgstr ""
+msgstr "Dolby Digital Plus"
 
 msgid "Dolby Digital"
-msgstr ""
+msgstr "Dolby Digital"
 
 msgid "Don't duplicate"
 msgstr "Ne pas dupliquer"
@@ -2550,7 +2574,7 @@ msgid "Done"
 msgstr "Fait"
 
 msgid "Double-click a track"
-msgstr ""
+msgstr "Double-cliquez sur une piste"
 
 msgid "Download Automatically"
 msgstr "Télécharger automatiquement"
@@ -2635,16 +2659,17 @@ msgid "ERB"
 msgstr "ERB"
 
 msgid "Each file is written again when the track changes"
-msgstr ""
+msgstr "Chaque fichier est réécrit lorsque la piste change"
 
 msgid "Each plays whole"
 msgstr "Chacun est lu en entier"
 
 msgid "Each track fades into the next over the duration you set."
 msgstr ""
+"Chaque transition de pistes se superpose sur la durée que vous définissez."
 
 msgid "Each track plays to its end, then the next one starts."
-msgstr ""
+msgstr "Chaque piste joue sa fin, puis commence la suivante."
 
 msgid "Earlier"
 msgstr "Plus tôt"
@@ -2752,7 +2777,7 @@ msgid "End"
 msgstr "Fin"
 
 msgid "Ended without shutdown"
-msgstr ""
+msgstr "Terminé sans fermeture"
 
 msgid "Ends around {time}"
 msgstr "Se termine vers {time}"
@@ -2762,8 +2787,9 @@ msgstr "Se termine vers {time}"
 msgid "Ends at {time}"
 msgstr "Se termine vers {time}"
 
+#, fuzzy
 msgid "Engineer"
-msgstr ""
+msgstr "Ingénieur"
 
 msgid "Enter a name and URL."
 msgstr "Saisissez un nom et une URL."
@@ -2781,13 +2807,13 @@ msgid "Enter a server address, username, and password"
 msgstr "Saisissez une adresse serveur, nom d'utilisateur et mot de passe"
 
 msgid "Enter the address of a plugin source"
-msgstr ""
+msgstr "Entrez l'adresse d'une source de plugin"
 
 msgid "Enter the code shown on the new device."
 msgstr "Saisissez le code affiché sur le nouvel appareil."
 
 msgid "Enter the renderer’s IP address, hostname or description URL."
-msgstr ""
+msgstr "Entrez l’adresse IP, le nom d’hôte ou l’URL de description du rendu."
 
 msgid "Enter this code in Musid on a device that is already signed in."
 msgstr "Saisissez ce code dans Musid sur un appareil déjà connecté."
@@ -2844,7 +2870,7 @@ msgid "Excluded folders"
 msgstr "Dossiers exclus"
 
 msgid "Exclusive"
-msgstr ""
+msgstr "Exclusif"
 
 msgid "Expand sidebar"
 msgstr "Développer la barre latérale"
@@ -2853,7 +2879,7 @@ msgid "Expires"
 msgstr "Expire"
 
 msgid "Explicit status"
-msgstr ""
+msgstr "Statut explicite"
 
 msgid "Explore"
 msgstr "Explorer"
@@ -3037,6 +3063,9 @@ msgstr "Rechercher des partages"
 msgid "Find your token"
 msgstr "Trouver votre jeton"
 
+msgid "Finding a match for {done} of {total} songs"
+msgstr ""
+
 msgid "Finding lyrics..."
 msgstr "Recherche des paroles..."
 
@@ -3047,7 +3076,7 @@ msgid "Finishes the track playing at {time}"
 msgstr "Termine le morceau en cours à {time}"
 
 msgid "First visit"
-msgstr ""
+msgstr "Première visite"
 
 msgid "Fit to height"
 msgstr "Adapter à la hauteur"
@@ -3056,13 +3085,13 @@ msgid "Fit wide and tall covers inside their frames instead of cropping them"
 msgstr "Ajuste les illustrations trop grandes au cadre au lieu de les rogner"
 
 msgid "Fixed level"
-msgstr ""
+msgstr "Niveau fixe"
 
 msgid "Fixed position"
 msgstr "Position fixe"
 
 msgid "Fixed"
-msgstr ""
+msgstr "Fixé"
 
 msgid "Flat"
 msgstr "Plat"
@@ -3163,6 +3192,9 @@ msgstr "Aucune source"
 msgid "From {year}"
 msgstr "Depuis {year}"
 
+msgid "From"
+msgstr ""
+
 msgid "Full Bass & Treble"
 msgstr "Basses et aigus au maximum"
 
@@ -3227,7 +3259,7 @@ msgid "Go offline"
 msgstr "Hors ligne"
 
 msgid "Go online"
-msgstr ""
+msgstr "Aller en ligne"
 
 msgid "Go to Album"
 msgstr "Aller à l'album"
@@ -3278,7 +3310,7 @@ msgid "Halo"
 msgstr "Halo"
 
 msgid "Has cover art"
-msgstr ""
+msgstr "A une illustration"
 
 msgid "Headphone model"
 msgstr "Modèle de casque"
@@ -3439,6 +3471,9 @@ msgstr "À la place des paroles"
 msgid "In playlist"
 msgstr "Dans la playlist"
 
+msgid "In {target}:"
+msgstr ""
+
 msgid "Inactive at this sample rate"
 msgstr "Inactif à cette fréquence d’échantillonnage"
 
@@ -3500,6 +3535,9 @@ msgid "Internet: the server address you enter"
 msgstr "Entrez une adresse de serveur et une clé API"
 
 msgid "Internet: {sites}"
+msgstr ""
+
+msgid "Into"
 msgstr ""
 
 msgid "Invite link"
@@ -3634,6 +3672,9 @@ msgstr "Conserver le lien du salon"
 
 msgid "Keep running in the background"
 msgstr "Continuer à fonctionner en arrière-plan"
+
+msgid "Keep them"
+msgstr ""
 
 msgid "Keeps installed plugins current from the sources that are on"
 msgstr ""
@@ -4544,6 +4585,9 @@ msgstr "Nouveau dossier"
 msgid "New invite link"
 msgstr "Nouveau lien d’invitation"
 
+msgid "New playlist name"
+msgstr ""
+
 msgid "New playlist"
 msgstr "Nouvelle playlist"
 
@@ -4925,6 +4969,9 @@ msgstr "Un chemin par ligne"
 
 msgid "One row shows albums and artists as cards"
 msgstr "Une ligne affiche les albums et les artistes sous forme de cartes"
+
+msgid "One way"
+msgstr ""
 
 msgid "Online Lookups"
 msgstr "Recherches en ligne"
@@ -5430,6 +5477,9 @@ msgstr ""
 "Empêcher les actualisations automatiques des métadonnées de remplacer ces "
 "valeurs"
 
+msgid "Preview"
+msgstr ""
+
 msgid "Previous Track"
 msgstr "Morceau précédent"
 
@@ -5586,6 +5636,12 @@ msgstr "Évaluations"
 
 msgid "Reading tags..."
 msgstr "Lecture des balises..."
+
+msgid "Reading the collections..."
+msgstr ""
+
+msgid "Reading the playlists..."
+msgstr ""
 
 msgid "Ready to submit."
 msgstr ""
@@ -5843,6 +5899,9 @@ msgstr "Supprimer le serveur"
 #| msgid "Remove rule"
 msgid "Remove sort"
 msgstr "Supprimer la règle"
+
+msgid "Remove them"
+msgstr ""
 
 msgid "Remove unavailable tracks"
 msgstr "Supprimer les morceaux non disponibles"
@@ -6705,6 +6764,9 @@ msgstr "Se reconnecter"
 msgid "Sign in to Plex first"
 msgstr "Connectez-vous d’abord à Plex"
 
+msgid "Sign in to two services to sync between them"
+msgstr ""
+
 msgid "Sign in with Nextcloud"
 msgstr "Se connecter avec Nextcloud"
 
@@ -6830,6 +6892,9 @@ msgstr "Titre du morceau"
 
 msgid "Song"
 msgstr "Chanson"
+
+msgid "Songs the target has beyond the source"
+msgstr ""
 
 #, fuzzy
 #| msgid "Album artist"
@@ -6997,6 +7062,9 @@ msgstr "Arrêtez la diffusion pour écouter ensemble"
 msgid "Stop"
 msgstr "Arrêter"
 
+msgid "Stopped before the end, in {target}:"
+msgstr ""
+
 msgid "Stopped: {why}"
 msgstr ""
 
@@ -7086,8 +7154,17 @@ msgstr "Changement de bibliothèque…"
 msgid "Symbolic"
 msgstr "Symbolique"
 
+msgid "Sync Playlists"
+msgstr ""
+
 msgid "Sync folder"
 msgstr "Synchroniser le dossier"
+
+msgid "Sync"
+msgstr ""
+
+msgid "Sync..."
+msgstr ""
 
 msgid "Synced and plain lyrics"
 msgstr "Paroles synchronisées et non synchronisées"
@@ -7263,6 +7340,9 @@ msgstr "Ces émojis correspondent"
 msgid "They go at the end of the queue."
 msgstr "Ils sont ajoutés à la fin de la file d’attente."
 
+msgid "This account has no playlists"
+msgstr ""
+
 msgid "This browser can't play Musid's stream"
 msgstr ""
 
@@ -7391,6 +7471,9 @@ msgstr "Titre (fusionné)"
 
 msgid "Title"
 msgstr "Titre"
+
+msgid "To"
+msgstr ""
 
 msgid "Toggle Fullscreen"
 msgstr "Basculer en plein écran"
@@ -7935,6 +8018,9 @@ msgid ""
 "Writes what plays into files that streaming software such as OBS can show"
 msgstr ""
 
+msgid "Writing {done} of {total} songs"
+msgstr ""
+
 msgid "Year"
 msgstr "Année"
 
@@ -8304,10 +8390,69 @@ msgid_plural "{count} selected"
 msgstr[0] "{count} sélectionné"
 msgstr[1] "{count} sélectionnés"
 
+msgid "{count} song added"
+msgid_plural "{count} songs added"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "{count} song already there"
+msgid_plural "{count} songs already there"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "{count} song removed"
+msgid_plural "{count} songs removed"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "{count} song to add"
+msgid_plural "{count} songs to add"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "{count} song to remove"
+msgid_plural "{count} songs to remove"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "{count} song was already there"
+msgid_plural "{count} songs were already there"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "{count} song was not found there:"
+msgid_plural "{count} songs were not found there:"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "{count} songs added"
+msgstr ""
+
+msgid "{count} songs already there"
+msgstr ""
+
+msgid "{count} songs removed"
+msgstr ""
+
+msgid "{count} songs to add"
+msgstr ""
+
+msgid "{count} songs to remove"
+msgstr ""
+
+msgid "{count} songs were already there"
+msgstr ""
+
+msgid "{count} songs were not found there:"
+msgstr ""
+
 msgid "{count} track"
 msgid_plural "{count} tracks"
 msgstr[0] "{count} morceau"
 msgstr[1] "{count} morceaux"
+
+msgid "{count} tracks"
+msgstr ""
 
 msgid "{count} video"
 msgid_plural "{count} videos"
@@ -8354,6 +8499,9 @@ msgstr ""
 
 msgid "{minutes} min"
 msgstr "{minutes} min"
+
+msgid "{name} (a new playlist)"
+msgstr ""
 
 msgid "{name} added {count} songs"
 msgstr "{name} a ajouté {count} morceaux"

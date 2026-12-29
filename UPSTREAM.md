@@ -10,8 +10,8 @@ as Musid.
 |---|---|
 | Upstream | `https://github.com/rufin-app/rufin` |
 | Forked from commit | `55d944fe` ("Merge pull request #1866 from weblate/weblate-rufin-app", 2026-12-07) |
-| Last merged | `origin/master` at `56299c848` ("i18n: update translations (#2291)", 2026-12-25) |
-| What that merge brought | 15 commits since `cc1a933c9`: a README rephrase and translation updates for German, Estonian, French, Russian, Swedish and both Chinese scripts |
+| Last merged | `origin/master` at `60c5a0ab6` ("i18n: update translations (#2302)", 2026-12-28) |
+| What that merge brought | 5 commits since `56299c848` updating French and Polish translations |
 
 ## Why a fork instead of tracking upstream
 
