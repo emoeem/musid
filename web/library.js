@@ -49,6 +49,7 @@ import {
 
 import { offlineEmpty, openWelcome, sources, updateSources } from "./sources.js";
 import { pinAction, markPins } from "./pins.js";
+import { discovery } from "./discovery.js";
 import { bindStations, loadRadio } from "./radio.js";
 import {
   acceptsPlaylists,
@@ -326,8 +327,7 @@ function showPage(data) {
   $("title").textContent = data.name || data.title;
   document.title = `${data.name || data.title} – Musid`;
   showHistory();
-  // Home and Radio list nothing to search or sort, as the server leaves them unlisted.
-  $("library-toolbar").hidden = opened.route === "Home" || opened.route === "Radio";
+  $("library-toolbar").hidden = ["Home", "Radio", "Charts", "DiscoverPlaylists"].includes(opened.route);
   $("play-collection").hidden = data.play !== "true";
   $("new-playlist").hidden = $("import-playlist").hidden = data.playlists !== "true";
   $("new-smart-playlist").hidden = !(opened.route === "SmartPlaylists" || opened.route.PlaylistFolder?.smart);
@@ -499,6 +499,10 @@ async function loadView(initial = false, extra = {}, at = null) {
       showPage(home);
       bindHome(signal, offsets);
       if (home.missed) showChanged(JSON.parse(home.missed));
+    } else if (opened.route === "Charts" || opened.route === "DiscoverPlaylists") {
+      const charts = opened.route === "Charts";
+      showPage({ page: JSON.stringify(opened), section: opened.route, title: charts ? tr("Charts") : tr("Playlist Square") });
+      discovery(charts, signal);
     } else if (opened.route === "Radio") {
       const path = `/api/page?${new URLSearchParams({ page: JSON.stringify(anew(opened)) })}`;
       const radio = await loadRadio(initial ? null : path, signal, at === null);

@@ -340,6 +340,14 @@ impl AndroidLibrary {
             .play_radio(rufin_core::playback::RadioPlayRequest { seed, placement });
     }
 
+    /// Plays a chart or playlist in display order, starting at the selected row.
+    pub fn play_discovery_tracks(&self, uris: Vec<String>, placement: QueuePlacement) {
+        if !uris.is_empty() {
+            self.playback
+                .play_selection(rufin_core::playback::PlayRequest::uris(uris, placement));
+        }
+    }
+
     /// Plays the tracks of `selection` at `placement`, shuffled when `shuffled`.
     pub fn play_selection(
         &self,

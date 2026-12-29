@@ -1972,6 +1972,15 @@ impl crate::player::PlayerUi {
             .collect::<Vec<_>>()
             .join(" · ");
         fullscreen.strip_subtitle.set_text(&subtitle);
+        for label in [
+            &fullscreen.title,
+            &fullscreen.artist,
+            &fullscreen.album,
+            &fullscreen.strip_title,
+            &fullscreen.strip_subtitle,
+        ] {
+            label.set_tooltip_text(Some(&label.text()));
+        }
         let controls = &self.views.player_controls;
         for (source, target) in [
             (&controls.artist_links, &fullscreen.artist_links),
@@ -2256,6 +2265,7 @@ fn update_fullscreen_meta_row(row: &gtk::Box, parts: &[String]) {
     for part in parts {
         let label = gtk::Label::new(Some(part));
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.set_tooltip_text(Some(part));
         label.add_css_class("fullscreen-player-meta-bubble");
         row.append(&label);
     }

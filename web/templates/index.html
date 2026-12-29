@@ -390,6 +390,8 @@
             <p>{{ localization::tr("Add a music source to start listening.") }}</p>
             <button type="button" class="primary" data-open-source>{{ localization::tr("Add Source") }}</button>
           </div>
+          {% else if page.section == "Charts" || page.section == "DiscoverPlaylists" %}
+            <div data-page="{{ page.page_json() }}" data-title="{{ page.title }}" data-section="{{ page.section }}"></div>
           {% else %}{{ page.content|safe }}{% endif %}
           <noscript><nav class="page-navigation without-js" aria-label="{{ localization::tr("Navigation") }}">
             {% if let Some(url) = page.previous %}<a href="{{ url }}">{{ localization::tr("Previous") }}</a>{% endif %}

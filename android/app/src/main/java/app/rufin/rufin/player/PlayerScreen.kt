@@ -834,10 +834,13 @@ private fun PlayerMetadata(player: PlayerConnection, modifier: Modifier, onRadio
                 horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(displayed.title, Modifier.fillMaxWidth().rufinMarquee(), style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val subtitle = listOf(displayed.artist, displayed.album).filter(String::isNotBlank).joinToString(" · ")
+                val credits = listOf(displayed.artist, displayed.album).filter(String::isNotBlank).distinct()
                 if (displayed.station && displayed.album.isNotBlank()) StationLine(displayed.artist, displayed.album, onRadio)
-                else if (subtitle.isNotBlank()) Text(subtitle, Modifier.fillMaxWidth().rufinMarquee(), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else credits.forEachIndexed { index, credit ->
+                    Text(credit, Modifier.fillMaxWidth().rufinMarquee(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = if (index == 0) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
+                        color = if (index == 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             val favorite by remember(player) { derivedStateOf {
                 val state = player.playback

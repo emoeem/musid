@@ -139,7 +139,7 @@ function showPlayback(value) {
     }
   const labels = value?.current?.labels || [];
   if ($("fullscreen-meta").textContent !== labels.join(""))
-    $("fullscreen-meta").replaceChildren(...labels.map((label) => el("span", "", label)));
+    $("fullscreen-meta").replaceChildren(...labels.map((label) => Object.assign(el("span", "", label), { title: label })));
   followPlayback(value);
   // The mini player's top bar names what plays, as GTK's window title does.
   $("mini-title").textContent = track ? [track.title, track.artist].filter(Boolean).join(" · ") : "";

@@ -1780,7 +1780,15 @@ fn navigation_routes(
         .filter(|(item, _)| {
             matches!(
                 item,
-                Home | Favorites | Albums | Tracks | Artists | Playlists | SmartPlaylists | Radio
+                Home | Charts
+                    | DiscoverPlaylists
+                    | Favorites
+                    | Albums
+                    | Tracks
+                    | Artists
+                    | Playlists
+                    | SmartPlaylists
+                    | Radio
             )
         })
         .collect()
@@ -1889,12 +1897,15 @@ impl Page {
     pub fn needs_source(&self) -> bool {
         self.connected && self.token.is_none()
     }
-    /// Whether the page lists nothing the toolbar orders: Home and Radio.
+    /// Whether this page has its own controls instead of the library toolbar.
     pub fn unlisted(&self) -> bool {
         self.token.as_ref().is_none_or(|token| {
             matches!(
                 token.route,
-                rufin_core::route::Route::Home | rufin_core::route::Route::Radio
+                rufin_core::route::Route::Home
+                    | rufin_core::route::Route::Radio
+                    | rufin_core::route::Route::Charts
+                    | rufin_core::route::Route::DiscoverPlaylists
             )
         })
     }
@@ -2160,7 +2171,13 @@ async fn index(
             csrf: page.csrf.clone(),
             return_to: page.here.clone(),
         };
-        if token.route == rufin_core::route::Route::Radio {
+        if matches!(
+            token.route,
+            rufin_core::route::Route::Charts | rufin_core::route::Route::DiscoverPlaylists
+        ) {
+            page.title = page::title(&products, &token, None);
+            page.token = Some(token);
+        } else if token.route == rufin_core::route::Route::Radio {
             match stations::open(&products, products.source.selected_library(), true).await {
                 Ok(opened) => {
                     page.title = page::title(&products, &token, None);

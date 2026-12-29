@@ -70,7 +70,7 @@ internal fun SourceChoices(model: RufinConnection, setup: SourceSetupConnection,
             Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Image(painterResource(R.drawable.app_icon), null, Modifier.padding(bottom = 4.dp).size(80.dp))
-                Text(translate("Welcome to Rufin"), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+                Text(translate("Welcome to Musid"), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
                 Text(translate("Choose where your music is. Add more places later in Settings."),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
             }
@@ -80,7 +80,7 @@ internal fun SourceChoices(model: RufinConnection, setup: SourceSetupConnection,
             DeviceMusicRow(setup, chooseFolder, added)
             val found = setup.found
             if (found == null) SettingsRow(translate("Search this network"),
-                summary = translate(if (welcome != null) "Servers and other Rufin devices" else "Jellyfin, Emby and Plex servers"),
+                summary = translate(if (welcome != null) "Servers and other Musid devices" else "Jellyfin, Emby and Plex servers"),
                 leading = { RufinIcon("rufin-network-server-symbolic", null) },
                 trailing = { if (setup.finding) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) else next() },
                 modifier = Modifier.clickable(enabled = !setup.finding, onClick = { setup.find(welcome != null) }))

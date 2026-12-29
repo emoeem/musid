@@ -61,6 +61,7 @@ pub(super) fn routes() -> Router<ProductHandles> {
         .route("/api/sources/plex/profiles", post(plex_profiles))
         .route("/api/sources/plex/logins", get(plex_logins))
         .route("/api/sources/plex/servers", post(plex_servers))
+        .route("/api/sources/musid/discover", post(musid_discover))
         .route("/api/sources/musid/providers", get(musid_providers))
         .route("/api/sources/musid/qr/start", post(musid_qr_start))
         .route("/api/sources/musid/qr/poll", post(musid_qr_poll))
@@ -1009,6 +1010,94 @@ async fn plex_servers(
         StatusCode::OK,
         json!({"login":login,"servers":servers}),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+enum Discovery {
+    Charts,
+    Categories,
+    Playlists {
+        category: String,
+        keyword: String,
+        page: u32,
+    },
+    Chart {
+        id: String,
+        save_title: Option<String>,
+    },
+    Playlist {
+        id: String,
+        save_title: Option<String>,
+    },
+}
+
+async fn musid_discover(
+    State(products): State<ProductHandles>,
+    request: Request<Body>,
+) -> Result<Response<Body>, Error> {
+    #[derive(Deserialize)]
+    struct Input {
+        provider_id: String,
+        #[serde(flatten)]
+        operation: Discovery,
+    }
+    let Input {
+        provider_id,
+        operation,
+    } = body(request).await?;
+    let source = &products.source;
+    let failed = |error: sources::SourceError| bad_request(error.to_string());
+    let items = match operation {
+        Discovery::Charts => json!(
+            source
+                .musid_list_charts(provider_id)
+                .await
+                .map_err(failed)?
+        ),
+        Discovery::Categories => json!(
+            source
+                .musid_playlist_categories(provider_id)
+                .await
+                .map_err(failed)?
+        ),
+        Discovery::Playlists {
+            category,
+            keyword,
+            page,
+        } => {
+            let lists = source
+                .musid_browse_playlists(provider_id, category, keyword, page, 24)
+                .await
+                .map_err(failed)?;
+            Value::Array(lists.into_iter().map(|list| json!({
+                "id": list.playlist_id, "title":list.title, "creator":list.creator,
+                "track_count":list.track_count, "picture":list.artwork_binding.as_deref().map(media::picture),
+            })).collect())
+        }
+        Discovery::Chart { id, save_title } => discovery_tracks(
+            source
+                .musid_chart_tracks(provider_id, id, save_title)
+                .await
+                .map_err(failed)?,
+        ),
+        Discovery::Playlist { id, save_title } => discovery_tracks(
+            source
+                .musid_playlist_tracks(provider_id, id, save_title, None)
+                .await
+                .map_err(failed)?,
+        ),
+    };
+    Ok(json_response(StatusCode::OK, json!({"items":items})))
+}
+
+fn discovery_tracks(rows: Vec<sources::MusidBrowseTrack>) -> Value {
+    Value::Array(rows.into_iter().map(|track| json!({
+        "uri":track.media_uri, "title":track.title, "artist":track.artist, "album":track.album,
+        "rank":track.rank, "format":track.format_badge,
+        "duration":rufin_core::settings::presentation::format_duration((track.duration_millis.max(0) / 1000) as u32),
+        "picture":track.artwork_binding.as_deref().map(media::picture),
+    })).collect())
 }
 
 async fn musid_providers(State(products): State<ProductHandles>) -> Response<Body> {

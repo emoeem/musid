@@ -350,7 +350,7 @@ internal fun LibraryScreen(model: RufinConnection, preferences: PreferencesConne
     val detailState = rememberSaveableStateHolder()
     // The Radio page reads core's stations, not a View's rows: it has no BrowsePage.
     val rootPages = browse.routes.filter { route ->
-        route.id != "Search" && route.route !is Route.Radio && (route.id == browse.rootId || browse.configuredRoutes.any { it.id == route.id })
+        route.id !in setOf("Search", "Charts", "DiscoverPlaylists", "Radio") && (route.id == browse.rootId || browse.configuredRoutes.any { it.id == route.id })
     }.associate { route -> key(route.id) {
         val options = remember(route.id) { browse.optionsFor(route.id) }
         val location = remember(route.id, route.route) { BrowseLocation(route.route, route.title, options) }
@@ -800,7 +800,7 @@ internal fun LibraryScreen(model: RufinConnection, preferences: PreferencesConne
                     PlayerIconButton("rufin-sliders-2-symbolic", "Customize display", { radio.customizing = true })
                 }
                 // Beside an opened page the bar is still its list's.
-                else if (browse.section == AppSection.Browse) PlayerIconButton("rufin-filter-symbolic", "Customize",
+                else if (browse.section == AppSection.Browse && rootRoute?.id !in listOf("Charts", "DiscoverPlaylists")) PlayerIconButton("rufin-filter-symbolic", "Customize",
                     { sortPage = if (split) rootPage else browse.visiblePage; sort = true })
                 if (browse.section == AppSection.Pins) PlayerIconButton("rufin-document-edit-symbolic", "Select",
                     { pinSelection = if (pinSelection == null) emptySet() else null }, selected = pinSelection != null)
@@ -1233,7 +1233,7 @@ private fun RootContent(model: RufinConnection, browse: BrowseConnection, player
         PageLoading(shape = if (root == "Home") app.rufin.rufin.ui.PageShape.Home else app.rufin.rufin.ui.PageShape.List(app.rufin.rufin.ui.Listing()))
         return
     }
-    if (model.sources?.sources?.isEmpty() == true && root !in listOf("History", "Playlists", "SmartPlaylists", "Radio")) {
+    if (model.sources?.sources?.isEmpty() == true && root !in listOf("History", "Playlists", "SmartPlaylists", "Radio", "Charts", "DiscoverPlaylists")) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             RufinIcon("rufin-library-symbolic", null, Modifier.size(48.dp))
             Text(translate("No sources configured"), Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium)
@@ -1245,7 +1245,9 @@ private fun RootContent(model: RufinConnection, browse: BrowseConnection, player
         val options = remember(route.id) { browse.optionsFor(route.id) }
         val location = remember(route.id, route.route) { BrowseLocation(route.route, route.title, options) }
         routeState.SaveableStateProvider(route.id) {
-            if (route.route is Route.Radio) RadioContent(model, player, radio, options.filter.text.toString()) { options.filter.clearText() }
+            if (route.route is Route.Charts || route.route is Route.DiscoverPlaylists)
+                DiscoveryContent(model, player, route.route is Route.Charts, options.filter.text.toString())
+            else if (route.route is Route.Radio) RadioContent(model, player, radio, options.filter.text.toString()) { options.filter.clearText() }
             else if (beside) BrowsePageContent(model, browse, player, location, options, shown, onMenu, onPlaylist, {}, owner = pages[route.id],
                 visible = !browse.detail, onOpen = { item -> if (item.row.route != null) browse.chooseRoot(browse.rootId); browse.open(item) })
             else BrowsePageContent(model, browse, player, location, options, shown, onMenu, onPlaylist, {}, owner = pages[route.id])

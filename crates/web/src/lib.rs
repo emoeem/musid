@@ -521,6 +521,15 @@ async fn queue_play(
         .uris
         .filter(|_| list.is_none() && input.page.is_none())
     {
+        let placement = match (placement, input.index) {
+            (QueuePlacement::Replace { .. }, Some(index)) if index >= uris.len() => {
+                return Err(bad_request("Track index out of range"));
+            }
+            (QueuePlacement::Replace { .. }, Some(index)) => QueuePlacement::Replace {
+                anchor_index: index,
+            },
+            (placement, _) => placement,
+        };
         rufin_core::playback::PlayRequest::uris(uris, placement)
     } else {
         let token = match (input.page, list) {

@@ -1206,7 +1206,7 @@ button.lyric-row:hover {
 }
 #fullscreen-title {
   color: var(--window-fg-color, var(--text));
-  font-size: 26px;
+  font-size: clamp(24px, 2.4vw, 32px);
   font-weight: 800;
 }
 #fullscreen-player[data-form="narrow"] #fullscreen-title {
@@ -1232,6 +1232,11 @@ button.lyric-row:hover {
   display: none;
 }
 #fullscreen-meta span {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 3px 9px;
   border-radius: 999px;
   background: color-mix(in srgb, currentColor 12%, transparent);

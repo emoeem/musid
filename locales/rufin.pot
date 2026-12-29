@@ -7265,9 +7265,6 @@ msgstr ""
 msgid "Welcome to Musid"
 msgstr ""
 
-msgid "Welcome to Rufin"
-msgstr ""
-
 msgid "What Auto DJ and radio pick"
 msgstr ""
 
