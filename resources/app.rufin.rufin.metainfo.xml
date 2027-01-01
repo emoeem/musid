@@ -124,11 +124,33 @@
   <releases>
     <release version="0.2.1" date="2026-12-29">
       <description>
-        <p>Music discovery on desktop, Android and the web</p>
+        <p>Musid 0.2.1 brings music discovery to Android and the web, searches every service as soon as each one answers, and says which service, version and quality plays.</p>
         <ul>
-          <li>Browse charts and playlists by service, search playlists, and add tracks to the queue.</li>
-          <li>Open streaming sources on demand and retry playlist pages without losing your place.</li>
-          <li>Improve fullscreen player readability and restore your place when returning from a playlist.</li>
+          <li>Browse charts and playlists by service on desktop, Android and the web controller, search playlists, and add their tracks to the queue. Streaming sources open on demand, a playlist page that fails can be retried without losing your place, the fullscreen player reads better, and returning from a playlist restores where you were.</li>
+          <li>A search shows each music service's results as the service answers instead of waiting for the slowest one, and the page grows as the rest answer. The command center's list shows the first answers.</li>
+          <li>Music services names the services that answered nothing and shows each one's last answer and latency; Retry failed services asks only those again and adds what they find to the open search. A verdict waits until every service asked has answered, and a service that cannot be reached from this network is not counted as failed.</li>
+          <li>Versions lists the recordings of a track, pins a version and a lyrics source for the next time it plays, and starts a track radio.</li>
+          <li>The Music services dialog chooses the playback source: automatic, local files first, downloads first, lossless first, the same album, or one service; it also says which service and quality played and why that copy was chosen, and marks a preview clip.</li>
+          <li>A preview clip no longer ends the search for the full stream: a stream counts as a clip only when it is at most 90 seconds and less than half the track.</li>
+          <li>Disabling services for discovery also leaves them out of the discovery pages.</li>
+          <li>Playlist sync matches recordings more strictly: a same-named song of another length is a conflict whatever its album, and a mirror that finds a conflicting recording writes nothing and asks for a review. A song whose search fails is reported on its own instead of failing the sync, which stops only after three failed searches in a row.</li>
+          <li>Large playlists sync in parallel and are written in batches, and an automatic link that did not run or did not finish tries again an hour later, then on its 1, 7 or 30 day schedule; the desktop app's schedule choices map correctly.</li>
+          <li>Daily mix and favorites sit beside the charts, and the new texts are in Simplified Chinese as well.</li>
+          <li>Rufin's changes since 0.23.0: updated translations, among them French and Polish.</li>
+        </ul>
+        <p xml:lang="zh_CN">Musid 0.2.1 把音乐发现带到 Android 和网页控制器，搜索按平台逐个显示结果，并说明正在播放的是哪个平台、哪个版本和什么音质。</p>
+        <ul>
+          <li xml:lang="zh_CN">在桌面、Android 和网页控制器上按平台浏览排行榜和歌单、搜索歌单并把曲目加入队列。流媒体来源按需打开；歌单页加载失败可以重试而不丢失位置；全屏播放器更易读；从歌单返回时恢复原来的位置。</li>
+          <li xml:lang="zh_CN">搜索不再等待最慢的平台：哪个平台先应答就先显示，其余结果随后补上。命令中心的列表显示首批结果。</li>
+          <li xml:lang="zh_CN">“音乐服务”列出没有应答的平台，并显示每个平台最近一次的应答和延迟；“仅重试失败平台”只重试这些平台，并把结果并入当前搜索。只要还有平台在应答就不下结论；从当前网络无法连接的平台不算失败。</li>
+          <li xml:lang="zh_CN">“版本”列出一首曲目的各个录音版本，可以固定版本和歌词来源（下次播放生效），也可以开启曲目电台。</li>
+          <li xml:lang="zh_CN">“音乐服务”对话框可以选择播放来源：自动、优先本地文件、优先已下载副本、优先无损、保持专辑来源或指定平台；它还说明实际播放的平台、音质和选择这一份的原因，并标出试听片段。</li>
+          <li xml:lang="zh_CN">试听片段不再提前结束对完整版的寻找：只有时长不超过 90 秒且不到全长一半的流才算片段。</li>
+          <li xml:lang="zh_CN">禁用的平台同样不再出现在发现页面里。</li>
+          <li xml:lang="zh_CN">歌单同步更严格地区分录音版本：同名但时长不同的歌曲无论专辑为何都算冲突，镜像同步遇到冲突时不写入并提示检查。单曲搜索失败只记在这一首上，不再让整次同步失败；连续三次搜索失败才会中止。</li>
+          <li xml:lang="zh_CN">大歌单并行处理、分批写入；自动同步没有运行或没有完成时一小时后重试，之后按 1、7 或 30 天的周期进行；桌面应用里周期选项的取值已修正。</li>
+          <li xml:lang="zh_CN">排行榜旁边新增每日混音和收藏；新增文字提供简体中文。</li>
+          <li xml:lang="zh_CN">合并了上游 Rufin 自 0.23.0 以来的改动：更新了法语、波兰语等翻译。</li>
         </ul>
       </description>
     </release>

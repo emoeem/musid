@@ -1,3 +1,3 @@
-Music discovery on desktop, Android and the web
+Musid 0.2.1 brings music discovery to Android and the web, searches every service as soon as each one answers, and says which service, version and quality plays.
 
 https://github.com/emoeem/musid/releases/tag/musid-v0.2.1
