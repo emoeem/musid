@@ -517,6 +517,12 @@ msgstr ""
 msgid "A device on another network needs a relay and an invitation"
 msgstr ""
 
+msgid "A download"
+msgstr ""
+
+msgid "A favorite"
+msgstr ""
+
 msgid "A music service in Add Source"
 msgstr ""
 
@@ -854,6 +860,9 @@ msgstr ""
 msgid "All pass"
 msgstr ""
 
+msgid "All services failed"
+msgstr ""
+
 msgid "All time"
 msgstr ""
 
@@ -909,6 +918,15 @@ msgid "Anonymous (WebDAV / SMB)"
 msgstr ""
 
 msgid "Anonymous"
+msgstr ""
+
+msgid "Another service"
+msgstr ""
+
+msgid "Another version"
+msgstr ""
+
+msgid "Answered"
 msgstr ""
 
 msgid "Any time"
@@ -1109,6 +1127,9 @@ msgid "Automatic headroom"
 msgstr ""
 
 msgid "Automatic preamp"
+msgstr ""
+
+msgid "Automatic sync"
 msgstr ""
 
 msgid "Automatic updates"
@@ -1887,6 +1908,9 @@ msgstr ""
 msgid "Could not receive live updates"
 msgstr ""
 
+msgid "Could not resolve"
+msgstr ""
+
 msgid "Could not save diagnostic log"
 msgstr ""
 
@@ -1992,6 +2016,9 @@ msgstr ""
 msgid "Custom bands"
 msgstr ""
 
+msgid "Custom source script"
+msgstr ""
+
 msgid "Custom"
 msgstr ""
 
@@ -2017,6 +2044,9 @@ msgid "DSD over PCM (DoP)"
 msgstr ""
 
 msgid "DTS"
+msgstr ""
+
+msgid "Daily mix"
 msgstr ""
 
 msgid "Daily"
@@ -2530,6 +2560,9 @@ msgstr ""
 msgid "Ever played"
 msgstr ""
 
+msgid "Every 30 days"
+msgstr ""
+
 msgid "Every track of your favorite albums"
 msgstr ""
 
@@ -2549,6 +2582,9 @@ msgid "Exclusive"
 msgstr ""
 
 msgid "Expand sidebar"
+msgstr ""
+
+msgid "Expired"
 msgstr ""
 
 msgid "Expires"
@@ -2606,6 +2642,9 @@ msgid "FLAC"
 msgstr ""
 
 msgid "Fade audio when playback is paused or resumed"
+msgstr ""
+
+msgid "Failed"
 msgstr ""
 
 msgid "Fall speed (%)"
@@ -2722,6 +2761,9 @@ msgstr ""
 
 #, rust-format
 msgid "Find in {name}"
+msgstr ""
+
+msgid "Find matches"
 msgstr ""
 
 msgid "Find shares"
@@ -2842,6 +2884,9 @@ msgid "Frequency"
 msgstr ""
 
 msgid "Friday"
+msgstr ""
+
+msgid "From your mix"
 msgstr ""
 
 #, rust-format
@@ -3299,6 +3344,9 @@ msgid "Keep Rufin running after closing the window"
 msgstr ""
 
 msgid "Keep a steady tempo"
+msgstr ""
+
+msgid "Keep album source"
 msgstr ""
 
 msgid "Keep music available offline. Folder changes only affect new downloads"
@@ -3943,6 +3991,9 @@ msgstr ""
 msgid "Music on this device"
 msgstr ""
 
+msgid "Music services"
+msgstr ""
+
 msgid "MusicBrainz DJ mixer ID"
 msgstr ""
 
@@ -4336,6 +4387,9 @@ msgid "Not on this device yet"
 msgstr ""
 
 msgid "Not played recently"
+msgstr ""
+
+msgid "Not played yet"
 msgstr ""
 
 msgid "Not reachable from the host"
@@ -4745,7 +4799,16 @@ msgstr ""
 msgid "Picture-in-picture"
 msgstr ""
 
+msgid "Pin lyrics"
+msgstr ""
+
+msgid "Pin version"
+msgstr ""
+
 msgid "Pink"
+msgstr ""
+
+msgid "Pins apply the next time this track plays."
 msgstr ""
 
 msgid "Plain lyrics"
@@ -4815,6 +4878,9 @@ msgid "Playback position"
 msgstr ""
 
 msgid "Playback settings"
+msgstr ""
+
+msgid "Playback source"
 msgstr ""
 
 msgid "Playback speed"
@@ -4927,6 +4993,15 @@ msgstr ""
 msgid "Prefer distinct track covers"
 msgstr ""
 
+msgid "Prefer downloads"
+msgstr ""
+
+msgid "Prefer local files"
+msgstr ""
+
+msgid "Prefer lossless"
+msgstr ""
+
 msgid "Prefer server lyrics"
 msgstr ""
 
@@ -4961,6 +5036,12 @@ msgid "Press keys"
 msgstr ""
 
 msgid "Prevent automatic metadata refreshes from replacing these values"
+msgstr ""
+
+msgid "Preview clip"
+msgstr ""
+
+msgid "Preview one-way additions to an existing playlist first."
 msgstr ""
 
 msgid "Preview"
@@ -5513,6 +5594,9 @@ msgstr ""
 msgid "Resync Library"
 msgstr ""
 
+msgid "Retry failed services"
+msgstr ""
+
 msgid "Retry"
 msgstr ""
 
@@ -5640,6 +5724,9 @@ msgstr ""
 msgid "Save changes automatically"
 msgstr ""
 
+msgid "Save entire chart"
+msgstr ""
+
 msgid "Save filter"
 msgstr ""
 
@@ -5723,6 +5810,9 @@ msgid "Scanned \342\200\224 confirm on your phone"
 msgstr ""
 
 msgid "Scanning tracks"
+msgstr ""
+
+msgid "Schedule additions"
 msgstr ""
 
 msgid "Schedule"
@@ -6181,6 +6271,9 @@ msgstr ""
 msgid "Sign in to Plex first"
 msgstr ""
 
+msgid "Sign in to two music services first."
+msgstr ""
+
 msgid "Sign in to two services to sync between them"
 msgstr ""
 
@@ -6290,6 +6383,9 @@ msgid "Solid bars"
 msgstr ""
 
 msgid "Some playlist entries could not be imported"
+msgstr ""
+
+msgid "Some services failed"
 msgstr ""
 
 msgid "Some"
@@ -6449,11 +6545,17 @@ msgstr ""
 msgid "Stop casting to listen together"
 msgstr ""
 
+msgid "Stop schedule"
+msgstr ""
+
 msgid "Stop"
 msgstr ""
 
 #, rust-format
 msgid "Stopped before the end, in {target}:"
+msgstr ""
+
+msgid "Stopped"
 msgstr ""
 
 #, rust-format
@@ -6543,6 +6645,9 @@ msgid "Sync Playlists"
 msgstr ""
 
 msgid "Sync folder"
+msgstr ""
+
+msgid "Sync history"
 msgstr ""
 
 msgid "Sync"
@@ -6648,6 +6753,9 @@ msgstr ""
 msgid "The old invite no longer lets anyone in"
 msgstr ""
 
+msgid "The original"
+msgstr ""
+
 #, rust-format
 msgid "The queue has songs that are not on {server}"
 msgstr ""
@@ -6677,6 +6785,9 @@ msgid "The sheet a long press opens. Tap an entry to show or hide it."
 msgstr ""
 
 msgid "The system's limit on watched folders is reached"
+msgstr ""
+
+msgid "The track's own service"
 msgstr ""
 
 msgid "The whole-library analysis waits while the device runs on battery"
@@ -6723,6 +6834,9 @@ msgid "This can be turned off after pairing if you want"
 msgstr ""
 
 msgid "This code is not valid or has expired"
+msgstr ""
+
+msgid "This device cannot run Node.js scripts."
 msgstr ""
 
 msgid "This device is not signed in"
@@ -6825,6 +6939,9 @@ msgid "Time word"
 msgstr ""
 
 msgid "Time"
+msgstr ""
+
+msgid "Timed out"
 msgstr ""
 
 msgid "Timing"
@@ -7011,6 +7128,12 @@ msgstr ""
 msgid "Unknown disc"
 msgstr ""
 
+msgid "Unknown duration"
+msgstr ""
+
+msgid "Unknown"
+msgstr ""
+
 msgid "Unlink"
 msgstr ""
 
@@ -7020,7 +7143,16 @@ msgstr ""
 msgid "Unmuted"
 msgstr ""
 
+msgid "Unpin lyrics"
+msgstr ""
+
+msgid "Unpin"
+msgstr ""
+
 msgid "Unplayed"
+msgstr ""
+
+msgid "Unreachable"
 msgstr ""
 
 #, rust-format
@@ -7159,6 +7291,9 @@ msgstr ""
 
 #, rust-format
 msgid "Version {version} needs a newer Rufin."
+msgstr ""
+
+msgid "Versions"
 msgstr ""
 
 msgid "Via relay"
@@ -7420,6 +7555,9 @@ msgstr ""
 msgid "Your own relay"
 msgstr ""
 
+msgid "Your playback source"
+msgstr ""
+
 msgid "Your playlists"
 msgstr ""
 
@@ -7609,6 +7747,16 @@ msgstr[0] ""
 msgstr[1] ""
 
 #, rust-format
+msgid "{count} change could not be confirmed"
+msgid_plural "{count} changes could not be confirmed"
+msgstr[0] ""
+msgstr[1] ""
+
+#, rust-format
+msgid "{count} changes could not be confirmed"
+msgstr ""
+
+#, rust-format
 msgid "{count} day ago"
 msgid_plural "{count} days ago"
 msgstr[0] ""
@@ -7753,12 +7901,6 @@ msgstr[0] ""
 msgstr[1] ""
 
 #, rust-format
-msgid "{count} song was not found there:"
-msgid_plural "{count} songs were not found there:"
-msgstr[0] ""
-msgstr[1] ""
-
-#, rust-format
 msgid "{count} songs added"
 msgstr ""
 
@@ -7780,10 +7922,6 @@ msgstr ""
 
 #, rust-format
 msgid "{count} songs were already there"
-msgstr ""
-
-#, rust-format
-msgid "{count} songs were not found there:"
 msgstr ""
 
 #, rust-format

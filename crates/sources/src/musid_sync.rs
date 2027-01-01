@@ -7,15 +7,18 @@
 //! crate leaves out, are the services' own requests under the saved session, as VoiceFox makes
 //! them.
 
+mod journal;
+pub use journal::{musid_schedule, musid_sync_due, musid_sync_history};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
+use futures_util::{StreamExt, stream};
 use musid_dli::matcher::{HIGH_CONFIDENCE_SCORE, rank_alternatives};
 use musid_dli::provider::{CollectionProvider, PlaylistProvider, TrackSearch};
 use musid_dli::session::SessionStore;
-use musid_dli::{ProviderRegistry, SearchQuery, StreamQuality, Track, TrackId};
+use musid_dli::{SearchQuery, StreamQuality, Track, TrackId};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
@@ -46,6 +49,10 @@ const COLLECTION_PAGES: u32 = 20;
 /// How many candidates of a search are matched.
 const CANDIDATES: usize = 30;
 
+/// Searches that failed one after another before the run stops asking: a service that fails
+/// three in a row is down, not unlucky.
+const SEARCH_FAILURES_IN_A_ROW: usize = 3;
+
 /// QQ Music keeps an account's liked songs as the folder `dirid` 201, apart from its playlists.
 const QQ_FAVORITES_DIR: &str = "201";
 const QQ_FAVORITES_NAME: &str = "我喜欢";
@@ -59,7 +66,163 @@ const BROWSER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebK
 /// What a search could not place is reported with.
 const NOT_FOUND: &str = "The target service has no match for this song";
 
-static CANCELLED: AtomicBool = AtomicBool::new(false);
+static RUNS: LazyLock<SyncRuns> = LazyLock::new(SyncRuns::default);
+
+#[derive(Default)]
+struct SyncRuns {
+    active: Mutex<Option<Arc<AtomicBool>>>,
+    progress: Mutex<MusidSyncProgress>,
+}
+
+impl SyncRuns {
+    fn start(&self) -> SourceResult<ActiveGuard<'_>> {
+        let mut active = self.active.lock();
+        if active.is_some() {
+            return Err(SourceError::InvalidRequest("A sync is already running"));
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        *active = Some(Arc::clone(&cancelled));
+        Ok(ActiveGuard {
+            runs: self,
+            cancelled,
+        })
+    }
+
+    fn cancel(&self) {
+        if let Some(cancelled) = self.active.lock().as_ref() {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+struct ActiveGuard<'a> {
+    runs: &'a SyncRuns,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for ActiveGuard<'_> {
+    fn drop(&mut self) {
+        let mut active = self.runs.active.lock();
+        *self.runs.progress.lock() = MusidSyncProgress::default();
+        *active = None;
+    }
+}
+
+/// How long a mirror preview stays valid, and how many of them are kept.
+const PREVIEW_TTL: Duration = Duration::from_secs(10 * 60);
+const PREVIEW_CAPACITY: usize = 64;
+
+/// What a mirror preview confirmed: the two collections as they were read and the options the
+/// owner saw. A run compares the collections with it before it writes or removes anything.
+struct MirrorPreview {
+    source_provider_id: String,
+    target_provider_id: String,
+    source_kind: MusidSyncKind,
+    source_id: String,
+    target: MusidSyncTarget,
+    options: MusidSyncOptions,
+    source_account: String,
+    target_account: String,
+    source_ids: HashSet<TrackId>,
+    target_ids: HashSet<TrackId>,
+    removal_ids: Vec<TrackId>,
+    expires: Instant,
+}
+
+static MIRROR_PREVIEWS: LazyLock<Mutex<HashMap<String, MirrorPreview>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+impl MirrorPreview {
+    /// Whether `source` into `target` under `options` is what was previewed.
+    fn is_for(
+        &self,
+        source: &MusidSyncCollection,
+        target: &MusidSyncTarget,
+        options: MusidSyncOptions,
+    ) -> bool {
+        self.source_provider_id == source.provider_id
+            && self.source_kind == source.kind
+            && self.source_id == source.id
+            && self.target_provider_id == target.provider_id()
+            && same_target(&self.target, target)
+            && self.options == options
+    }
+}
+
+fn same_collection(a: &MusidSyncCollection, b: &MusidSyncCollection) -> bool {
+    a.provider_id == b.provider_id && a.kind == b.kind && a.id == b.id
+}
+
+/// The same destination: an existing collection by its identity, or a new playlist by name.
+fn same_target(left: &MusidSyncTarget, right: &MusidSyncTarget) -> bool {
+    match (left, right) {
+        (
+            MusidSyncTarget::Existing { collection: a },
+            MusidSyncTarget::Existing { collection: b },
+        ) => same_collection(a, b),
+        (
+            MusidSyncTarget::NewPlaylist {
+                provider_id: a,
+                name: an,
+            },
+            MusidSyncTarget::NewPlaylist {
+                provider_id: b,
+                name: bn,
+            },
+        ) => a == b && an == bn,
+        _ => false,
+    }
+}
+
+fn issue_preview(preview: MirrorPreview) -> SourceResult<String> {
+    let mut bytes = [0u8; 24];
+    getrandom::fill(&mut bytes).map_err(|error| SourceError::Other(error.to_string()))?;
+    let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let now = Instant::now();
+    let mut previews = MIRROR_PREVIEWS.lock();
+    previews.retain(|_, entry| entry.expires > now);
+    while previews.len() >= PREVIEW_CAPACITY {
+        let Some(oldest) = previews
+            .iter()
+            .min_by_key(|(_, entry)| entry.expires)
+            .map(|(token, _)| token.clone())
+        else {
+            break;
+        };
+        previews.remove(&oldest);
+    }
+    previews.insert(
+        token.clone(),
+        MirrorPreview {
+            expires: now + PREVIEW_TTL,
+            ..preview
+        },
+    );
+    Ok(token)
+}
+
+/// Takes the preview `token` for a mirror of `source` into `target`; a preview works once.
+fn take_preview(
+    token: &str,
+    source: &MusidSyncCollection,
+    target: &MusidSyncTarget,
+    options: MusidSyncOptions,
+    source_account: &str,
+    target_account: &str,
+) -> SourceResult<MirrorPreview> {
+    let stale =
+        || SourceError::InvalidRequest("The preview is no longer valid; preview the mirror again");
+    let mut previews = MIRROR_PREVIEWS.lock();
+    let preview = previews.remove(token).ok_or_else(stale)?;
+    if preview.expires <= Instant::now()
+        || !preview.is_for(source, target, options)
+        || preview.source_account != source_account
+        || preview.target_account != target_account
+    {
+        return Err(stale());
+    }
+    Ok(preview)
+}
 
 /// A playlist of a signed-in account, or the songs it liked.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -100,7 +263,7 @@ impl MusidSyncTarget {
 
     /// Whether it names `collection` itself, which nothing can sync into.
     fn is(&self, collection: &MusidSyncCollection) -> bool {
-        matches!(self, Self::Existing { collection: target } if *target == *collection)
+        matches!(self, Self::Existing { collection: target } if same_collection(target, collection))
     }
 }
 
@@ -146,6 +309,16 @@ pub struct MusidSyncPlan {
     pub removals: u32,
     #[serde(default)]
     pub already_present: u32,
+    /// A mirror's confirmation: the run only removes what this preview saw, and only while
+    /// the collections are as they were when it was made. Every other plan leaves it empty.
+    #[serde(default)]
+    pub preview_token: Option<String>,
+    #[serde(default)]
+    pub to_add: Vec<String>,
+    #[serde(default)]
+    pub to_remove: Vec<String>,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
 }
 
 /// One song a sync could not place on the target service.
@@ -170,10 +343,18 @@ pub struct MusidSyncReport {
     pub failed: Vec<MusidSyncFailure>,
     /// The sync was stopped before its end; what it had written by then stays written.
     pub cancelled: bool,
+    /// What ended the sync before its end, when a request failed. Counting stops there; what
+    /// was confirmed before it stays counted.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Writes that were sent but whose outcome the service did not confirm. They may or may
+    /// not have taken effect.
+    #[serde(default)]
+    pub unconfirmed: u32,
 }
 
 /// Where the sync that runs is.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct MusidSyncProgress {
     /// How many of the songs to add have been placed on the target service, and how many there are.
@@ -184,20 +365,19 @@ pub struct MusidSyncProgress {
     pub to_write: u32,
 }
 
-static PROGRESS: Mutex<MusidSyncProgress> = Mutex::new(MusidSyncProgress {
-    placed: 0,
-    to_place: 0,
-    written: 0,
-    to_write: 0,
-});
-
 /// Where the sync that runs is, for whoever shows it.
 pub fn musid_sync_progress() -> MusidSyncProgress {
-    *PROGRESS.lock()
+    *RUNS.progress.lock()
 }
 
-fn show_progress(placed: usize, to_place: usize, written: usize, to_write: usize) {
-    *PROGRESS.lock() = MusidSyncProgress {
+fn show_progress(
+    progress: &Mutex<MusidSyncProgress>,
+    placed: usize,
+    to_place: usize,
+    written: usize,
+    to_write: usize,
+) {
+    *progress.lock() = MusidSyncProgress {
         placed: placed as u32,
         to_place: to_place as u32,
         written: written as u32,
@@ -207,15 +387,7 @@ fn show_progress(placed: usize, to_place: usize, written: usize, to_write: usize
 
 /// Stops the sync that is running, if one is.
 pub fn musid_sync_cancel() {
-    CANCELLED.store(true, Ordering::SeqCst);
-}
-
-fn check_cancelled() -> SourceResult<()> {
-    if CANCELLED.load(Ordering::SeqCst) {
-        Err(SourceError::Cancelled)
-    } else {
-        Ok(())
-    }
+    RUNS.cancel();
 }
 
 /// The services a sync can write to, each with a saved, unexpired session.
@@ -240,7 +412,18 @@ pub async fn musid_sync_collections(provider_id: &str) -> SourceResult<Vec<Musid
 }
 
 /// What syncing `source` into `target` would do: one plan, or two when the sync goes both ways.
+/// A mirror goes one way only and its plan carries the preview token the run needs.
 pub async fn musid_sync_plan(
+    source: MusidSyncCollection,
+    target: MusidSyncTarget,
+    options: MusidSyncOptions,
+) -> SourceResult<Vec<MusidSyncPlan>> {
+    let services = sync_services();
+    sync_plan_with(&services, source, target, options).await
+}
+
+async fn sync_plan_with(
+    backend: &dyn SyncBackend,
     source: MusidSyncCollection,
     target: MusidSyncTarget,
     options: MusidSyncOptions,
@@ -251,14 +434,25 @@ pub async fn musid_sync_plan(
             "A collection cannot be synced into itself",
         ));
     }
-    let services = sync_services();
+    // Each direction of a mirror computes its removals from the collections as they were
+    // before anything is written; the two would disagree after the first wrote.
+    if options.policy == MusidSyncPolicy::Mirror
+        && options.direction == MusidSyncDirection::Bidirectional
+    {
+        return Err(SourceError::InvalidRequest(
+            "A mirror goes one way only; choose one direction",
+        ));
+    }
+    let source_account = backend.account(&source.provider_id);
+    let target_account = backend.account(target.provider_id());
     let mut plans = vec![
-        plan_of(
-            services.service(&source.provider_id)?.as_ref(),
-            services.service(target.provider_id())?.as_ref(),
+        plan_one(
+            backend,
             &source,
             &target,
-            options.policy,
+            options,
+            &source_account,
+            &target_account,
         )
         .await?,
     ];
@@ -269,14 +463,15 @@ pub async fn musid_sync_plan(
             ));
         };
         plans.push(
-            plan_of(
-                services.service(&back.provider_id)?.as_ref(),
-                services.service(&source.provider_id)?.as_ref(),
+            plan_one(
+                backend,
                 back,
                 &MusidSyncTarget::Existing {
                     collection: source.clone(),
                 },
-                options.policy,
+                options,
+                &target_account,
+                &source_account,
             )
             .await?,
         );
@@ -284,25 +479,115 @@ pub async fn musid_sync_plan(
     Ok(plans)
 }
 
+async fn plan_one(
+    backend: &dyn SyncBackend,
+    source: &MusidSyncCollection,
+    target: &MusidSyncTarget,
+    options: MusidSyncOptions,
+    source_account: &str,
+    target_account: &str,
+) -> SourceResult<MusidSyncPlan> {
+    let from = backend.service(&source.provider_id)?;
+    let to = backend.service(target.provider_id())?;
+    let planned = plan_of(from.as_ref(), to.as_ref(), source, target, options.policy).await?;
+    let mut plan = planned.plan;
+    if options.policy == MusidSyncPolicy::Mirror {
+        plan.preview_token = Some(issue_preview(MirrorPreview {
+            source_provider_id: source.provider_id.clone(),
+            target_provider_id: target.provider_id().to_owned(),
+            source_kind: source.kind,
+            source_id: source.id.clone(),
+            target: target.clone(),
+            options,
+            source_account: source_account.to_owned(),
+            target_account: target_account.to_owned(),
+            source_ids: planned.source_ids,
+            target_ids: planned.target_ids,
+            removal_ids: planned.removal_ids,
+            expires: Instant::now(),
+        })?);
+    }
+    Ok(plan)
+}
+
 /// Does what `plans` say, each after reading its two collections again. A stopped sync ends
-/// the run: the reports tell what each had written.
+/// the run: the reports tell what each had written. A failed request also ends it, and its
+/// report says what failed and what was confirmed before.
 pub async fn musid_sync_run(
     plans: Vec<MusidSyncPlan>,
     options: MusidSyncOptions,
 ) -> SourceResult<Vec<MusidSyncReport>> {
-    crate::offline::check()?;
-    CANCELLED.store(false, Ordering::SeqCst);
     let services = sync_services();
-    let cancelled = || CANCELLED.load(Ordering::SeqCst);
+    let reports = sync_run_with(&services, plans, options).await?;
+    journal::record(&reports);
+    Ok(reports)
+}
+
+async fn sync_run_with(
+    backend: &dyn SyncBackend,
+    plans: Vec<MusidSyncPlan>,
+    options: MusidSyncOptions,
+) -> SourceResult<Vec<MusidSyncReport>> {
+    crate::offline::check()?;
+    if plans.is_empty()
+        || plans.len() > 2
+        || (options.policy == MusidSyncPolicy::Mirror
+            && (plans.len() != 1 || options.direction == MusidSyncDirection::Bidirectional))
+    {
+        return Err(SourceError::InvalidRequest(
+            "Invalid sync directions or plan count",
+        ));
+    }
+    if plans.iter().any(|plan| plan.target.is(&plan.source)) {
+        return Err(SourceError::InvalidRequest(
+            "A collection cannot be synced into itself",
+        ));
+    }
+    let active = RUNS.start()?;
+    let cancelled = || active.cancelled.load(Ordering::Relaxed);
     let mut reports = Vec::with_capacity(plans.len());
     for plan in plans {
+        let mirror = if options.policy == MusidSyncPolicy::Mirror {
+            let token = plan.preview_token.as_deref().ok_or_else(|| {
+                SourceError::InvalidRequest(
+                    "A mirror needs a preview: preview it again before running it",
+                )
+            })?;
+            let source_account = backend.account(&plan.source.provider_id);
+            let target_account = backend.account(plan.target.provider_id());
+            Some(take_preview(
+                token,
+                &plan.source,
+                &plan.target,
+                options,
+                &source_account,
+                &target_account,
+            )?)
+        } else {
+            None
+        };
+        let (from, to) = match backend.service(&plan.source.provider_id).and_then(|from| {
+            backend
+                .service(plan.target.provider_id())
+                .map(|to| (from, to))
+        }) {
+            Ok(services) => services,
+            Err(error) => {
+                reports.push(MusidSyncReport {
+                    error: Some(error.to_string()),
+                    ..header(&plan.source, &plan.target)
+                });
+                break;
+            }
+        };
         let report = match run_plan(
-            services.service(&plan.source.provider_id)?.as_ref(),
-            services.service(plan.target.provider_id())?.as_ref(),
+            from.as_ref(),
+            to.as_ref(),
             &plan.source,
             &plan.target,
             options.policy,
             &cancelled,
+            (mirror.as_ref(), &active.runs.progress),
         )
         .await
         {
@@ -313,9 +598,15 @@ pub async fn musid_sync_run(
                 cancelled: true,
                 ..header(&plan.source, &plan.target)
             },
-            Err(error) => return Err(error),
+            Err(error) => {
+                reports.push(MusidSyncReport {
+                    error: Some(error.to_string()),
+                    ..header(&plan.source, &plan.target)
+                });
+                break;
+            }
         };
-        let stopped = report.cancelled;
+        let stopped = report.cancelled || report.error.is_some();
         reports.push(report);
         if stopped {
             break;
@@ -341,16 +632,69 @@ fn header(source: &MusidSyncCollection, target: &MusidSyncTarget) -> MusidSyncRe
 #[async_trait::async_trait]
 trait Service: Send + Sync {
     async fn collections(&self) -> SourceResult<Vec<MusidSyncCollection>>;
-    async fn songs(&self, collection: &MusidSyncCollection) -> SourceResult<Vec<Track>>;
+    /// The songs of `collection`, and whether the service confirmed the whole list was read.
+    async fn songs(&self, collection: &MusidSyncCollection) -> SourceResult<Snapshot>;
     async fn create_playlist(&self, name: &str) -> SourceResult<MusidSyncCollection>;
-    async fn add(&self, collection: &MusidSyncCollection, songs: &[Track]) -> SourceResult<usize>;
+    async fn add(
+        &self,
+        collection: &MusidSyncCollection,
+        songs: &[Track],
+        cancelled: &CancelFlag<'_>,
+    ) -> SourceResult<WriteResult>;
     async fn remove(
         &self,
         collection: &MusidSyncCollection,
         songs: &[Track],
-    ) -> SourceResult<usize>;
+        cancelled: &CancelFlag<'_>,
+    ) -> SourceResult<WriteResult>;
+    async fn validate_removals(
+        &self,
+        _collection: &MusidSyncCollection,
+        _songs: &[Track],
+    ) -> SourceResult<()> {
+        Ok(())
+    }
     /// The songs a search for `song` finds on this service.
     async fn find(&self, song: &Track) -> SourceResult<Vec<Track>>;
+}
+
+/// Tells a write whether the owner stopped the sync.
+type CancelFlag<'a> = dyn Fn() -> bool + Send + Sync + 'a;
+
+/// The songs of a collection, and whether none is missing.
+#[derive(Clone, Debug, Default)]
+struct Snapshot {
+    songs: Vec<Track>,
+    complete: bool,
+}
+
+/// What writing to one service did.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct WriteResult {
+    /// Songs the service confirmed as written.
+    confirmed: usize,
+    /// Songs whose write was sent and whose outcome the service did not confirm.
+    unconfirmed: usize,
+    /// The owner stopped the sync before the next song was sent.
+    cancelled: bool,
+    /// Songs the service refused, by their index in the batch, with the reason.
+    failed: Vec<(usize, String)>,
+    /// What ended the batch; songs neither confirmed nor listed in `failed` were not sent.
+    error: Option<String>,
+}
+
+/// Where a sync's services come from, and who is signed in to each.
+trait SyncBackend: Send + Sync {
+    fn service(&self, provider_id: &str) -> SourceResult<Arc<dyn Service>>;
+    fn account(&self, provider_id: &str) -> String;
+}
+
+/// What a plan computed, with the snapshots a mirror preview is bound to.
+struct Planned {
+    plan: MusidSyncPlan,
+    source_ids: HashSet<TrackId>,
+    target_ids: HashSet<TrackId>,
+    removal_ids: Vec<TrackId>,
 }
 
 async fn plan_of(
@@ -359,23 +703,54 @@ async fn plan_of(
     source: &MusidSyncCollection,
     target: &MusidSyncTarget,
     policy: MusidSyncPolicy,
-) -> SourceResult<MusidSyncPlan> {
-    let source_songs = from.songs(source).await?;
+) -> SourceResult<Planned> {
+    let source_snapshot = from.songs(source).await?;
+    if policy == MusidSyncPolicy::Mirror && !source_snapshot.complete {
+        return Err(SourceError::InvalidRequest(
+            "The source collection could not be read completely, so a mirror would remove the wrong songs"
+                .into(),
+        ));
+    }
     let target_songs = match target {
-        MusidSyncTarget::Existing { collection } => to.songs(collection).await?,
+        MusidSyncTarget::Existing { collection } => {
+            let snapshot = to.songs(collection).await?;
+            if policy == MusidSyncPolicy::Mirror && !snapshot.complete {
+                return Err(SourceError::InvalidRequest(
+                    "The target collection was not read completely",
+                ));
+            }
+            snapshot.songs
+        }
         MusidSyncTarget::NewPlaylist { .. } => Vec::new(),
     };
     let difference = difference(
-        &source_songs,
+        &source_snapshot.songs,
         &target_songs,
         policy == MusidSyncPolicy::Mirror,
     );
-    Ok(MusidSyncPlan {
-        source: source.clone(),
-        target: target.clone(),
-        additions: difference.additions.len() as u32,
-        removals: difference.removals.len() as u32,
-        already_present: difference.present as u32,
+    Ok(Planned {
+        plan: MusidSyncPlan {
+            source: source.clone(),
+            target: target.clone(),
+            additions: difference.additions.len() as u32,
+            removals: difference.removals.len() as u32,
+            already_present: difference.present as u32,
+            preview_token: None,
+            to_add: difference.additions.iter().map(describe).collect(),
+            to_remove: difference.removals.iter().map(describe).collect(),
+            conflicts: difference.conflicts.clone(),
+        },
+        removal_ids: difference
+            .removals
+            .iter()
+            .map(|song| song.id.clone())
+            .collect(),
+        source_ids: source_snapshot
+            .songs
+            .iter()
+            .map(|song| song.id.clone())
+            .collect(),
+        target_ids: target_songs.iter().map(|song| song.id.clone()).collect(),
     })
 }
 
@@ -385,79 +760,299 @@ async fn run_plan(
     source: &MusidSyncCollection,
     target: &MusidSyncTarget,
     policy: MusidSyncPolicy,
-    cancelled: &(dyn Fn() -> bool + Send + Sync),
+    cancelled: &CancelFlag<'_>,
+    (mirror, progress): (Option<&MirrorPreview>, &Mutex<MusidSyncProgress>),
 ) -> SourceResult<MusidSyncReport> {
-    // The report names its target from the start: a sync stopped before its end still says
-    // where it was going.
     let mut report = header(source, target);
-    let source_songs = from.songs(source).await?;
-    let (mut collection, target_songs) = match target {
-        MusidSyncTarget::Existing { collection } => {
-            (Some(collection.clone()), to.songs(collection).await?)
-        }
-        MusidSyncTarget::NewPlaylist { .. } => (None, Vec::new()),
+    if policy == MusidSyncPolicy::Mirror && mirror.is_none() {
+        return Err(SourceError::InvalidRequest(
+            "A mirror needs a preview: preview it again before running it",
+        ));
+    }
+    let source_snapshot = from.songs(source).await?;
+    if cancelled() {
+        report.cancelled = true;
+        return Ok(report);
+    }
+    let collection = match target {
+        MusidSyncTarget::Existing { collection } => Some(collection.clone()),
+        MusidSyncTarget::NewPlaylist { .. } => None,
     };
+    let target_songs = match &collection {
+        Some(collection) => {
+            let snapshot = to.songs(collection).await?;
+            if cancelled() {
+                report.cancelled = true;
+                return Ok(report);
+            }
+            if mirror.is_some() && !snapshot.complete {
+                return Err(SourceError::InvalidRequest(
+                    "The target collection was not read completely",
+                ));
+            }
+            snapshot.songs
+        }
+        None => Vec::new(),
+    };
+    if let Some(preview) = mirror {
+        if !source_snapshot.complete {
+            return Err(SourceError::InvalidRequest(
+                "The source collection could not be read completely, so nothing was removed",
+            ));
+        }
+        let source_ids: HashSet<TrackId> = source_snapshot
+            .songs
+            .iter()
+            .map(|song| song.id.clone())
+            .collect();
+        let target_ids: HashSet<TrackId> =
+            target_songs.iter().map(|song| song.id.clone()).collect();
+        if source_ids != preview.source_ids || target_ids != preview.target_ids {
+            return Err(SourceError::InvalidRequest(
+                "The collections changed since the preview; preview the mirror again",
+            ));
+        }
+    }
+    let mut collection = collection;
     let difference = difference(
-        &source_songs,
+        &source_snapshot.songs,
         &target_songs,
         policy == MusidSyncPolicy::Mirror,
     );
+    if let Some(preview) = mirror {
+        if !difference
+            .removals
+            .iter()
+            .map(|song| &song.id)
+            .eq(preview.removal_ids.iter())
+        {
+            return Err(SourceError::InvalidRequest(
+                "The songs to remove changed; preview the mirror again",
+            ));
+        }
+        if let Some(collection) = &collection {
+            to.validate_removals(collection, &difference.removals)
+                .await?;
+        }
+    }
     report.already_present = difference.present as u32;
+    if mirror.is_some() && !difference.conflicts.is_empty() {
+        report.error = Some("Review conflicting recordings before mirroring".into());
+        return Ok(report);
+    }
     // Every song is placed before any is written: one the search cannot place is reported.
     let mut resolved = Vec::with_capacity(difference.additions.len());
-    show_progress(0, difference.additions.len(), 0, 0);
-    for (placed, song) in difference.additions.iter().enumerate() {
+    show_progress(progress, 0, difference.additions.len(), 0, 0);
+    // Preserve playlist order and limit the number of requests in flight.
+    let mut reserved: HashSet<_> = target_songs.iter().map(|s| s.id.clone()).collect();
+    let requests = difference
+        .additions
+        .iter()
+        .enumerate()
+        .map(|(placed, song)| async move { (placed, song, to.find(song).await) })
+        .collect::<Vec<_>>();
+    let mut pending = stream::iter(requests).buffered(3);
+    let mut failures_in_a_row = 0usize;
+    loop {
         if cancelled() {
             report.cancelled = true;
             return Ok(report);
         }
-        let candidates = to.find(song).await?;
-        match best_match(song, &candidates, &HashSet::new()) {
-            Some(index) => resolved.push(candidates[index].clone()),
+        let next = tokio::select! {
+            next = pending.next() => next,
+            () = tokio::time::sleep(Duration::from_millis(200)) => continue,
+        };
+        let Some((placed, song, result)) = next else {
+            break;
+        };
+        let candidates = match result {
+            Ok(candidates) => candidates,
+            Err(error) => {
+                // One song's search failing is that song's failure; what was placed is still
+                // written. A service that fails several searches in a row is down, and is asked
+                // no further.
+                failures_in_a_row += 1;
+                if failures_in_a_row >= SEARCH_FAILURES_IN_A_ROW {
+                    report.error = Some(error.to_string());
+                    return Ok(report);
+                }
+                report.failed.push(MusidSyncFailure {
+                    title: song.title.clone(),
+                    artist: song.artists.join(" / "),
+                    reason: error.to_string(),
+                });
+                show_progress(progress, placed + 1, difference.additions.len(), 0, 0);
+                continue;
+            }
+        };
+        failures_in_a_row = 0;
+        let taken = candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| reserved.contains(&t.id).then_some(i))
+            .collect();
+        match best_match(song, &candidates, &taken) {
+            Some(index) => {
+                reserved.insert(candidates[index].id.clone());
+                resolved.push(candidates[index].clone());
+            }
             None => report.failed.push(MusidSyncFailure {
                 title: song.title.clone(),
                 artist: song.artists.join(" / "),
                 reason: NOT_FOUND.into(),
             }),
         }
-        show_progress(placed + 1, difference.additions.len(), 0, 0);
+        show_progress(progress, placed + 1, difference.additions.len(), 0, 0);
     }
+    drop(pending);
     if collection.is_none() && !resolved.is_empty() {
         let MusidSyncTarget::NewPlaylist { name, .. } = target else {
             unreachable!("only a new playlist has no collection yet")
         };
-        collection = Some(to.create_playlist(name).await?);
+        if cancelled() {
+            report.cancelled = true;
+            return Ok(report);
+        }
+        collection = match to.create_playlist(name).await {
+            Ok(created) => Some(created),
+            Err(error) => {
+                report.error = Some(error.to_string());
+                return Ok(report);
+            }
+        };
     }
     let Some(collection) = collection.as_ref() else {
         return Ok(report);
     };
     show_progress(
-        resolved.len(),
+        progress,
+        difference.additions.len(),
         difference.additions.len(),
         0,
         resolved.len(),
     );
+    let mut wrote_all = resolved.len() == difference.additions.len();
     for batch in resolved.chunks(WRITE_BATCH) {
         if cancelled() {
             report.cancelled = true;
             return Ok(report);
         }
-        report.added += to.add(collection, batch).await? as u32;
+        let result = match to.add(collection, batch, cancelled).await {
+            Ok(result) => result,
+            Err(error) => {
+                report.error = Some(error.to_string());
+                return Ok(report);
+            }
+        };
+        let result = reconcile_write(to, collection, batch, true, result, cancelled).await;
+        record_write(&mut report, batch, &result, true);
+        if result.cancelled {
+            report.cancelled = true;
+            return Ok(report);
+        }
+        if let Some(error) = result.error {
+            report.error = Some(error);
+            return Ok(report);
+        }
+        if result.confirmed != batch.len() || !result.failed.is_empty() || result.unconfirmed > 0 {
+            wrote_all = false;
+        }
         show_progress(
-            resolved.len(),
+            progress,
+            difference.additions.len(),
             difference.additions.len(),
             report.added as usize,
             resolved.len(),
         );
     }
-    if !difference.removals.is_empty() {
+    if difference.removals.is_empty() {
+        return Ok(report);
+    }
+    // A mirror removes only after every addition was confirmed: a song whose addition is
+    // unconfirmed or failed must not be replaced by a removal of what the target holds.
+    if !wrote_all || report.error.is_some() {
+        report.error =
+            Some("The mirror removed nothing because not every song could be added".into());
+        return Ok(report);
+    }
+    for batch in difference.removals.chunks(WRITE_BATCH) {
         if cancelled() {
             report.cancelled = true;
             return Ok(report);
         }
-        report.removed += to.remove(collection, &difference.removals).await? as u32;
+        let result = match to.remove(collection, batch, cancelled).await {
+            Ok(result) => result,
+            Err(error) => {
+                report.error = Some(error.to_string());
+                return Ok(report);
+            }
+        };
+        let result = reconcile_write(to, collection, batch, false, result, cancelled).await;
+        record_write(&mut report, batch, &result, false);
+        if result.cancelled {
+            report.cancelled = true;
+            return Ok(report);
+        }
+        if let Some(error) = result.error {
+            report.error = Some(error);
+            return Ok(report);
+        }
     }
     Ok(report)
+}
+
+// Services either send the entire batch or stop at the first lost response.
+// Never replay an ambiguous write. Reconcile only explicit IDs on a complete read.
+async fn reconcile_write(
+    to: &dyn Service,
+    collection: &MusidSyncCollection,
+    batch: &[Track],
+    adding: bool,
+    mut result: WriteResult,
+    cancelled: &CancelFlag<'_>,
+) -> WriteResult {
+    if result.unconfirmed == 0 || result.cancelled || cancelled() {
+        return result;
+    }
+    let sent = result.confirmed + result.failed.len() + result.unconfirmed;
+    if sent > batch.len() || !result.failed.is_empty() {
+        return result;
+    }
+    if let Ok(snapshot) = to.songs(collection).await
+        && snapshot.complete
+        && !cancelled()
+    {
+        let ids: HashSet<_> = snapshot.songs.iter().map(|t| &t.id).collect();
+        let checked = batch[result.confirmed..sent]
+            .iter()
+            .filter(|t| ids.contains(&t.id) == adding)
+            .count();
+        result.unconfirmed -= checked;
+        result.confirmed += checked;
+        if result.confirmed == batch.len() {
+            result.error = None;
+        }
+    }
+    result
+}
+
+/// Adds what one write confirmed, failed or left unknown to `report`.
+fn record_write(report: &mut MusidSyncReport, songs: &[Track], result: &WriteResult, adding: bool) {
+    if adding {
+        report.added += result.confirmed as u32;
+    } else {
+        report.removed += result.confirmed as u32;
+    }
+    report.unconfirmed += result.unconfirmed as u32;
+    for (index, reason) in &result.failed {
+        if let Some(song) = songs.get(*index) {
+            report.failed.push(MusidSyncFailure {
+                title: song.title.clone(),
+                artist: song.artists.join(" / "),
+                reason: reason.clone(),
+            });
+        }
+    }
 }
 
 /// What `target` lacks of `source`, and, for a mirror, what it holds beyond it.
@@ -465,6 +1060,7 @@ struct Difference {
     additions: Vec<Track>,
     removals: Vec<Track>,
     present: usize,
+    conflicts: Vec<String>,
 }
 
 /// A song is matched to the target's song that is the same recording: the same id, then the same
@@ -481,11 +1077,9 @@ fn difference(source: &[Track], target: &[Track], mirror: bool) -> Difference {
         }
         by_key.entry(exact_key(song)).or_default().push(index);
     }
-    let unused = |used: &HashSet<usize>, indices: &[usize]| {
-        indices.iter().copied().find(|index| !used.contains(index))
-    };
     let mut used = HashSet::new();
     let mut additions = Vec::new();
+    let mut missing = Vec::new();
     let mut present = 0usize;
     let mut seen = HashSet::new();
     for song in source {
@@ -497,16 +1091,15 @@ fn difference(source: &[Track], target: &[Track], mirror: bool) -> Difference {
             .get(&song.id)
             .copied()
             .filter(|index| !used.contains(index));
+        let exact = by_key.get(&exact_key(song));
+        let compatible =
+            |index: &usize| !used.contains(index) && compatible_recording(song, &target[*index]);
         let same_isrc = || {
             isrc_of(song)
-                .and_then(|isrc| by_isrc.get(&isrc))
-                .and_then(|indices| unused(&used, indices))
+                .and_then(|id| by_isrc.get(&id))
+                .and_then(|indices| indices.iter().copied().find(compatible))
         };
-        let same_key = || {
-            by_key
-                .get(&exact_key(song))
-                .and_then(|indices| unused(&used, indices))
-        };
+        let same_key = || exact.and_then(|indices| indices.iter().copied().find(compatible));
         let found = same_id
             .or_else(same_isrc)
             .or_else(same_key)
@@ -516,15 +1109,45 @@ fn difference(source: &[Track], target: &[Track], mirror: bool) -> Difference {
                 used.insert(index);
                 present += 1;
             }
-            None => additions.push(song.clone()),
+            None => {
+                additions.push(song.clone());
+                missing.push(song);
+            }
         }
     }
-    let removals = mirror
+    // The target's song of the same title and artists that no source song took, and that is
+    // another recording: another length, another recording id, a version of it, or one whose
+    // length is not known to tell. Which one is meant is for the person to decide. Only a song
+    // nothing was matched to counts, so two versions of one song in the source are not a
+    // conflict with the target's one.
+    let mut conflicts = Vec::new();
+    for song in missing {
+        let key = title_artists_key(song);
+        let another_recording = |other: &Track| {
+            !compatible_recording(song, other)
+                || rank_alternatives(song, std::slice::from_ref(other), 0)
+                    .first()
+                    .is_some_and(|matched| {
+                        matched.flags.version_token_mismatch || matched.flags.duration_unknown
+                    })
+        };
+        if let Some(other) = target
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !used.contains(index))
+            .map(|(_, other)| other)
+            .find(|other| title_artists_key(other) == key && another_recording(other))
+        {
+            conflicts.push(format!("{} ↔ {}", describe(song), describe(other)));
+        }
+    }
+    let held = used.iter().map(|&i| &target[i].id).collect::<HashSet<_>>();
+    let removals = (mirror && conflicts.is_empty())
         .then(|| {
             target
                 .iter()
                 .enumerate()
-                .filter(|(index, _)| !used.contains(index))
+                .filter(|(index, song)| !used.contains(index) && !held.contains(&song.id))
                 .map(|(_, song)| song.clone())
                 .collect()
         })
@@ -533,25 +1156,60 @@ fn difference(source: &[Track], target: &[Track], mirror: bool) -> Difference {
         additions,
         removals,
         present,
+        conflicts,
     }
 }
 
 /// The song in `candidates` that is `song` on another service.
 fn best_match(song: &Track, candidates: &[Track], used: &HashSet<usize>) -> Option<usize> {
-    let same_id = candidates
-        .iter()
-        .position(|candidate| candidate.id == song.id)
-        .filter(|index| !used.contains(index));
-    let same_isrc = || {
-        let isrc = isrc_of(song)?;
+    let locate = |test: &dyn Fn(&Track) -> bool| {
         candidates
             .iter()
-            .position(|candidate| isrc_of(candidate).is_some_and(|other| other == isrc))
+            .enumerate()
+            .position(|(i, other)| !used.contains(&i) && test(other))
     };
-    same_id
-        .or_else(same_isrc)
+    locate(&|other| other.id == song.id)
+        .or_else(|| {
+            isrc_of(song).and_then(|id| {
+                locate(&|other| {
+                    isrc_of(other).as_ref() == Some(&id) && compatible_recording(song, other)
+                })
+            })
+        })
+        .or_else(|| {
+            locate(&|other| {
+                exact_key(other) == exact_key(song) && compatible_recording(song, other)
+            })
+        })
         .or_else(|| scored(song, candidates, used))
-        .filter(|index| !used.contains(index))
+}
+
+fn describe(track: &Track) -> String {
+    let duration = track
+        .duration
+        .map(|d| format!("{}:{:02}", d.as_secs() / 60, d.as_secs() % 60))
+        .unwrap_or_default();
+    format!(
+        "{} · {} · {} · {}",
+        track.title,
+        track.artists.join(" / "),
+        track.album.as_deref().unwrap_or_default(),
+        duration
+    )
+}
+
+pub(crate) fn compatible_recording(a: &Track, b: &Track) -> bool {
+    if let (Some(a), Some(b)) = (isrc_of(a), isrc_of(b))
+        && a != b
+    {
+        return false;
+    }
+    if let (Some(a), Some(b)) = (a.duration, b.duration)
+        && a.abs_diff(b) > Duration::from_secs(8)
+    {
+        return false;
+    }
+    true
 }
 
 /// The best match the scorer trusts: [`HIGH_CONFIDENCE_SCORE`] at least, and no version of the
@@ -559,13 +1217,15 @@ fn best_match(song: &Track, candidates: &[Track], used: &HashSet<usize>) -> Opti
 fn scored(song: &Track, candidates: &[Track], used: &HashSet<usize>) -> Option<usize> {
     rank_alternatives(song, candidates, HIGH_CONFIDENCE_SCORE)
         .into_iter()
-        .find(|matched| !matched.flags.version_token_mismatch)
-        .and_then(|matched| {
+        .filter(|matched| {
+            !matched.flags.version_token_mismatch && compatible_recording(song, &matched.track)
+        })
+        .find_map(|matched| {
             candidates
                 .iter()
-                .position(|candidate| candidate.id == matched.track.id)
+                .enumerate()
+                .position(|(i, candidate)| !used.contains(&i) && candidate.id == matched.track.id)
         })
-        .filter(|index| !used.contains(index))
 }
 
 fn isrc_of(song: &Track) -> Option<String> {
@@ -578,13 +1238,20 @@ fn isrc_of(song: &Track) -> Option<String> {
 
 /// Title, artists in order of name, and album without case or spacing, for an exact comparison.
 fn exact_key(song: &Track) -> (String, String, String) {
-    let mut artists = song.artists.clone();
-    artists.sort();
+    let (title, artists) = title_artists_key(song);
     (
-        fold(&song.title),
-        fold(&artists.join("\u{1}")),
+        title,
+        artists,
         song.album.as_deref().map(fold).unwrap_or_default(),
     )
+}
+
+/// Title and artists in order of name without case or spacing: what [`exact_key`] compares
+/// without the album, so a song is found again on another release.
+fn title_artists_key(song: &Track) -> (String, String) {
+    let mut artists = song.artists.clone();
+    artists.sort();
+    (fold(&song.title), fold(&artists.join("\u{1}")))
 }
 
 fn fold(text: &str) -> String {
@@ -596,43 +1263,63 @@ fn fold(text: &str) -> String {
 
 struct Services {
     sessions: SessionStore,
-    registry: Arc<ProviderRegistry>,
 }
 
-impl Services {
-    fn service(&self, provider_id: &str) -> SourceResult<Box<dyn Service>> {
-        let unsupported = || SourceError::InvalidRequest("This service cannot sync");
-        let collections = || self.registry.collection_provider(provider_id).cloned();
-        let search = || self.registry.search_provider(provider_id).cloned();
+impl SyncBackend for Services {
+    fn service(&self, provider_id: &str) -> SourceResult<Arc<dyn Service>> {
+        cookies_of(&self.sessions, provider_id)?;
         match provider_id {
-            NETEASE => Ok(Box::new(NeteaseSync {
-                collections: collections().ok_or_else(unsupported)?,
-                search: search().ok_or_else(unsupported)?,
-                sessions: self.sessions.clone(),
-                http: http(),
-            })),
-            QQMUSIC => Ok(Box::new(QqMusicSync {
-                playlists: self
-                    .registry
-                    .playlist_provider(provider_id)
-                    .cloned()
-                    .ok_or_else(unsupported)?,
-                collections: collections().ok_or_else(unsupported)?,
-                search: search().ok_or_else(unsupported)?,
-                sessions: self.sessions.clone(),
-                http: http(),
-            })),
+            NETEASE => {
+                let provider = Arc::new(
+                    musid_dli::source_netease::NeteaseProvider::new()
+                        .with_session_store(self.sessions.clone()),
+                );
+                Ok(Arc::new(NeteaseSync {
+                    collections: provider.clone(),
+                    search: provider,
+                    sessions: self.sessions.clone(),
+                    http: http(),
+                }))
+            }
+            QQMUSIC => {
+                let provider = Arc::new(
+                    musid_dli::source_qqmusic::QqMusicProvider::new()
+                        .with_session_store(self.sessions.clone()),
+                );
+                Ok(Arc::new(QqMusicSync {
+                    playlists: provider.clone(),
+                    search: provider,
+                    sessions: self.sessions.clone(),
+                    http: http(),
+                    created: Mutex::new(HashMap::new()),
+                }))
+            }
             _ => Err(SourceError::InvalidRequest("This service cannot sync")),
         }
+    }
+
+    fn account(&self, provider_id: &str) -> String {
+        let Some(session) = self.sessions.get(provider_id) else {
+            return String::new();
+        };
+        // Bind previews to the account and its credentials without retaining a copy of them.
+        serde_json::to_vec(&session)
+            .ok()
+            .map_or_else(String::new, |bytes| {
+                blake3::hash(&bytes).to_hex().to_string()
+            })
     }
 }
 
 fn sync_services() -> Services {
     let runtime = sync_runtime();
-    Services {
-        sessions: runtime.sessions,
-        registry: runtime.registry,
+    let sessions = SessionStore::default();
+    for id in SYNC_PROVIDERS {
+        if let Some(session) = runtime.sessions.get(id) {
+            let _ = sessions.set(id, session);
+        }
     }
+    Services { sessions }
 }
 
 fn http() -> reqwest::Client {
@@ -683,7 +1370,11 @@ fn refused(answer: &Value, what: &str) -> SourceError {
 
 /// The JSON of an answer, which some QQ Music endpoints wrap in a callback.
 async fn answer(response: reqwest::Response) -> SourceResult<Value> {
+    let response = response.error_for_status().map_err(network)?;
     let status = response.status();
+    if !status.is_success() {
+        return Err(SourceError::Network(format!("HTTP {status}")));
+    }
     let text = response.text().await.map_err(network)?;
     serde_json::from_str(unpadded(&text))
         .map_err(|error| SourceError::Network(format!("HTTP {status}: {error}")))
@@ -715,6 +1406,32 @@ async fn whole(collections: &Arc<dyn CollectionProvider>, id: &str) -> SourceRes
 /// The songs a search for `song` finds: by title and artists, and by title alone when that finds
 /// nothing; each once, at most [`CANDIDATES`]. A search the service answers with nothing is one
 /// that finds nothing; any other failure is the sync's.
+// Short-lived per-provider cache only for strong matches. No URLs are persisted.
+type MatchCache = HashMap<(String, TrackId), (Instant, Track)>;
+static MATCHES: LazyLock<Mutex<MatchCache>> = LazyLock::new(Mutex::default);
+pub(crate) fn clear_matches() {
+    MATCHES.lock().clear();
+}
+
+async fn cached_candidates(search: &dyn TrackSearch, song: &Track) -> SourceResult<Vec<Track>> {
+    let key = (search.id().to_owned(), song.id.clone());
+    if let Some((at, candidate)) = MATCHES.lock().get(&key)
+        && at.elapsed() < Duration::from_secs(1200)
+        && best_match(song, std::slice::from_ref(candidate), &HashSet::new()).is_some()
+    {
+        return Ok(vec![candidate.clone()]);
+    }
+    let found = search_candidates(search, song).await?;
+    if let Some(index) = best_match(song, &found, &HashSet::new()) {
+        let mut cache = MATCHES.lock();
+        if cache.len() >= 2048 {
+            cache.clear();
+        }
+        cache.insert(key, (Instant::now(), found[index].clone()));
+    }
+    Ok(found)
+}
+
 async fn search_candidates(search: &dyn TrackSearch, song: &Track) -> SourceResult<Vec<Track>> {
     let queries = [
         format!("{} {}", song.title, song.artists.join(" ")),
@@ -726,28 +1443,37 @@ async fn search_candidates(search: &dyn TrackSearch, song: &Track) -> SourceResu
         if query.trim().is_empty() {
             continue;
         }
-        let page =
-            match tokio::time::timeout(REQUEST_TIMEOUT, search.search(&SearchQuery::new(query)))
-                .await
-            {
-                Ok(Ok(page)) => page,
-                // NetEase answers a search without results with its code 400, saying so.
-                Ok(Err(musid_dli::Error::InvalidResponse {
-                    code: Some(400), ..
-                })) => continue,
-                Ok(Err(error)) => return Err(SourceError::Network(error.to_string())),
-                Err(_) => {
-                    return Err(SourceError::Network(
-                        "The search did not answer in time".into(),
-                    ));
+        let query = SearchQuery::new(query);
+        let request = async {
+            let mut response = search.search(&query).await;
+            for delay in [2, 4] {
+                if !matches!(response, Err(musid_dli::Error::RateLimited { .. })) {
+                    break;
                 }
-            };
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+                response = search.search(&query).await;
+            }
+            response
+        };
+        let page = match tokio::time::timeout(REQUEST_TIMEOUT, request).await {
+            Ok(Ok(page)) => page,
+            // NetEase answers a search without results with its code 400, saying so.
+            Ok(Err(musid_dli::Error::InvalidResponse {
+                code: Some(400), ..
+            })) => continue,
+            Ok(Err(error)) => return Err(SourceError::Network(error.to_string())),
+            Err(_) => {
+                return Err(SourceError::Network(
+                    "The search did not answer in time".into(),
+                ));
+            }
+        };
         for candidate in page.items {
             if seen.insert(candidate.id.clone()) {
                 found.push(candidate);
             }
         }
-        if found.len() >= CANDIDATES {
+        if found.len() >= CANDIDATES || best_match(song, &found, &HashSet::new()).is_some() {
             break;
         }
     }
@@ -799,37 +1525,142 @@ impl NeteaseSync {
         id: &str,
         songs: &[Track],
         what: &str,
-    ) -> SourceResult<usize> {
-        let answer = self
-            .get(&format!(
-                "https://music.163.com/api/playlist/tracks?op={operation}&pid={id}&tracks={}",
-                track_ids(songs)
-            ))
-            .await?;
+        cancelled: &CancelFlag<'_>,
+    ) -> SourceResult<WriteResult> {
+        let cookie = cookies_of(&self.sessions, NETEASE)?;
+        if cancelled() {
+            return Ok(WriteResult {
+                cancelled: true,
+                ..Default::default()
+            });
+        }
+        let url = format!(
+            "https://music.163.com/api/playlist/tracks?op={operation}&pid={id}&tracks={}",
+            track_ids(songs)
+        );
+        let response = match self
+            .http
+            .get(&url)
+            .header("cookie", cookie)
+            .header("referer", NETEASE_REFERER)
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                // The request left this machine; whether the service applied it is not known.
+                return Ok(WriteResult {
+                    unconfirmed: songs.len(),
+                    error: Some(network(error).to_string()),
+                    ..Default::default()
+                });
+            }
+        };
+        let answer = match answer(response).await {
+            Ok(answer) => answer,
+            Err(error) => {
+                return Ok(WriteResult {
+                    unconfirmed: songs.len(),
+                    error: Some(error.to_string()),
+                    ..Default::default()
+                });
+            }
+        };
         match answer["code"].as_i64() {
-            Some(200) => Ok(songs.len()),
+            Some(200) => Ok(WriteResult {
+                confirmed: songs.len(),
+                ..Default::default()
+            }),
             // Nothing was added, and the service says nothing of why.
-            Some(502) if operation == "add" => Ok(0),
-            _ => Err(refused(&answer, what)),
+            Some(502) if operation == "add" => Ok(WriteResult {
+                failed: (0..songs.len())
+                    .map(|index| {
+                        (
+                            index,
+                            "the service did not add the song (code 502)".to_owned(),
+                        )
+                    })
+                    .collect(),
+                ..Default::default()
+            }),
+            _ => Ok(WriteResult {
+                error: Some(refused(&answer, what).to_string()),
+                ..Default::default()
+            }),
         }
     }
 
-    /// Likes or unlikes each song; a service that says nothing of one leaves it uncounted.
-    async fn like(&self, songs: &[Track], on: bool) -> SourceResult<usize> {
-        let mut changed = 0;
-        for song in songs {
-            check_cancelled()?;
-            let answer = self
-                .get(&format!(
-                    "https://music.163.com/api/song/like?id={}&like={on}",
-                    song.id.id
-                ))
-                .await?;
-            if answer["code"].as_i64() == Some(200) {
-                changed += 1;
+    /// Likes or unlikes each song in turn, keeping count of every song the service confirmed;
+    /// a refusal names the song and a request that failed leaves that one unconfirmed.
+    async fn like(
+        &self,
+        songs: &[Track],
+        on: bool,
+        cancelled: &CancelFlag<'_>,
+    ) -> SourceResult<WriteResult> {
+        let cookie = cookies_of(&self.sessions, NETEASE)?;
+        let mut result = WriteResult::default();
+        for (index, song) in songs.iter().enumerate() {
+            if cancelled() {
+                result.cancelled = true;
+                return Ok(result);
+            }
+            let url = format!(
+                "https://music.163.com/api/song/like?id={}&like={on}",
+                song.id.id
+            );
+            let response = match self
+                .http
+                .get(&url)
+                .header("cookie", &cookie)
+                .header("referer", NETEASE_REFERER)
+                .send()
+                .await
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    result.unconfirmed += 1;
+                    result.error = Some(network(error).to_string());
+                    return Ok(result);
+                }
+            };
+            let answer = match answer(response).await {
+                Ok(answer) => answer,
+                Err(error) => {
+                    result.unconfirmed += 1;
+                    result.error = Some(error.to_string());
+                    return Ok(result);
+                }
+            };
+            match answer["code"].as_i64() {
+                Some(200) => result.confirmed += 1,
+                _ => {
+                    let what = if on {
+                        "NetEase did not like the song"
+                    } else {
+                        "NetEase did not unlike the song"
+                    };
+                    result
+                        .failed
+                        .push((index, refused(&answer, what).to_string()));
+                }
             }
         }
-        Ok(changed)
+        Ok(result)
+    }
+
+    /// How many songs the service says the playlist holds, to check a whole read against.
+    async fn declared_ids(&self, id: &str) -> SourceResult<Vec<u64>> {
+        let answer = self
+            .get(&format!(
+                "https://music.163.com/api/v3/playlist/detail?id={id}&n=0&s=0"
+            ))
+            .await?;
+        if answer["code"].as_i64() != Some(200) {
+            return Err(refused(&answer, "NetEase did not read the playlist"));
+        }
+        let playlist = &answer["playlist"];
+        declared_net_ease_ids(playlist)
     }
 }
 
@@ -869,8 +1700,17 @@ impl Service for NeteaseSync {
         Ok(out)
     }
 
-    async fn songs(&self, collection: &MusidSyncCollection) -> SourceResult<Vec<Track>> {
-        whole(&self.collections, &collection.id).await
+    async fn songs(&self, collection: &MusidSyncCollection) -> SourceResult<Snapshot> {
+        positive_id(&collection.id)?;
+        let songs = whole(&self.collections, &collection.id).await?;
+        let expected = self.declared_ids(&collection.id).await?;
+        let mut ids = songs
+            .iter()
+            .filter_map(|song| song.id.id.parse().ok())
+            .collect::<Vec<u64>>();
+        ids.sort_unstable();
+        let complete = ids.len() == songs.len() && ids == expected;
+        Ok(Snapshot { songs, complete })
     }
 
     async fn create_playlist(&self, name: &str) -> SourceResult<MusidSyncCollection> {
@@ -892,38 +1732,63 @@ impl Service for NeteaseSync {
         Ok(playlist(NETEASE, id, name))
     }
 
-    async fn add(&self, collection: &MusidSyncCollection, songs: &[Track]) -> SourceResult<usize> {
+    async fn add(
+        &self,
+        collection: &MusidSyncCollection,
+        songs: &[Track],
+        cancelled: &CancelFlag<'_>,
+    ) -> SourceResult<WriteResult> {
+        positive_id(&collection.id)?;
+        for song in songs {
+            positive_id(&song.id.id)?;
+        }
         if collection.kind == MusidSyncKind::Favorites {
-            return self.like(songs, true).await;
+            return self.like(songs, true, cancelled).await;
         }
         self.edit(
             "add",
             &collection.id,
             songs,
             "NetEase did not add the songs",
+            cancelled,
         )
         .await
+    }
+
+    async fn validate_removals(
+        &self,
+        collection: &MusidSyncCollection,
+        songs: &[Track],
+    ) -> SourceResult<()> {
+        positive_id(&collection.id)?;
+        for song in songs {
+            positive_id(&song.id.id)?;
+        }
+        Ok(())
     }
 
     async fn remove(
         &self,
         collection: &MusidSyncCollection,
         songs: &[Track],
-    ) -> SourceResult<usize> {
+        cancelled: &CancelFlag<'_>,
+    ) -> SourceResult<WriteResult> {
+        self.validate_removals(collection, songs).await?;
         if collection.kind == MusidSyncKind::Favorites {
-            return self.like(songs, false).await;
+            return self.like(songs, false, cancelled).await;
         }
         self.edit(
             "del",
             &collection.id,
             songs,
             "NetEase did not remove the songs",
+            cancelled,
         )
         .await
     }
 
     async fn find(&self, song: &Track) -> SourceResult<Vec<Track>> {
-        search_candidates(self.search.as_ref(), song).await
+        cached_candidates(self.search.as_ref(), song).await
     }
 }
 
@@ -958,12 +1823,103 @@ fn number_or_text(value: &Value) -> Option<String> {
     }
 }
 
+fn positive_id(id: &str) -> SourceResult<u64> {
+    id.parse::<u64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or(SourceError::InvalidRequest(
+            "Expected a positive numeric id",
+        ))
+}
+
+fn declared_net_ease_ids(playlist: &Value) -> SourceResult<Vec<u64>> {
+    let count = playlist["trackCount"]
+        .as_u64()
+        .and_then(|count| usize::try_from(count).ok())
+        .ok_or(SourceError::InvalidRequest(
+            "NetEase did not report the playlist size",
+        ))?;
+    let rows = playlist["trackIds"]
+        .as_array()
+        .or_else(|| playlist["tracks"].as_array())
+        .ok_or(SourceError::InvalidRequest(
+            "NetEase did not return a playlist track list",
+        ))?;
+    let incomplete = || SourceError::InvalidRequest("NetEase returned an incomplete playlist");
+    if rows.len() != count {
+        return Err(incomplete());
+    }
+    let mut ids = rows
+        .iter()
+        .map(|row| {
+            row["id"]
+                .as_u64()
+                .or_else(|| row.as_u64())
+                .filter(|id| *id > 0)
+                .ok_or_else(incomplete)
+        })
+        .collect::<SourceResult<Vec<_>>>()?;
+    ids.sort_unstable();
+    Ok(ids)
+}
+
+const QQ_PAGE_SIZE: usize = 1000;
+const QQ_TRACK_PAGES: usize = 20;
+
+fn qq_song_page(answer: &Value, key: &str) -> SourceResult<(usize, Vec<Track>)> {
+    let reply = &answer[key];
+    let data = &reply["data"];
+    if answer["code"].as_i64() != Some(0)
+        || reply["code"].as_i64() != Some(0)
+        || (data.get("code").is_some() && data["code"].as_i64() != Some(0))
+    {
+        return Err(SourceError::Other(
+            "QQ Music did not confirm the playlist read".into(),
+        ));
+    }
+    let incomplete = || SourceError::InvalidRequest("QQ Music returned an incomplete playlist");
+    let total = data["total_song_num"]
+        .as_u64()
+        .or_else(|| data["dirinfo"]["songnum"].as_u64())
+        .and_then(|count| usize::try_from(count).ok())
+        .ok_or_else(incomplete)?;
+    let songs = data["songlist"]
+        .as_array()
+        .ok_or_else(incomplete)?
+        .iter()
+        .map(|item| qq_track_of(item).ok_or_else(incomplete))
+        .collect::<SourceResult<Vec<_>>>()?;
+    Ok((total, songs))
+}
+
+/// Resolves a global QQ playlist ID to a unique writable directory on this account.
+fn qq_write_directory(directories: &[(u64, u64)], id: u64) -> SourceResult<String> {
+    let invalid = || {
+        SourceError::InvalidRequest(
+            "QQ Music did not identify a unique writable directory for this playlist",
+        )
+    };
+    let mut matches = directories.iter().filter(|(tid, _)| *tid == id);
+    let (_, dir) = matches.next().ok_or_else(invalid)?;
+    if *dir == 201
+        || matches.next().is_some()
+        || directories
+            .iter()
+            .filter(|(_, candidate)| candidate == dir)
+            .count()
+            != 1
+    {
+        return Err(invalid());
+    }
+    Ok(dir.to_string())
+}
+
 struct QqMusicSync {
     sessions: SessionStore,
     playlists: Arc<dyn PlaylistProvider>,
-    collections: Arc<dyn CollectionProvider>,
     search: Arc<dyn TrackSearch>,
     http: reqwest::Client,
+    created: Mutex<HashMap<String, String>>,
 }
 
 impl QqMusicSync {
@@ -985,23 +1941,37 @@ impl QqMusicSync {
         Ok((cookie_header(&session.cookies), uin))
     }
 
-    /// The account's liked songs, and how many the service says there are.
-    async fn favorites(&self) -> SourceResult<(u32, Vec<Track>)> {
+    async fn song_page(
+        &self,
+        collection: &MusidSyncCollection,
+        offset: usize,
+    ) -> SourceResult<(usize, Vec<Track>)> {
+        const FAVORITES: &str = "music.srfDissInfo.DissInfo";
         let (cookies, _) = self.session()?;
-        let body = json!({
-            "comm": { "ct": 20, "cv": 1859, "uin": 0, "format": "json" },
-            "music.srfDissInfo.DissInfo": {
-                "method": "CgiGetDiss",
-                "module": "music.srfDissInfo.DissInfo",
-                "param": {
-                    "disstid": 0,
-                    "dirid": 201,
-                    "song_begin": 0,
-                    "song_num": 1000,
-                    "enc_host_uin": ""
-                }
+        let (key, request) = if collection.kind == MusidSyncKind::Favorites
+            && collection.id == QQ_FAVORITES_DIR
+        {
+            (
+                FAVORITES,
+                json!({
+                    "method": "CgiGetDiss", "module": FAVORITES,
+                    "param": {"disstid": 0, "dirid": 201, "song_begin": offset, "song_num": QQ_PAGE_SIZE, "enc_host_uin": ""}
+                }),
+            )
+        } else {
+            if collection.kind == MusidSyncKind::Favorites {
+                return Err(SourceError::InvalidRequest("Invalid QQ Music favorites id"));
             }
-        });
+            (
+                "req",
+                json!({
+                    "method": "uniform_get_Dissinfo", "module": "music.srfDissInfo.aiDissInfo",
+                    "param": {"disstid": positive_id(&collection.id)?, "enc_host_uin": "", "tag": 1, "userInfo": 1, "song_begin": offset, "song_num": QQ_PAGE_SIZE, "onlysonglist": 0}
+                }),
+            )
+        };
+        let body =
+            json!({"comm": {"ct": 20, "cv": 1859, "uin": 0, "format": "json"}, (key): request});
         let response = self
             .http
             .post(QQ_MUSICU_URL)
@@ -1011,17 +1981,109 @@ impl QqMusicSync {
             .send()
             .await
             .map_err(network)?;
-        let answer = answer(response).await?;
-        let data = &answer["music.srfDissInfo.DissInfo"]["data"];
-        let songs: Vec<Track> = data["songlist"]
-            .as_array()
-            .map(|items| items.iter().filter_map(qq_track_of).collect())
-            .unwrap_or_default();
-        let count = data["total_song_num"]
-            .as_u64()
-            .map_or(songs.len() as u64, |count| count)
-            .min(u32::MAX as u64) as u32;
-        Ok((count, songs))
+        qq_song_page(&answer(response).await?, key)
+    }
+
+    async fn read_songs(&self, collection: &MusidSyncCollection) -> SourceResult<Snapshot> {
+        let mut songs = Vec::new();
+        let mut expected = None;
+        let mut pages = HashSet::new();
+        let incomplete = || SourceError::InvalidRequest("QQ Music returned an incomplete playlist");
+        for _ in 0..QQ_TRACK_PAGES {
+            crate::offline::check()?;
+            let (total, page) = self.song_page(collection, songs.len()).await?;
+            if expected
+                .replace(total)
+                .is_some_and(|previous| previous != total)
+                || songs.len() + page.len() > total
+            {
+                return Err(incomplete());
+            }
+            if !page.is_empty()
+                && !pages.insert(page.iter().map(|song| song.id.clone()).collect::<Vec<_>>())
+            {
+                return Err(incomplete());
+            }
+            let empty = page.is_empty();
+            songs.extend(page);
+            if songs.len() == total {
+                return Ok(Snapshot {
+                    songs,
+                    complete: true,
+                });
+            }
+            if empty {
+                return Err(incomplete());
+            }
+        }
+        Err(incomplete())
+    }
+
+    async fn write_directory(&self, collection: &MusidSyncCollection) -> SourceResult<String> {
+        if collection.kind == MusidSyncKind::Favorites {
+            return if collection.id == QQ_FAVORITES_DIR {
+                Ok(collection.id.clone())
+            } else {
+                Err(SourceError::InvalidRequest("Invalid QQ Music favorites id"))
+            };
+        }
+        if let Some(dir) = self.created.lock().get(&collection.id).cloned() {
+            return Ok(dir);
+        }
+        let id = positive_id(&collection.id)?;
+        let (cookies, uin) = self.session()?;
+        let mut directories = Vec::new();
+        for page in 0..COLLECTION_PAGES as usize {
+            let answer = answer(
+                self.http
+                    .get("https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss")
+                    .header("cookie", &cookies)
+                    .header("referer", QQ_PLAYLIST_REFERER)
+                    .query(&[
+                        ("hostuin", uin.clone()),
+                        ("loginUin", uin.clone()),
+                        ("hostUin", "0".into()),
+                        ("sin", (page * COLLECTION_PAGE).to_string()),
+                        ("size", COLLECTION_PAGE.to_string()),
+                        ("format", "json".into()),
+                        ("g_tk", "5381".into()),
+                    ])
+                    .send()
+                    .await
+                    .map_err(network)?,
+            )
+            .await?;
+            if answer["code"].as_i64() != Some(0) {
+                return Err(refused(&answer, "QQ Music did not list owned playlists"));
+            }
+            let listed =
+                answer["data"]["disslist"]
+                    .as_array()
+                    .ok_or(SourceError::InvalidRequest(
+                        "QQ Music did not list owned playlists",
+                    ))?;
+            for item in listed {
+                let tid = item["tid"]
+                    .as_u64()
+                    .or_else(|| item["tid"].as_str().and_then(|value| value.parse().ok()))
+                    .ok_or(SourceError::InvalidRequest(
+                        "QQ Music did not identify an owned playlist",
+                    ))?;
+                if tid == 0 {
+                    continue;
+                }
+                let dir = number_or_text(&item["dirid"]).ok_or(SourceError::InvalidRequest(
+                    "QQ Music did not give an owned playlist a directory",
+                ))?;
+                directories.push((tid, positive_id(&dir)?));
+            }
+            if listed.len() < COLLECTION_PAGE {
+                return qq_write_directory(&directories, id);
+            }
+        }
+        Err(SourceError::InvalidRequest(
+            "QQ Music did not finish listing owned playlists",
+        ))
     }
 
     /// A playlist request of the web client: the session's cookies, and the account's uin, which
@@ -1081,26 +2143,29 @@ impl Service for QqMusicSync {
         }
         // The liked songs are apart from the playlists: a service that does not list them still
         // leaves the playlists to sync.
-        match self.favorites().await {
-            Ok((count, _)) => out.push(MusidSyncCollection {
-                kind: MusidSyncKind::Favorites,
-                id: QQ_FAVORITES_DIR.to_owned(),
-                name: QQ_FAVORITES_NAME.to_owned(),
-                provider_id: QQMUSIC.to_owned(),
-                track_count: count,
-            }),
-            Err(error) => {
-                tracing::debug!(%error, "QQ Music did not list its liked songs");
+        let mut favorites = MusidSyncCollection {
+            kind: MusidSyncKind::Favorites,
+            id: QQ_FAVORITES_DIR.to_owned(),
+            name: QQ_FAVORITES_NAME.to_owned(),
+            provider_id: QQMUSIC.to_owned(),
+            track_count: 0,
+        };
+        match self.song_page(&favorites, 0).await {
+            Ok((count, _)) => {
+                favorites.track_count = u32::try_from(count).unwrap_or(u32::MAX);
+                out.push(favorites);
             }
+            Err(error) => tracing::debug!(%error, "QQ Music did not list its liked songs"),
         }
         Ok(out)
     }
 
-    async fn songs(&self, collection: &MusidSyncCollection) -> SourceResult<Vec<Track>> {
-        if collection.kind == MusidSyncKind::Favorites {
-            return Ok(self.favorites().await?.1);
-        }
-        whole(&self.collections, &collection.id).await
+    async fn songs(&self, collection: &MusidSyncCollection) -> SourceResult<Snapshot> {
+        tokio::time::timeout(COLLECTION_TIMEOUT, self.read_songs(collection))
+            .await
+            .map_err(|_| {
+                SourceError::Network("QQ Music did not finish reading the playlist in time".into())
+            })?
     }
 
     async fn create_playlist(&self, name: &str) -> SourceResult<MusidSyncCollection> {
@@ -1133,11 +2198,22 @@ impl Service for QqMusicSync {
         let answer = answer(response).await?;
         match answer["code"].as_i64() {
             Some(0) => {
-                let id = answer["dirid"]
-                    .as_i64()
-                    .or_else(|| answer["data"]["dirid"].as_i64())
-                    .map(|id| id.to_string())
-                    .ok_or_else(|| refused(&answer, "QQ Music did not name the new playlist"))?;
+                let dir = number_or_text(&answer["dirid"])
+                    .or_else(|| number_or_text(&answer["data"]["dirid"]))
+                    .ok_or_else(|| {
+                        refused(
+                            &answer,
+                            "QQ Music did not identify the new playlist directory",
+                        )
+                    })?;
+                if positive_id(&dir)? == 201 {
+                    return Err(SourceError::InvalidRequest(
+                        "Invalid new QQ Music playlist directory",
+                    ));
+                }
+                // This handle only exists on the service instance which created it and is not a global read id.
+                let id = format!("created:{dir}");
+                self.created.lock().insert(id.clone(), dir);
                 Ok(playlist(QQMUSIC, id, name))
             }
             Some(21) => Err(SourceError::Other(
@@ -1147,27 +2223,39 @@ impl Service for QqMusicSync {
         }
     }
 
-    async fn add(&self, collection: &MusidSyncCollection, songs: &[Track]) -> SourceResult<usize> {
+    async fn add(
+        &self,
+        collection: &MusidSyncCollection,
+        songs: &[Track],
+        cancelled: &CancelFlag<'_>,
+    ) -> SourceResult<WriteResult> {
+        let directory = self.write_directory(collection).await?;
+        if cancelled() {
+            return Ok(WriteResult {
+                cancelled: true,
+                ..Default::default()
+            });
+        }
         // The service names a song by its mid here.
         let mids: Vec<&str> = songs
             .iter()
             .map(|song| song.id.id.as_str())
             .filter(|mid| !mid.is_empty())
             .collect();
-        if mids.is_empty() {
+        if mids.len() != songs.len() || mids.is_empty() {
             return Err(SourceError::Other(
                 "QQ Music was given no song to add".into(),
             ));
         }
         let midlist = mids.join(",");
         let typelist = vec!["13"; mids.len()].join(",");
-        let answer = self
+        let response = self
             .playlist_request(
                 "https://c.y.qq.com/splcloud/fcgi-bin/fcg_music_add2songdir.fcg?g_tk=5381",
                 vec![
                     ("midlist", midlist),
                     ("typelist", typelist),
-                    ("dirid", collection.id.clone()),
+                    ("dirid", directory),
                     ("addtype", String::new()),
                     ("formsender", "4".to_owned()),
                     ("r2", "0".to_owned()),
@@ -1177,31 +2265,42 @@ impl Service for QqMusicSync {
                 ],
                 false,
             )
-            .await?;
-        match answer["code"].as_i64() {
-            Some(0) => Ok(mids.len()),
-            _ => Err(refused(&answer, "QQ Music did not add the songs")),
+            .await;
+        Ok(qq_write_result(
+            response,
+            songs.len(),
+            "QQ Music did not add the songs",
+        ))
+    }
+
+    async fn validate_removals(
+        &self,
+        collection: &MusidSyncCollection,
+        songs: &[Track],
+    ) -> SourceResult<()> {
+        if !songs.is_empty() {
+            qq_removal_ids(songs)?;
+            self.write_directory(collection).await?;
         }
+        Ok(())
     }
 
     async fn remove(
         &self,
         collection: &MusidSyncCollection,
         songs: &[Track],
-    ) -> SourceResult<usize> {
-        // The service names a song by its id here, not by its mid.
-        let ids: Vec<&str> = songs
-            .iter()
-            .filter_map(|song| song.extra.get("songId").map(String::as_str))
-            .filter(|id| !id.is_empty())
-            .collect();
-        if ids.is_empty() {
-            return Err(SourceError::Other(
-                "QQ Music was given no song to remove".into(),
-            ));
+        cancelled: &CancelFlag<'_>,
+    ) -> SourceResult<WriteResult> {
+        let ids = qq_removal_ids(songs)?;
+        let directory = self.write_directory(collection).await?;
+        if cancelled() {
+            return Ok(WriteResult {
+                cancelled: true,
+                ..Default::default()
+            });
         }
         let types = vec!["3"; ids.len()].join(",");
-        let answer = self
+        let response = self
             .playlist_request(
                 "https://c.y.qq.com/qzone/fcg-bin/fcg_music_delbatchsong.fcg?g_tk=5381",
                 vec![
@@ -1212,7 +2311,7 @@ impl Service for QqMusicSync {
                     ("notice", "0".to_owned()),
                     ("platform", "yqq.post".to_owned()),
                     ("needNewCode", "0".to_owned()),
-                    ("dirid", collection.id.clone()),
+                    ("dirid", directory),
                     ("ids", ids.join(",")),
                     ("source", "103".to_owned()),
                     ("types", types),
@@ -1223,15 +2322,53 @@ impl Service for QqMusicSync {
                 ],
                 true,
             )
-            .await?;
-        match answer["code"].as_i64() {
-            Some(0) => Ok(ids.len()),
-            _ => Err(refused(&answer, "QQ Music did not remove the songs")),
-        }
+            .await;
+        Ok(qq_write_result(
+            response,
+            songs.len(),
+            "QQ Music did not remove the songs",
+        ))
     }
 
     async fn find(&self, song: &Track) -> SourceResult<Vec<Track>> {
-        search_candidates(self.search.as_ref(), song).await
+        cached_candidates(self.search.as_ref(), song).await
+    }
+}
+
+fn qq_removal_ids(songs: &[Track]) -> SourceResult<Vec<String>> {
+    songs
+        .iter()
+        .map(|song| {
+            let id = song.extra.get("songId").ok_or(SourceError::InvalidRequest(
+                "QQ Music did not identify a song to remove",
+            ))?;
+            Ok(positive_id(id)?.to_string())
+        })
+        .collect()
+}
+
+fn qq_write_result(response: SourceResult<Value>, count: usize, what: &str) -> WriteResult {
+    match response {
+        Ok(answer) => match answer["code"].as_i64() {
+            Some(0) => WriteResult {
+                confirmed: count,
+                ..Default::default()
+            },
+            Some(_) => WriteResult {
+                error: Some(refused(&answer, what).to_string()),
+                ..Default::default()
+            },
+            None => WriteResult {
+                unconfirmed: count,
+                error: Some(refused(&answer, what).to_string()),
+                ..Default::default()
+            },
+        },
+        Err(error) => WriteResult {
+            unconfirmed: count,
+            error: Some(error.to_string()),
+            ..Default::default()
+        },
     }
 }
 

@@ -523,6 +523,55 @@ async fn exercise_http_api(
     }
     let selected = products.source.selected_library().unwrap().source_id;
     assert_eq!(selected.as_str(), sources[1]);
+    // A Search page the stream follows reads again with again:true under the read it named,
+    // so a search answering as it goes is not searched anew; a read the stream does not
+    // follow opens another.
+    async fn search_page(
+        client: &reqwest::Client,
+        base: &str,
+        token: &str,
+        stream: Option<u64>,
+        page: &Value,
+        again: bool,
+    ) -> Value {
+        let mut request = client
+            .get(format!("{base}/page"))
+            .bearer_auth(token)
+            .query(&[("page", page.to_string())]);
+        if let Some(stream) = stream {
+            request = request.header("X-Rufin-Events", stream.to_string());
+        }
+        if again {
+            request = request.query(&[("again", "true")]);
+        }
+        let response = request.send().await.unwrap();
+        assert!(response.status().is_success());
+        response.json().await.unwrap()
+    }
+    let asked = json!({"route":"Search","options":{"filter":"random-149"}});
+    let followed = search_page(
+        &client,
+        &base,
+        token,
+        initial["stream"].as_u64(),
+        &asked,
+        false,
+    )
+    .await;
+    let read = followed["page"]["options"]["read"].clone();
+    let again = search_page(
+        &client,
+        &base,
+        token,
+        initial["stream"].as_u64(),
+        &followed["page"],
+        true,
+    )
+    .await;
+    assert_eq!(again["page"]["options"]["read"], read);
+    assert_eq!(again["tracks"], followed["tracks"]);
+    let fresh = search_page(&client, &base, token, None, &asked, true).await;
+    assert_ne!(fresh["page"]["options"]["read"], read);
     assert_eq!(
         api(
             reqwest::Method::GET,

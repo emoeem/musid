@@ -36,17 +36,26 @@ internal fun DiscoveryContent(model: RufinConnection, player: PlayerConnection, 
     val source = remember(runtime) { runtime.source() }
     DisposableEffect(source) { onDispose { source.destroy() } }
     val services = remember(source, charts) {
-        source.musidProviders().filter { if (charts) it.supportsCharts else it.supportsPlaylists }
+        source.musidDiscoveryProviders().filter { if (charts) it.supportsCharts else it.supportsPlaylists }
     }
     if (services.isEmpty()) {
         Text(translate("Nothing here yet"), Modifier.padding(16.dp))
         return
     }
-    var provider by rememberSaveable(charts) { mutableStateOf(services.first().id) }
+    var selectedProvider by rememberSaveable(charts) { mutableStateOf(services.first().id) }
+    val provider = selectedProvider.takeIf { id -> services.any { it.id == id } } ?: services.first().id
+    var menu by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize()) {
+        LazyRow {
+            item { TextButton({ menu="daily" }) { Text(translate("Daily mix")) } }
+            item { TextButton({ menu="favorites" }) { Text(translate("Favorites")) } }
+            item { MusidAccountButton(model) }
+            if (player.currentId?.mediaUri != null) item { TextButton({ menu="versions" }) { Text(translate("Versions")) } }
+        }
+        menu?.let { op -> MusidChoices(model, source, player.currentId?.mediaUri.orEmpty(),op) { menu=null } }
         LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(services, key = { it.id }) { service ->
-                ChoiceChip(provider == service.id, { provider = service.id }, { Text(translate(service.name)) })
+                ChoiceChip(provider == service.id, { selectedProvider = service.id }, { Text(translate(service.name)) })
             }
         }
         key(provider) {
@@ -168,6 +177,15 @@ private fun DiscoveryTracks(model: RufinConnection, player: PlayerConnection, ti
     var failure by remember { mutableStateOf<Throwable?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     var saving by remember { mutableStateOf(false) }
+    var version by remember { mutableStateOf<String?>(null) }
+    version?.let { uri ->
+        val runtime = model.service?.runtime?.value?.getOrNull()
+        if (runtime != null) {
+            val owner = remember(runtime) { runtime.source() }
+            DisposableEffect(owner) { onDispose { owner.destroy() } }
+            MusidChoices(model,owner,uri,"versions") { version=null }
+        }
+    }
     LaunchedEffect(refresh) {
         tracks = null
         failure = null
@@ -199,13 +217,17 @@ private fun DiscoveryTracks(model: RufinConnection, player: PlayerConnection, ti
                     saving = true
                     try { fetch(title); model.showFeedback(translate("Saved to Playlists")) }
                     finally { saving = false }
-                } }, enabled = !saving && rows.isNotEmpty()) { Text(translate("Save to Playlists")) } }
+                } }, enabled = !saving && rows.isNotEmpty()) {
+                    val label = if (filter.isNotBlank()) translate("Save entire chart") else translate("Save to Playlists")
+                    Text(label + " (" + rows.size + ")")
+                } }
             }
             if (visible.isEmpty()) Text(translate("No results"), Modifier.padding(16.dp))
         }
         itemsIndexed(visible) { index, track ->
             Row(Modifier.fillMaxWidth().clickable { play(QueuePlacement.Replace(index.toULong())) }.padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                IconButton({ version=track.mediaUri }) { RufinIcon("rufin-view-more-symbolic", translate("Versions")) }
                 Text(track.rank.toString(), color = MaterialTheme.colorScheme.primary)
                 Artwork(rememberArtwork(track.artworkBinding, player, with(LocalDensity.current) { 44.dp.roundToPx() }), Modifier.size(44.dp))
                 Column(Modifier.weight(1f)) {

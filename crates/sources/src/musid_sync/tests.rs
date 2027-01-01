@@ -56,6 +56,11 @@ struct Fake {
     created: Mutex<Vec<String>>,
     /// What was written, in order: "add" or "remove", the collection, and how many songs.
     writes: Mutex<Vec<(&'static str, String, usize)>>,
+    incomplete: AtomicBool,
+    searches: std::sync::atomic::AtomicUsize,
+    fail_after_first: AtomicBool,
+    /// The songs a search fails for.
+    failing: Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl Fake {
@@ -70,12 +75,22 @@ impl Fake {
             search: Mutex::new(BTreeMap::new()),
             created: Mutex::new(Vec::new()),
             writes: Mutex::new(Vec::new()),
+            incomplete: AtomicBool::new(false),
+            searches: Default::default(),
+            fail_after_first: AtomicBool::new(false),
+            failing: Mutex::new(Default::default()),
         })
     }
 
     /// Makes the service's search answer `found` for a song titled `title`.
     fn answering(self: &Arc<Self>, title: &str, found: Vec<Track>) -> Arc<Self> {
         self.search.lock().insert(title.to_owned(), found);
+        Arc::clone(self)
+    }
+
+    /// Makes the service's search fail for a song titled `title`.
+    fn failing(self: &Arc<Self>, title: &str) -> Arc<Self> {
+        self.failing.lock().insert(title.to_owned());
         Arc::clone(self)
     }
 
@@ -107,13 +122,16 @@ impl Service for Fake {
             .collect())
     }
 
-    async fn songs(&self, collection: &MusidSyncCollection) -> SourceResult<Vec<Track>> {
-        Ok(self
-            .held
-            .lock()
-            .get(&collection.id)
-            .cloned()
-            .unwrap_or_default())
+    async fn songs(&self, collection: &MusidSyncCollection) -> SourceResult<Snapshot> {
+        Ok(Snapshot {
+            songs: self
+                .held
+                .lock()
+                .get(&collection.id)
+                .cloned()
+                .unwrap_or_default(),
+            complete: !self.incomplete.load(Ordering::Relaxed),
+        })
     }
 
     async fn create_playlist(&self, name: &str) -> SourceResult<MusidSyncCollection> {
@@ -122,7 +140,19 @@ impl Service for Fake {
         Ok(collection("fake", name, MusidSyncKind::Playlist))
     }
 
-    async fn add(&self, collection: &MusidSyncCollection, songs: &[Track]) -> SourceResult<usize> {
+    async fn add(
+        &self,
+        collection: &MusidSyncCollection,
+        songs: &[Track],
+        _cancel: &CancelFlag<'_>,
+    ) -> SourceResult<WriteResult> {
+        if self.fail_after_first.load(Ordering::Relaxed) && !self.writes.lock().is_empty() {
+            return Ok(WriteResult {
+                unconfirmed: songs.len(),
+                error: Some("lost write response".into()),
+                ..Default::default()
+            });
+        }
         self.held
             .lock()
             .entry(collection.id.clone())
@@ -131,14 +161,18 @@ impl Service for Fake {
         self.writes
             .lock()
             .push(("add", collection.id.clone(), songs.len()));
-        Ok(songs.len())
+        Ok(WriteResult {
+            confirmed: songs.len(),
+            ..Default::default()
+        })
     }
 
     async fn remove(
         &self,
         collection: &MusidSyncCollection,
         songs: &[Track],
-    ) -> SourceResult<usize> {
+        _cancel: &CancelFlag<'_>,
+    ) -> SourceResult<WriteResult> {
         self.held
             .lock()
             .entry(collection.id.clone())
@@ -147,10 +181,19 @@ impl Service for Fake {
         self.writes
             .lock()
             .push(("remove", collection.id.clone(), songs.len()));
-        Ok(songs.len())
+        Ok(WriteResult {
+            confirmed: songs.len(),
+            ..Default::default()
+        })
     }
 
     async fn find(&self, song: &Track) -> SourceResult<Vec<Track>> {
+        self.searches.fetch_add(1, Ordering::Relaxed);
+        if self.failing.lock().contains(&song.title) {
+            return Err(SourceError::Network(
+                "The search did not answer in time".into(),
+            ));
+        }
         Ok(self
             .search
             .lock()
@@ -188,12 +231,14 @@ async fn a_plan_counts_what_the_target_lacks() {
     )
     .await
     .expect("plan");
-    assert_eq!(counts(&plan), (2, 0, 1));
-    assert_eq!(plan.source.id, "liked");
+    assert_eq!(counts(&plan.plan), (2, 0, 1));
+    assert_eq!(plan.plan.source.id, "liked");
 }
 
+static RUN_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[tokio::test]
 async fn a_mirror_removes_what_the_source_no_longer_has() {
+    let _serial = RUN_TEST.lock().await;
     let source = Fake::holding(&[("liked", &[song(SOURCE, "1", "Sunny", "A")])]);
     let target = Fake::holding(&[(
         "mine",
@@ -211,7 +256,7 @@ async fn a_mirror_removes_what_the_source_no_longer_has() {
     )
     .await
     .expect("plan");
-    assert_eq!(counts(&mirror), (0, 1, 1));
+    assert_eq!(counts(&mirror.plan), (0, 1, 1));
     let additive = plan_of(
         source.as_ref(),
         target.as_ref(),
@@ -221,17 +266,16 @@ async fn a_mirror_removes_what_the_source_no_longer_has() {
     )
     .await
     .expect("plan");
-    assert_eq!(counts(&additive), (0, 0, 1));
-    let report = run_plan(
-        source.as_ref(),
-        target.as_ref(),
-        &collection(SOURCE, "liked", MusidSyncKind::Playlist),
-        &existing(collection(TARGET, "mine", MusidSyncKind::Playlist)),
-        MusidSyncPolicy::Mirror,
-        &never(),
-    )
-    .await
-    .expect("sync");
+    assert_eq!(counts(&additive.plan), (0, 0, 1));
+    let backend = FakeBackend(source, Arc::clone(&target));
+    let options = mirror_options();
+    let plans = sync_plan_with(&backend, mirror.plan.source, mirror.plan.target, options)
+        .await
+        .unwrap();
+    let report = sync_run_with(&backend, plans, options)
+        .await
+        .unwrap()
+        .remove(0);
     assert_eq!(
         (report.added, report.removed, report.already_present),
         (0, 1, 1)
@@ -263,6 +307,7 @@ async fn a_sync_adds_what_the_search_places_and_reports_the_rest() {
         &existing(collection(TARGET, "mine", MusidSyncKind::Playlist)),
         MusidSyncPolicy::Additive,
         &never(),
+        (None, &Mutex::default()),
     )
     .await
     .expect("sync");
@@ -303,7 +348,7 @@ async fn a_live_version_is_another_song() {
     )
     .await
     .expect("plan");
-    assert_eq!(counts(&plan), (1, 0, 0));
+    assert_eq!(counts(&plan.plan), (1, 0, 0));
     let report = run_plan(
         source.as_ref(),
         target.as_ref(),
@@ -311,6 +356,7 @@ async fn a_live_version_is_another_song() {
         &existing(collection(TARGET, "mine", MusidSyncKind::Playlist)),
         MusidSyncPolicy::Additive,
         &never(),
+        (None, &Mutex::default()),
     )
     .await
     .expect("sync");
@@ -330,6 +376,7 @@ async fn a_new_playlist_is_created_for_what_is_added() {
         &new_playlist("Copy"),
         MusidSyncPolicy::Additive,
         &never(),
+        (None, &Mutex::default()),
     )
     .await
     .expect("sync");
@@ -346,6 +393,7 @@ async fn a_new_playlist_is_created_for_what_is_added() {
         &new_playlist("Copy"),
         MusidSyncPolicy::Additive,
         &never(),
+        (None, &Mutex::default()),
     )
     .await
     .expect("sync");
@@ -373,6 +421,7 @@ async fn a_song_a_playlist_repeats_is_synced_once() {
         &existing(collection(TARGET, "mine", MusidSyncKind::Playlist)),
         MusidSyncPolicy::Additive,
         &never(),
+        (None, &Mutex::default()),
     )
     .await
     .expect("sync");
@@ -405,6 +454,7 @@ async fn writes_go_in_batches_of_one_hundred() {
         &existing(collection(TARGET, "mine", MusidSyncKind::Playlist)),
         MusidSyncPolicy::Additive,
         &never(),
+        (None, &Mutex::default()),
     )
     .await
     .expect("sync");
@@ -432,6 +482,7 @@ async fn a_cancelled_sync_writes_nothing() {
         &existing(collection(TARGET, "mine", MusidSyncKind::Playlist)),
         MusidSyncPolicy::Additive,
         &cancelled,
+        (None, &Mutex::default()),
     )
     .await
     .expect("a stopped sync reports itself");
@@ -468,6 +519,7 @@ async fn a_sync_stopped_after_a_write_reports_what_it_wrote() {
         &existing(collection(TARGET, "mine", MusidSyncKind::Playlist)),
         MusidSyncPolicy::Additive,
         &cancelled,
+        (None, &Mutex::default()),
     )
     .await
     .expect("sync");
@@ -483,6 +535,12 @@ fn a_collection_is_not_synced_into_itself() {
     assert!(existing(liked.clone()).is(&liked));
     assert!(!existing(collection(SOURCE, "2", MusidSyncKind::Favorites)).is(&liked));
     assert!(!new_playlist("Copy").is(&liked));
+    let renamed = MusidSyncCollection {
+        name: "Else".into(),
+        track_count: 10,
+        ..liked.clone()
+    };
+    assert!(existing(renamed).is(&liked));
 }
 
 #[test]
@@ -691,4 +749,364 @@ async fn a_plan_need_not_say_what_it_counted_to_be_run() {
         (0, 0, 0)
     );
     assert_eq!(plan.target.provider_id(), QQMUSIC);
+}
+
+struct FakeBackend(Arc<Fake>, Arc<Fake>);
+
+impl SyncBackend for FakeBackend {
+    fn service(&self, provider: &str) -> SourceResult<Arc<dyn Service>> {
+        match provider {
+            SOURCE => Ok(self.0.clone()),
+            TARGET => Ok(self.1.clone()),
+            _ => Err(SourceError::InvalidRequest("unexpected provider")),
+        }
+    }
+
+    fn account(&self, provider: &str) -> String {
+        provider.to_owned()
+    }
+}
+
+fn mirror_options() -> MusidSyncOptions {
+    MusidSyncOptions {
+        direction: MusidSyncDirection::SourceToTarget,
+        policy: MusidSyncPolicy::Mirror,
+    }
+}
+
+#[tokio::test]
+async fn a_mirror_rejects_drift_and_consumes_its_preview() {
+    let _serial = RUN_TEST.lock().await;
+    let source = Fake::holding(&[("liked", &[])]);
+    let target = Fake::holding(&[("mine", &[song(TARGET, "8", "Rain", "B")])]);
+    let backend = FakeBackend(source, target.clone());
+    let options = mirror_options();
+    let plans = sync_plan_with(
+        &backend,
+        collection(SOURCE, "liked", MusidSyncKind::Playlist),
+        existing(collection(TARGET, "mine", MusidSyncKind::Playlist)),
+        options,
+    )
+    .await
+    .unwrap();
+    target
+        .held
+        .lock()
+        .insert("mine".into(), vec![song(TARGET, "9", "Snow", "C")]);
+    let report = sync_run_with(&backend, plans.clone(), options)
+        .await
+        .unwrap()
+        .remove(0);
+    assert!(report.error.unwrap().contains("changed since the preview"));
+    assert!(target.writes().is_empty());
+    assert!(sync_run_with(&backend, plans, options).await.is_err());
+}
+
+#[tokio::test]
+async fn an_incomplete_or_two_way_mirror_is_rejected() {
+    let source = Fake::holding(&[("liked", &[])]);
+    let target = Fake::holding(&[("mine", &[])]);
+    let backend = FakeBackend(source.clone(), target.clone());
+    let from = collection(SOURCE, "liked", MusidSyncKind::Playlist);
+    let to = existing(collection(TARGET, "mine", MusidSyncKind::Playlist));
+    let options = MusidSyncOptions {
+        direction: MusidSyncDirection::Bidirectional,
+        ..mirror_options()
+    };
+    assert!(
+        sync_plan_with(&backend, from.clone(), to.clone(), options)
+            .await
+            .is_err()
+    );
+    source.incomplete.store(true, Ordering::Relaxed);
+    assert!(
+        sync_plan_with(&backend, from.clone(), to.clone(), mirror_options())
+            .await
+            .is_err()
+    );
+    source.incomplete.store(false, Ordering::Relaxed);
+    target.incomplete.store(true, Ordering::Relaxed);
+    assert!(
+        sync_plan_with(&backend, from, to, mirror_options())
+            .await
+            .is_err()
+    );
+    assert!(target.writes().is_empty());
+}
+
+#[test]
+fn a_run_is_exclusive_and_idle_cancel_does_not_affect_the_next_run() {
+    let runs = SyncRuns::default();
+    runs.cancel();
+    let run = runs.start().unwrap();
+    assert!(!run.cancelled.load(Ordering::Relaxed));
+    assert!(runs.start().is_err());
+    runs.cancel();
+    assert!(run.cancelled.load(Ordering::Relaxed));
+    drop(run);
+    assert!(!runs.start().unwrap().cancelled.load(Ordering::Relaxed));
+}
+
+#[test]
+fn qq_playlists_need_a_unique_owned_directory_and_valid_song_rows() {
+    assert_eq!(qq_write_directory(&[(42, 3), (57, 9)], 42).unwrap(), "3");
+    assert!(qq_write_directory(&[(42, 3), (57, 3)], 42).is_err());
+    assert!(qq_write_directory(&[(42, 3)], 57).is_err());
+    let empty =
+        json!({"code": 0, "req": {"code": 0, "data": {"total_song_num": 0, "songlist": []}}});
+    assert!(qq_song_page(&empty, "req").unwrap().1.is_empty());
+    for body in [
+        json!({"code": 1000, "req": empty["req"]}),
+        json!({"code": 0, "req": {"code": 0, "data": {"total_song_num": 1}}}),
+        json!({"code": 0, "req": {"code": 0, "data": {"total_song_num": 1, "songlist": [{}]}}}),
+    ] {
+        assert!(qq_song_page(&body, "req").is_err());
+    }
+}
+
+#[tokio::test]
+async fn a_lost_second_write_keeps_the_first_batch_in_the_report() {
+    let songs: Vec<_> = (0..101)
+        .map(|n| song(SOURCE, &n.to_string(), &format!("Song {n}"), "A"))
+        .collect();
+    let from = Fake::holding(&[("liked", &songs)]);
+    let to = Fake::holding(&[("mine", &[])]);
+    to.fail_after_first.store(true, Ordering::Relaxed);
+    for track in &songs {
+        to.answering(
+            &track.title,
+            vec![song(TARGET, &track.id.id, &track.title, "A")],
+        );
+    }
+    let report = run_plan(
+        from.as_ref(),
+        to.as_ref(),
+        &collection(SOURCE, "liked", MusidSyncKind::Playlist),
+        &existing(collection(TARGET, "mine", MusidSyncKind::Playlist)),
+        MusidSyncPolicy::Additive,
+        &never(),
+        (None, &Mutex::default()),
+    )
+    .await
+    .unwrap();
+    assert_eq!((report.added, report.unconfirmed), (100, 1));
+    assert_eq!(report.error.as_deref(), Some("lost write response"));
+}
+
+#[test]
+fn preview_and_search_agree_on_recording_conflicts() {
+    let mut a = song(SOURCE, "1", "Sunny", "A");
+    let mut b = song(TARGET, "2", "Sunny", "A");
+    let check = |a: &Track, b: &Track| {
+        let candidates = std::slice::from_ref(b);
+        let d = difference(std::slice::from_ref(a), candidates, true);
+        assert_eq!(
+            (
+                d.present,
+                d.additions.len(),
+                d.conflicts.len(),
+                d.removals.len()
+            ),
+            (0, 1, 1, 0)
+        );
+        assert_eq!(best_match(a, candidates, &HashSet::new()), None);
+    };
+    b.duration = Some(Duration::from_secs(65));
+    check(&a, &b);
+    b.duration = None;
+    assert_eq!(difference(&[a.clone()], &[b.clone()], true).present, 1);
+    a.isrc = Some("USAAA2000001".into());
+    b.isrc = Some("USAAA2000002".into());
+    check(&a, &b);
+}
+
+#[test]
+fn another_version_of_a_source_song_is_no_conflict_with_the_targets_one() {
+    let full = song(SOURCE, "1", "Sunny", "A");
+    let mut clip = song(SOURCE, "2", "Sunny", "A");
+    clip.duration = Some(Duration::from_secs(65));
+    let theirs = song(TARGET, "9", "Sunny", "A");
+    // In either order: the target's song is one of the two, and the other is only missing.
+    for source in [[&full, &clip], [&clip, &full]] {
+        let source = source.into_iter().cloned().collect::<Vec<_>>();
+        let found = difference(&source, std::slice::from_ref(&theirs), true);
+        assert_eq!(
+            (
+                found.present,
+                found.additions.len(),
+                found.conflicts.len(),
+                found.removals.len()
+            ),
+            (1, 1, 0, 0)
+        );
+    }
+}
+
+#[test]
+fn a_same_named_song_of_another_length_is_a_conflict_whatever_its_album() {
+    let source = song(SOURCE, "1", "Sunny", "A");
+    let mut theirs = song(TARGET, "9", "Sunny", "A");
+    theirs.album = Some("Greatest Hits".into());
+    theirs.duration = Some(Duration::from_secs(65));
+    let found = difference(
+        std::slice::from_ref(&source),
+        std::slice::from_ref(&theirs),
+        true,
+    );
+    assert_eq!(
+        (
+            found.present,
+            found.additions.len(),
+            found.conflicts.len(),
+            found.removals.len()
+        ),
+        (0, 1, 1, 0)
+    );
+    // Another length no one knows is not a conflict: nothing says it is another recording.
+    theirs.duration = None;
+    let found = difference(&[source], &[theirs], true);
+    assert_eq!(
+        (found.present, found.additions.len(), found.conflicts.len()),
+        (0, 1, 1)
+    );
+}
+
+#[tokio::test]
+async fn a_mirror_with_a_conflicting_recording_writes_nothing() {
+    let _serial = RUN_TEST.lock().await;
+    let source = Fake::holding(&[("liked", &[song(SOURCE, "1", "Sunny", "A")])]);
+    let mut clip = song(TARGET, "9", "Sunny", "A");
+    clip.duration = Some(Duration::from_secs(65));
+    let target = Fake::holding(&[("mine", &[clip])])
+        .answering("Sunny", vec![song(TARGET, "8", "Sunny", "A")]);
+    let backend = FakeBackend(source, Arc::clone(&target));
+    let options = mirror_options();
+    let plans = sync_plan_with(
+        &backend,
+        collection(SOURCE, "liked", MusidSyncKind::Playlist),
+        existing(collection(TARGET, "mine", MusidSyncKind::Playlist)),
+        options,
+    )
+    .await
+    .unwrap();
+    assert_eq!(plans[0].conflicts.len(), 1);
+    let report = sync_run_with(&backend, plans, options)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        report.error.as_deref(),
+        Some("Review conflicting recordings before mirroring")
+    );
+    assert!(target.writes().is_empty());
+    assert_eq!(target.titles("mine"), ["Sunny"]);
+    assert_eq!(target.searches.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn a_search_that_fails_is_one_song_s_failure() {
+    let source = Fake::holding(&[(
+        "liked",
+        &[
+            song(SOURCE, "1", "Sunny", "A"),
+            song(SOURCE, "2", "Rain", "B"),
+            song(SOURCE, "3", "Snow", "C"),
+        ],
+    )]);
+    let target = Fake::holding(&[("mine", &[])])
+        .answering("Sunny", vec![song(TARGET, "50", "Sunny", "A")])
+        .answering("Snow", vec![song(TARGET, "51", "Snow", "C")])
+        .failing("Rain");
+    let report = run_plan(
+        source.as_ref(),
+        target.as_ref(),
+        &collection(SOURCE, "liked", MusidSyncKind::Playlist),
+        &existing(collection(TARGET, "mine", MusidSyncKind::Playlist)),
+        MusidSyncPolicy::Additive,
+        &never(),
+        (None, &Mutex::default()),
+    )
+    .await
+    .expect("sync");
+    assert_eq!(
+        (report.added, report.removed, report.already_present),
+        (2, 0, 0)
+    );
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].title, "Rain");
+    assert!(report.error.is_none(), "{:?}", report.error);
+    assert_eq!(target.titles("mine"), ["Sunny", "Snow"]);
+    // A service that fails every search in a row is not asked further.
+    let target = Fake::holding(&[("mine", &[])])
+        .failing("Sunny")
+        .failing("Rain")
+        .failing("Snow");
+    let report = run_plan(
+        source.as_ref(),
+        target.as_ref(),
+        &collection(SOURCE, "liked", MusidSyncKind::Playlist),
+        &existing(collection(TARGET, "mine", MusidSyncKind::Playlist)),
+        MusidSyncPolicy::Additive,
+        &never(),
+        (None, &Mutex::default()),
+    )
+    .await
+    .expect("sync");
+    assert!(report.error.is_some());
+    assert!(target.writes().is_empty());
+}
+
+#[tokio::test]
+async fn readback_needs_complete_membership_and_never_replays_a_write() {
+    let batch = [song(TARGET, "1", "Sunny", "A")];
+    let to = Fake::holding(&[("mine", &batch)]);
+    let target = collection(TARGET, "mine", MusidSyncKind::Playlist);
+    let lost = WriteResult {
+        unconfirmed: 1,
+        error: Some("lost".into()),
+        ..Default::default()
+    };
+    let result = reconcile_write(to.as_ref(), &target, &batch, true, lost.clone(), &never()).await;
+    assert_eq!(
+        (result.confirmed, result.unconfirmed, result.error),
+        (1, 0, None)
+    );
+    to.incomplete.store(true, Ordering::Relaxed);
+    assert_eq!(
+        reconcile_write(to.as_ref(), &target, &batch, true, lost.clone(), &never()).await,
+        lost
+    );
+    assert!(to.writes().is_empty());
+}
+
+#[tokio::test]
+async fn long_playlist_is_ordered_and_repeated_sync_needs_no_search_or_write() {
+    let songs: Vec<_> = (0..500)
+        .map(|n| song(SOURCE, &n.to_string(), &format!("Track {n}"), "A"))
+        .collect();
+    let from = Fake::holding(&[("liked", &songs)]);
+    let to = Fake::holding(&[("mine", &[])]);
+    for track in &songs {
+        to.answering(
+            &track.title,
+            vec![song(TARGET, &track.id.id, &track.title, "A")],
+        );
+    }
+    for expected in [500, 0] {
+        let report = run_plan(
+            from.as_ref(),
+            to.as_ref(),
+            &collection(SOURCE, "liked", MusidSyncKind::Playlist),
+            &existing(collection(TARGET, "mine", MusidSyncKind::Playlist)),
+            MusidSyncPolicy::Additive,
+            &never(),
+            (None, &Mutex::default()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.added, expected);
+        assert_eq!(from.titles("liked"), to.titles("mine"));
+        assert_eq!(to.searches.load(Ordering::Relaxed), 500);
+        assert_eq!(to.writes().len(), 5);
+    }
 }

@@ -129,6 +129,10 @@ async fn find(
     if token.options.filter.is_empty() {
         return Ok(json_response(StatusCode::OK, json!({"sections":[]})));
     }
+    // The list is read once: a server answering as it goes would otherwise have this list
+    // read again as it answers, each read a search anew. Its later answers are the Search
+    // page's.
+    token.options.read_once = true;
     let opened = page::open(&products, token, 0, 0).await?;
     let settings = products.settings.load();
     let cancel = ReadCancellation::new();

@@ -7992,3 +7992,151 @@ msgstr "{app_name} 的自动更新选项不可用。"
 msgctxt "Windows installer"
 msgid "Welcome to Rufin Setup"
 msgstr "欢迎使用 Rufin 安装程序"
+
+msgid "All services failed"
+msgstr "所有平台均未响应"
+
+msgid "Some services failed"
+msgstr "部分平台请求失败"
+
+msgid "Retry failed services"
+msgstr "仅重试失败平台"
+
+msgid "Automatic sync"
+msgstr "自动同步"
+
+msgid "Daily mix"
+msgstr "每日混音"
+
+msgid "Every 30 days"
+msgstr "每 30 天"
+
+msgid "Expired"
+msgstr "已过期"
+
+msgid "Find matches"
+msgstr "查找匹配版本"
+
+msgid "Keep album source"
+msgstr "优先使用同一专辑来源"
+
+msgid "Music services"
+msgstr "音乐服务"
+
+msgid "Pin lyrics"
+msgstr "固定歌词"
+
+msgid "Pin version"
+msgstr "固定版本"
+
+msgid "Pins apply the next time this track plays."
+msgstr "固定的版本和歌词将在下次播放这首歌时生效。"
+
+msgid "Playback source"
+msgstr "播放来源"
+
+msgid "Prefer downloads"
+msgstr "优先播放已下载的副本"
+
+msgid "Prefer local files"
+msgstr "优先播放本地文件"
+
+msgid "Prefer lossless"
+msgstr "优先无损"
+
+msgid "Preview one-way additions to an existing playlist first."
+msgstr "请先预览向已有歌单单向添加的曲目。"
+
+msgid "Schedule additions"
+msgstr "定时添加曲目"
+
+msgid "Sign in to two music services first."
+msgstr "请先登录两个音乐平台。"
+
+msgid "Stop schedule"
+msgstr "停止计划"
+
+msgid "Stopped"
+msgstr "已停止"
+
+msgid "Sync history"
+msgstr "同步记录"
+
+msgid "This device cannot run Node.js scripts."
+msgstr "此设备无法运行 Node.js 脚本。"
+
+msgid "Unknown duration"
+msgstr "时长未知"
+
+msgid "Unpin lyrics"
+msgstr "取消固定歌词"
+
+msgid "Unpin"
+msgstr "取消固定"
+
+msgid "Versions"
+msgstr "版本"
+
+msgid "Save entire chart"
+msgstr "保存整榜"
+
+#, rust-format
+msgid "{count} change could not be confirmed"
+msgid_plural "{count} changes could not be confirmed"
+msgstr[0] "有 {count} 项更改尚未确认"
+
+#, rust-format
+msgid "{count} changes could not be confirmed"
+msgstr "有 {count} 项更改尚未确认"
+
+
+msgid "Preview clip"
+msgstr "试听"
+
+msgid "The original"
+msgstr "原曲"
+
+msgid "A download"
+msgstr "已下载的副本"
+
+msgid "A favorite"
+msgstr "收藏的歌曲"
+
+msgid "Not played yet"
+msgstr "还没听过"
+
+msgid "From your mix"
+msgstr "来自混音"
+
+msgid "Another version"
+msgstr "其他版本"
+
+msgid "Custom source script"
+msgstr "自定义音源脚本"
+
+msgid "The track's own service"
+msgstr "曲目所在平台"
+
+msgid "Your playback source"
+msgstr "你设置的播放来源"
+
+msgid "Another service"
+msgstr "其他平台"
+
+msgid "Answered"
+msgstr "有响应"
+
+msgid "Failed"
+msgstr "失败"
+
+msgid "Timed out"
+msgstr "超时"
+
+msgid "Unreachable"
+msgstr "无法连接"
+
+msgid "Could not resolve"
+msgstr "无法解析"
+
+msgid "Unknown"
+msgstr "未知"

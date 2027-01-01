@@ -30,3 +30,13 @@
   .discovery-track { grid-template-columns: 3ch 42px minmax(0, 1fr) 5ch; gap: 7px; padding-inline: 0; }
   .discovery-track .quality { display: none; }
 }
+
+.musid-line { display:flex; align-items:center; justify-content:space-between; gap:6px; padding-block:5px; }
+.musid-line > .discovery-track { flex:1; width:auto; }
+.musid-picker { width:min(620px, 92vw); max-height:82dvh; padding:18px; border:0; border-radius:18px; background:var(--window-bg-color, Canvas); color:inherit; }
+.musid-picker::backdrop { background:#0006; }
+.musid-picker > .discovery-actions { position:sticky; top:-18px; padding-block:12px; background:inherit; z-index:1; }
+.musid-option { padding-block:12px; border-bottom:1px solid color-mix(in srgb, currentColor 15%, transparent); overflow-wrap:anywhere; }
+.musid-option small { display:block; margin-block:5px 9px; opacity:.78; }
+.musid-option .discovery-actions { margin:0; }
+.musid-summary { padding:12px; border-radius:10px; background:color-mix(in srgb, var(--blue) 12%, transparent); }

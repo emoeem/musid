@@ -366,6 +366,10 @@ pub use jellyfin_emby::{
     JellyfinQuickConnectLogin,
 };
 pub use library::SourceId;
+pub use musid::center::{
+    MusidHealth, MusidResolution, musid_health, musid_note_resolution, musid_pin, musid_policy,
+    musid_provider_health, musid_resolution, musid_save_choice,
+};
 pub use musid::{
     MusidBrowseTrack, MusidChartSummary, MusidLoginState, MusidPlaylistCategoryInfo,
     MusidPlaylistSummary, MusidProviderInfo, MusidProviderStatus, MusidQrPoll, MusidQrPollState,
@@ -375,13 +379,14 @@ pub use musid::{
     musid_lx_remove, musid_lx_set_enabled, musid_lx_set_enabled_public, musid_lx_set_prefer,
     musid_lx_state, musid_playlist_categories, musid_poll_qr_login, musid_provider_statuses,
     musid_providers, musid_set_cookies, musid_start_qr_login, musid_start_wechat_qr_login,
+    settings_from_configuration as musid_settings,
 };
 pub use musid_lx::{MusidLxScriptInfo, MusidLxState};
 pub use musid_sync::{
     MusidSyncCollection, MusidSyncDirection, MusidSyncFailure, MusidSyncKind, MusidSyncOptions,
     MusidSyncPlan, MusidSyncPolicy, MusidSyncProgress, MusidSyncReport, MusidSyncTarget,
-    musid_sync_cancel, musid_sync_collections, musid_sync_plan, musid_sync_progress,
-    musid_sync_providers, musid_sync_run,
+    musid_schedule, musid_sync_cancel, musid_sync_collections, musid_sync_due, musid_sync_history,
+    musid_sync_plan, musid_sync_progress, musid_sync_providers, musid_sync_run,
 };
 pub use operations::{
     ArtworkChange, ArtworkEdit, ArtworkEditing, ArtworkStorage, ImageBytes, LyricsStorage,

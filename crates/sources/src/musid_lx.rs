@@ -1017,8 +1017,12 @@ struct LxNodeEngine {
 }
 
 impl LxNodeEngine {
-    fn spawn(script_path: &Path, runtime_dir: &Path) -> Result<Self, String> {
-        crate::offline::check().map_err(|error| error.to_string())?;
+    fn spawn(
+        script_path: &Path,
+        runtime_dir: &Path,
+        check_offline: fn() -> SourceResult<()>,
+    ) -> Result<Self, String> {
+        check_offline().map_err(|error| error.to_string())?;
         let caps = node_capabilities();
         if !caps.available {
             return Err(
@@ -1326,6 +1330,7 @@ fn is_engine_transport_failure(message: &str) -> bool {
 pub(crate) struct LxSourceManager {
     storage_dir: Option<PathBuf>,
     runtime_dir: PathBuf,
+    check_offline: fn() -> SourceResult<()>,
     manifest: Mutex<StoredLxManifest>,
     /// Scripts whose engine failed to start or was killed. Resolves skip them instead of paying
     /// the start-up timeout on every play, until the user reloads, toggles or re-imports them.
@@ -1358,6 +1363,7 @@ fn stage_and_probe(
     code: Vec<u8>,
     runtime_dir: &Path,
     protect: bool,
+    check_offline: fn() -> SourceResult<()>,
 ) -> SourceResult<Probe> {
     std::fs::create_dir_all(scripts_dir)
         .map_err(|e| SourceError::InvalidConfig(format!("cannot create scripts dir: {e}")))?;
@@ -1366,7 +1372,7 @@ fn stage_and_probe(
     staged
         .write_all(&code)
         .map_err(|e| SourceError::InvalidConfig(format!("cannot stage LX script: {e}")))?;
-    let probe = LxNodeEngine::spawn(staged.path(), runtime_dir);
+    let probe = LxNodeEngine::spawn(staged.path(), runtime_dir, check_offline);
     if protect && let Err(error) = &probe {
         // `staged` is deleted when dropped, so the installed file is never touched.
         return Err(SourceError::InvalidConfig(format!(
@@ -1573,6 +1579,7 @@ impl LxSourceManager {
         Self {
             storage_dir,
             runtime_dir,
+            check_offline: crate::offline::check,
             manifest: Mutex::new(manifest),
             suspended: Mutex::new(suspended),
             engines: Mutex::new(HashMap::new()),
@@ -1820,15 +1827,17 @@ impl LxSourceManager {
         let scripts_dir = self.scripts_dir();
         let target_path = self.script_path(&id);
         let runtime_dir = self.runtime_dir.clone();
+        let check_offline = self.check_offline;
         let probed = tokio::task::spawn_blocking(move || {
             // A script can call its HTTP API during initialization.
-            crate::offline::check()?;
+            check_offline()?;
             stage_and_probe(
                 &scripts_dir,
                 &target_path,
                 code.into_bytes(),
                 &runtime_dir,
                 protect,
+                check_offline,
             )
         })
         .await
@@ -1999,7 +2008,7 @@ impl LxSourceManager {
         }
         let url = script_url(trimmed)?;
         let public_only = importer == Importer::RemoteClient;
-        crate::offline::check()?;
+        (self.check_offline)()?;
         let code = self.download_script(url, public_only).await?;
         if public_only {
             self.install_remote_script(trimmed.to_owned(), code).await
@@ -2025,13 +2034,13 @@ impl LxSourceManager {
         let mut current = url;
         let mut redirects = 0;
         loop {
-            crate::offline::check()?;
+            (self.check_offline)()?;
             if public_only {
                 ensure_public_url(&current).await?;
             }
             // The offline setting may change during DNS resolution. Check again immediately
             // before sending this redirect hop.
-            crate::offline::check()?;
+            (self.check_offline)()?;
             let response =
                 client.get(current.clone()).send().await.map_err(|e| {
                     SourceError::Network(format!("failed to download LX script: {e}"))
@@ -2175,7 +2184,11 @@ impl LxSourceManager {
         if !path.is_file() {
             return Err("cached LX script file does not exist".to_owned());
         }
-        let engine = Arc::new(Mutex::new(LxNodeEngine::spawn(&path, &self.runtime_dir)?));
+        let engine = Arc::new(Mutex::new(LxNodeEngine::spawn(
+            &path,
+            &self.runtime_dir,
+            self.check_offline,
+        )?));
         Ok(Arc::clone(
             self.engines
                 .lock()
@@ -2433,14 +2446,15 @@ impl LxSourceManager {
             return Err(err);
         }
         let script_path = self.script_path(script_id);
-        let restarted = match LxNodeEngine::spawn(&script_path, &self.runtime_dir) {
-            Ok(restarted) => restarted,
-            Err(err) => {
-                // The engine is gone and will not come back: take the script out of rotation.
-                self.mark_failed(script_id, &err);
-                return Err(err);
-            }
-        };
+        let restarted =
+            match LxNodeEngine::spawn(&script_path, &self.runtime_dir, self.check_offline) {
+                Ok(restarted) => restarted,
+                Err(err) => {
+                    // The engine is gone and will not come back: take the script out of rotation.
+                    self.mark_failed(script_id, &err);
+                    return Err(err);
+                }
+            };
         let mut guard = engine.lock();
         *guard = restarted;
         guard.call_action(action, platform, info)
@@ -2964,17 +2978,21 @@ mod tests {
     #[tokio::test]
     async fn importing_or_probing_a_script_is_blocked_while_offline() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let manager = Arc::new(LxSourceManager::in_dir(temp.path()));
+        let mut manager = LxSourceManager::in_dir(temp.path());
+        manager.check_offline = || Err(SourceError::Network("offline for this manager".into()));
+        let manager = Arc::new(manager);
         let script = temp.path().join("source.js");
         std::fs::write(&script, WORKING_SCRIPT).expect("source script");
-        crate::offline::set_offline(true);
         let import = manager.import_file(&script).await;
         let probe = manager
             .install_script("offline.js".into(), WORKING_SCRIPT.into())
             .await;
-        crate::offline::set_offline(false);
-        assert!(import.is_err());
-        assert!(probe.is_err());
+        for result in [import, probe] {
+            assert!(
+                matches!(result, Err(SourceError::Network(message)) if message == "offline for this manager")
+            );
+        }
+        assert!(!manager.scripts_dir().exists());
         assert!(manager.manifest.lock().scripts.is_empty());
         assert!(manager.engines.lock().is_empty());
     }

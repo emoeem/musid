@@ -10,6 +10,8 @@ use library::{
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Searched {
     pub found: SearchFound,
+    // Each query owns its own buffer. No subsequent query can consume late answers.
+    live: Option<std::sync::Arc<parking_lot::Mutex<(sources::SearchPage, bool)>>>,
     /// Where the server's next page of each kind (tracks, albums, artists) starts, for a kind
     /// it may hold more of; None when the server found none of the results.
     pub next: Option<[Option<usize>; 3]>,
@@ -21,15 +23,24 @@ pub(crate) struct Searched {
     pub plugins: Vec<crate::plugins::PluginFound>,
 }
 
+impl Searched {
+    /// Whether a server is still answering this search, so a page shows more as it does.
+    pub(crate) fn live(&self) -> bool {
+        self.live.is_some()
+    }
+}
+
 /// What `query` finds in the sections and the scope Search is set to: titles, from the
 /// selected source's server where it searches live and Search looks there, else from the
 /// Catalog; or lyrics, which the Catalog matches. While pages show only what plays here, the
-/// Catalog answers alone.
+/// Catalog answers alone. A server answering as it goes is followed, so the page shows more
+/// as it answers, unless the page is read `once`.
 pub(crate) async fn search(
     owner: &super::SourceOwner,
     selected: Option<&SelectedLibrary>,
     mode: SearchMode,
     query: &str,
+    once: bool,
     cancel: &ReadCancellation,
 ) -> LibraryResult<Searched> {
     let (scope, sections) = {
@@ -55,9 +66,71 @@ pub(crate) async fn search(
     {
         let offsets =
             SearchSection::SERVER.map(|section| searched.sections.contains(&section).then_some(0));
-        let page = match offsets.iter().any(Option::is_some) {
-            true => server_page(owner, selected, query, offsets, cancel).await?,
-            false => None,
+        let page = if offsets.iter().any(Option::is_some)
+            && let Some(source) = owner.cached_client(&selected.source_id)
+            && source.progressive_search(query)
+        {
+            let (tx, rx) = async_channel::bounded(2);
+            let catalog = owner.shared.catalog.clone();
+            let keyword = query.to_string();
+            let folder = selected.music_folder_key;
+            let task = owner.shared.runtime.spawn(async move {
+                source
+                    .search_providers(&catalog, &keyword, offsets, folder, !once, tx)
+                    .await
+            });
+            let first = tokio::select! {
+                answer=rx.recv()=>answer,
+                ()=cancel.cancelled()=>{task.abort();return Err(LibraryError::ReadCancelled);}
+            };
+            if let Ok(mut page) = first {
+                // Each later answer goes to the page that holds this search and reads again
+                // as one arrives. A page read once ends the search here: nothing would read
+                // the page again, so no later answer is waited for.
+                if !once {
+                    let live = std::sync::Arc::new(parking_lot::Mutex::new((page.clone(), false)));
+                    searched.live = Some(live.clone());
+                    let owner = owner.clone();
+                    owner.shared.runtime.clone().spawn(async move {
+                        while let Ok(batch) = rx.recv().await {
+                            if std::sync::Arc::strong_count(&live) == 1 {
+                                task.abort();
+                                return;
+                            }
+                            {
+                                let mut state = live.lock();
+                                for (i, items) in batch.keys.into_iter().enumerate() {
+                                    for id in items {
+                                        if !state.0.keys[i].contains(&id) {
+                                            state.0.keys[i].push(id);
+                                        }
+                                    }
+                                    state.0.more[i] |= batch.more[i];
+                                }
+                            }
+                            owner.notice(super::feed::Notice::Found);
+                        }
+                        live.lock().1 = true;
+                        owner.notice(super::feed::Notice::Found);
+                    });
+                } else {
+                    task.abort();
+                }
+                page.more = [false; 3];
+                Some(Ok(page))
+            } else {
+                match task.await {
+                    Ok(Ok(())) => Some(Ok(sources::SearchPage::default())),
+                    _ => Some(Err(sources::SourceError::Network(
+                        "No music service answered".into(),
+                    ))),
+                }
+            }
+        } else {
+            match offsets.iter().any(Option::is_some) {
+                true => server_page(owner, selected, query, offsets, cancel).await?,
+                false => None,
+            }
         };
         match page {
             Some(Ok(page)) => {
@@ -130,13 +203,39 @@ fn services(owner: &super::SourceOwner, mode: SearchMode, query: &str, searched:
     }
     let settings = owner.shared.settings.load();
     let services = (settings.sources.configured.iter())
-        .filter(|configured| configured.configuration.kind == library::SourceKind::Service.name())
+        .filter(|configured| {
+            configured.configuration.kind == library::SourceKind::Service.name()
+                || configured.configuration.kind == library::SourceKind::Musid.name()
+        })
         .filter_map(|configured| owner.cached_client(&configured.configuration.source_id))
         .collect::<Vec<_>>();
     for service in services {
         let (owner, query) = (owner.clone(), query.to_owned());
         owner.shared.runtime.clone().spawn(async move {
             let catalog = &owner.shared.catalog;
+            if service.progressive_search(&query) {
+                let (tx, rx) = async_channel::bounded(2);
+                let search = service.search_providers(catalog, &query, offsets, None, true, tx);
+                let publish = async {
+                    while let Ok(page) = rx.recv().await {
+                        {
+                            let mut found = owner.shared.service_found.lock();
+                            let Some((_, pages)) =
+                                found.iter_mut().find(|(asked, _)| *asked == query)
+                            else {
+                                return Err(sources::SourceError::Cancelled);
+                            };
+                            pages.push(page.keys);
+                        }
+                        owner.notice(super::feed::Notice::Found);
+                    }
+                    Ok(())
+                };
+                if let Err(error) = tokio::try_join!(search, publish) {
+                    tracing::debug!(%error, "Musid search ended");
+                }
+                return;
+            }
             match service.live_search(catalog, &query, offsets, None).await {
                 Some(Ok(page)) if page.keys.iter().any(|keys| !keys.is_empty()) => {
                     {
@@ -182,7 +281,17 @@ pub(crate) async fn again(
     cancel: &ReadCancellation,
 ) -> LibraryResult<Searched> {
     let mut searched = previous.clone();
-    if searched.next.is_some() {
+    if let Some(live) = &previous.live {
+        let (page, done) = &*live.lock();
+        for (i, section) in SearchSection::SERVER.into_iter().enumerate() {
+            searched.found.keys[section.index()].clone_from(&page.keys[i]);
+        }
+        if *done {
+            searched.next = Some(page.more.map(|more| more.then_some(library::SEARCH_PAGE)));
+            searched.live = None;
+        }
+    }
+    if searched.next.is_some() && previous.live.is_none() {
         searched.found = owner.shared.catalog.search_held(&previous.found);
     }
     let matched = matched(owner, selected, mode, query, &searched, cancel).await?;

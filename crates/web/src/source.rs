@@ -61,7 +61,13 @@ pub(super) fn routes() -> Router<ProductHandles> {
         .route("/api/sources/plex/profiles", post(plex_profiles))
         .route("/api/sources/plex/logins", get(plex_logins))
         .route("/api/sources/plex/servers", post(plex_servers))
+        .route("/api/sources/musid/listen", post(musid_listen))
+        .route("/api/sources/musid/choose", post(musid_choose))
         .route("/api/sources/musid/discover", post(musid_discover))
+        .route(
+            "/api/sources/musid/discovery-providers",
+            get(musid_discovery_providers),
+        )
         .route("/api/sources/musid/providers", get(musid_providers))
         .route("/api/sources/musid/qr/start", post(musid_qr_start))
         .route("/api/sources/musid/qr/poll", post(musid_qr_poll))
@@ -84,6 +90,8 @@ pub(super) fn routes() -> Router<ProductHandles> {
             "/api/sources/musid/sync/collections",
             get(musid_sync_collections),
         )
+        .route("/api/sources/musid/sync/history", get(musid_sync_history))
+        .route("/api/sources/musid/sync/schedule", post(musid_schedule))
         .route("/api/sources/musid/sync/progress", get(musid_sync_progress))
         .route("/api/sources/musid/sync/plan", post(musid_sync_plan))
         .route("/api/sources/musid/sync/run", post(musid_sync_run))
@@ -1032,6 +1040,53 @@ enum Discovery {
     },
 }
 
+async fn musid_listen(
+    State(products): State<ProductHandles>,
+    request: Request<Body>,
+) -> Result<Response<Body>, Error> {
+    #[derive(Deserialize)]
+    struct Input {
+        operation: String,
+        #[serde(default)]
+        uri: String,
+    }
+    let Input { operation, uri } = body(request).await?;
+    let source = &products.source;
+    let picks = if operation == "status" {
+        Vec::new()
+    } else {
+        source
+            .musid_picks(operation, uri.clone())
+            .await
+            .map_err(bad_request)?
+    };
+    let health: serde_json::Value =
+        serde_json::from_str(&source.musid_health()).map_err(internal)?;
+    Ok(json_response(
+        StatusCode::OK,
+        json!({"items":picks,"health":health,"failures":source.musid_search_failures(),"policy":source.musid_policy(),"resolution":source.musid_resolution(uri)}),
+    ))
+}
+async fn musid_choose(
+    State(products): State<ProductHandles>,
+    request: Request<Body>,
+) -> Result<Response<Body>, Error> {
+    #[derive(Deserialize)]
+    struct Input {
+        kind: String,
+        #[serde(default)]
+        uri: String,
+        choice: String,
+    }
+    let Input { kind, uri, choice } = body(request).await?;
+    products
+        .source
+        .musid_choose(uri, kind, choice)
+        .await
+        .map_err(bad_request)?;
+    Ok(json_response(StatusCode::OK, json!({"saved":true})))
+}
+
 async fn musid_discover(
     State(products): State<ProductHandles>,
     request: Request<Body>,
@@ -1098,6 +1153,13 @@ fn discovery_tracks(rows: Vec<sources::MusidBrowseTrack>) -> Value {
         "duration":rufin_core::settings::presentation::format_duration((track.duration_millis.max(0) / 1000) as u32),
         "picture":track.artwork_binding.as_deref().map(media::picture),
     })).collect())
+}
+
+async fn musid_discovery_providers(State(products): State<ProductHandles>) -> Response<Body> {
+    json_response(
+        StatusCode::OK,
+        json!({"providers":products.source.musid_discovery_providers()}),
+    )
 }
 
 async fn musid_providers(State(products): State<ProductHandles>) -> Response<Body> {
@@ -1232,6 +1294,29 @@ async fn musid_sync_collections(
     ))
 }
 
+async fn musid_sync_history(State(products): State<ProductHandles>) -> Response<Body> {
+    json_response(
+        StatusCode::OK,
+        json!({"entries":products.source.musid_sync_history()}),
+    )
+}
+async fn musid_schedule(
+    State(products): State<ProductHandles>,
+    request: Request<Body>,
+) -> Result<Response<Body>, Error> {
+    #[derive(Deserialize)]
+    struct Input {
+        plan: Option<sources::MusidSyncPlan>,
+        days: u32,
+    }
+    let input: Input = body(request).await?;
+    products
+        .source
+        .musid_schedule(input.plan, input.days)
+        .await
+        .map_err(bad_request)?;
+    Ok(json_response(StatusCode::OK, json!({"saved":true})))
+}
 async fn musid_sync_progress(State(products): State<ProductHandles>) -> Response<Body> {
     json_response(StatusCode::OK, json!(products.source.musid_sync_progress()))
 }

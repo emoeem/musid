@@ -609,7 +609,7 @@ fn sync_target_title(target: &MusidSyncTarget) -> String {
 
 /// What one plan would do, as the preview shows it.
 fn sync_plan_text(plan: &MusidSyncPlan) -> String {
-    format!(
+    let mut text = format!(
         "{} → {}: {}",
         plan.source.name,
         sync_target_title(&plan.target),
@@ -631,7 +631,17 @@ fn sync_plan_text(plan: &MusidSyncPlan) -> String {
             ),
         ]
         .join(" · ")
-    )
+    );
+    for (mark, songs) in [
+        ("+", &plan.to_add),
+        ("−", &plan.to_remove),
+        ("⚠", &plan.conflicts),
+    ] {
+        for song in songs {
+            text.push_str(&format!("\n{mark} {song}"));
+        }
+    }
+    text
 }
 
 /// What one sync did, as the dialog shows it.
@@ -654,26 +664,29 @@ fn sync_report_text(report: &MusidSyncReport) -> String {
         "{count} songs were already there",
         report.already_present,
     ));
-    if !report.cancelled {
+    lines.push(sync_count(
+        "{count} song removed",
+        "{count} songs removed",
+        report.removed,
+    ));
+    if report.unconfirmed > 0 {
         lines.push(sync_count(
-            "{count} song removed",
-            "{count} songs removed",
-            report.removed,
+            "{count} change could not be confirmed",
+            "{count} changes could not be confirmed",
+            report.unconfirmed,
         ));
     }
-    if !report.failed.is_empty() {
-        lines.push(sync_count(
-            "{count} song was not found there:",
-            "{count} songs were not found there:",
-            report.failed.len() as u32,
-        ));
-        lines.extend(
-            report
-                .failed
-                .iter()
-                .map(|failed| format!("{} · {}", failed.title, failed.artist)),
-        );
+    if let Some(error) = &report.error {
+        lines.push(error.clone());
     }
+    lines.extend(report.failed.iter().map(|failed| {
+        format!(
+            "{} · {}: {}",
+            failed.title,
+            failed.artist,
+            tr(&failed.reason)
+        )
+    }));
     lines.join("\n")
 }
 
@@ -838,6 +851,21 @@ fn show_sync_dialog(shell: &Rc<Shell>, providers: Vec<MusidProviderInfo>) {
     actions.append(&preview_btn);
     actions.append(&sync_btn);
     body.append(&actions);
+    let repeat = adw::WrapBox::builder()
+        .child_spacing(6)
+        .line_spacing(6)
+        .build();
+    let interval =
+        gtk::DropDown::from_strings(&[&tr("Daily"), &tr("Weekly"), &tr("Every 30 days")]);
+    let schedule = gtk::Button::with_label(&tr("Schedule additions"));
+    let stop_schedule = gtk::Button::with_label(&tr("Stop schedule"));
+    let history = gtk::Button::with_label(&tr("Sync history"));
+    repeat.append(&interval);
+    for btn in [&schedule, &stop_schedule, &history] {
+        btn.add_css_class("flat");
+        repeat.append(btn);
+    }
+    body.append(&repeat);
 
     // On a window shorter than the form, the rest of it scrolls.
     let scroller = gtk::ScrolledWindow::builder()
@@ -905,10 +933,69 @@ fn show_sync_dialog(shell: &Rc<Shell>, providers: Vec<MusidProviderInfo>) {
             .connect_clicked(move |_| source.musid_sync_cancel());
     }
 
+    for (action, btn) in [
+        ("schedule", schedule),
+        ("stop", stop_schedule),
+        ("history", history),
+    ] {
+        let draft = draft.clone();
+        let interval = interval.clone();
+        let source = source.clone();
+        let weak = weak_widgets.clone();
+        btn.connect_clicked(move |_| {
+            let Some(widgets) = weak.upgrade() else {
+                return;
+            };
+            let days = if action == "schedule" {
+                [1, 7, 30]
+                    .get(interval.selected() as usize)
+                    .copied()
+                    .unwrap_or(7)
+            } else {
+                0
+            };
+            let plan = {
+                let state = draft.borrow();
+                if days > 0
+                    && (state.options != MusidSyncOptions::default() || state.plans.len() != 1)
+                {
+                    sync_show_preview(
+                        &widgets.preview,
+                        &tr("Preview one-way additions to an existing playlist first."),
+                        true,
+                    );
+                    return;
+                }
+                state.plans.first().cloned()
+            };
+            let source = source.clone();
+            glib::spawn_future_local(async move {
+                if action != "history"
+                    && let Err(e) = source.musid_schedule(plan, days).await
+                {
+                    sync_show_preview(&widgets.preview, &e.to_string(), true);
+                    return;
+                }
+                let entries = source.musid_sync_history();
+                sync_show_preview(
+                    &widgets.preview,
+                    &if entries.is_empty() {
+                        tr("Nothing here yet")
+                    } else {
+                        entries.join("\n")
+                    },
+                    false,
+                );
+            });
+        });
+    }
+    let preview_revision = Rc::new(Cell::new(0u64));
     let invalidate: Rc<dyn Fn()> = Rc::new({
         let draft = Rc::clone(&draft);
+        let preview_revision = Rc::clone(&preview_revision);
         let weak_widgets = weak_widgets.clone();
         move || {
+            preview_revision.set(preview_revision.get().wrapping_add(1));
             draft.borrow_mut().plans.clear();
             if let Some(widgets) = weak_widgets.upgrade() {
                 sync_show_preview(&widgets.preview, &sync_hint(), false);
@@ -1261,7 +1348,11 @@ fn show_sync_dialog(shell: &Rc<Shell>, providers: Vec<MusidProviderInfo>) {
         let draft = Rc::clone(&draft);
         let weak_widgets = weak_widgets.clone();
         let source = source.clone();
+        let preview_revision = Rc::clone(&preview_revision);
+        let invalidate = Rc::clone(&invalidate);
         widgets.preview_btn.connect_clicked(move |_| {
+            invalidate();
+            let revision = preview_revision.get();
             let (selection, options) = {
                 let state = draft.borrow();
                 (state.selection(), state.options)
@@ -1287,12 +1378,16 @@ fn show_sync_dialog(shell: &Rc<Shell>, providers: Vec<MusidProviderInfo>) {
             let draft = Rc::clone(&draft);
             let weak_widgets = weak_widgets.clone();
             let source = source.clone();
+            let preview_revision = Rc::clone(&preview_revision);
             glib::spawn_future_local(async move {
                 let plans = source.musid_sync_plan(collection, target, options).await;
                 let Some(widgets) = weak_widgets.upgrade() else {
                     return;
                 };
                 widgets.preview_btn.set_sensitive(true);
+                if preview_revision.get() != revision {
+                    return;
+                }
                 match plans {
                     Ok(plans) => {
                         let text = plans
@@ -1359,7 +1454,11 @@ fn show_sync_dialog(shell: &Rc<Shell>, providers: Vec<MusidProviderInfo>) {
                             .map(sync_report_text)
                             .collect::<Vec<_>>()
                             .join("\n\n");
-                        sync_show_preview(&widgets.preview, &text, false);
+                        sync_show_preview(
+                            &widgets.preview,
+                            &text,
+                            reports.iter().any(|report| report.error.is_some()),
+                        );
                     }
                     Err(error) => {
                         sync_show_preview(&widgets.preview, &error.to_string(), true);

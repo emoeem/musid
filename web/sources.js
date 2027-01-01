@@ -817,13 +817,15 @@ function musidSyncFields(providers) {
   const added = (count) => (count === 1 ? tr("{count} song added", { count }) : tr("{count} songs added", { count }));
   const wasThere = (count) => (count === 1 ? tr("{count} song was already there", { count }) : tr("{count} songs were already there", { count }));
   const removed = (count) => (count === 1 ? tr("{count} song removed", { count }) : tr("{count} songs removed", { count }));
-  const notFound = (count) => (count === 1 ? tr("{count} song was not found there:", { count }) : tr("{count} songs were not found there:", { count }));
+  const unconfirmed = (count) => (count === 1 ? tr("{count} change could not be confirmed", { count }) : tr("{count} changes could not be confirmed", { count }));
+  let previewRevision = 0;
   const show = (text, failed) => {
     output.textContent = text;
     output.classList.toggle("error", Boolean(failed));
     output.hidden = false;
   };
   const invalidate = () => {
+    previewRevision += 1;
     plans = [];
     output.hidden = true;
     syncBtn.disabled = true;
@@ -902,20 +904,18 @@ function musidSyncFields(providers) {
       toAdd(plan.additions),
       alreadyThere(plan.already_present),
       toRemove(plan.removals),
-    ].join(" · ")}`;
+    ].join(" · ")}` + [...(plan.to_add || []).map(x => "\n+ " + x),
+      ...(plan.to_remove || []).map(x => "\n− " + x), ...(plan.conflicts || []).map(x => "\n⚠ " + x)].join("");
   const reportText = (report) => [
     report.cancelled
       ? tr("Stopped before the end, in {target}:", { target: report.target_name })
       : tr("In {target}:", { target: report.target_name }),
     added(report.added),
     wasThere(report.already_present),
-    ...(report.cancelled ? [] : [removed(report.removed)]),
-    ...(report.failed?.length
-      ? [
-        notFound(report.failed.length),
-        ...report.failed.map((failed) => `${failed.title} · ${failed.artist}`),
-      ]
-      : []),
+    removed(report.removed),
+    ...(report.unconfirmed ? [unconfirmed(report.unconfirmed)] : []),
+    ...(report.error ? [report.error] : []),
+    ...(report.failed || []).map((failed) => `${failed.title} · ${failed.artist}: ${tr(failed.reason)}`),
   ].join("\n");
   const progressText = (where) =>
     where.to_write > 0
@@ -948,21 +948,26 @@ function musidSyncFields(providers) {
   const stopBtn = button(tr("Stop"), () => api("/sources/musid/sync/cancel", "POST"), null, "text-button");
   stopBtn.hidden = true;
   const previewBtn = button(tr("Preview"), async () => {
+    invalidate();
+    const revision = previewRevision;
+    const chosenOptions = options();
     try {
       // Nothing can be compared while a service's playlists are still being read, or without
       // a playlist of the source and a target.
       const chosen = await selection();
+      if (revision !== previewRevision) return;
       if (!chosen) {
         show(tr("Choose a playlist and a target"), false);
         return;
       }
       show(tr("Comparing the two collections..."), false);
-      const answer = await api("/sources/musid/sync/plan", "POST", { ...chosen, options: options() });
+      const answer = await api("/sources/musid/sync/plan", "POST", { ...chosen, options: chosenOptions });
+      if (revision !== previewRevision) return;
       plans = answer.plans || [];
       show(plans.map(planText).join("\n"), false);
       syncBtn.disabled = !plans.length;
     } catch (error) {
-      show(error.message, true);
+      if (revision === previewRevision) show(error.message, true);
     }
   }, null, "text-button");
   const syncBtn = button(tr("Sync"), async () => {
@@ -981,7 +986,8 @@ function musidSyncFields(providers) {
       .catch(() => {}), 400);
     try {
       const answer = await api("/sources/musid/sync/run", "POST", { plans, options: options() });
-      show((answer.reports || []).map(reportText).join("\n\n"), false);
+      const reports = answer.reports || [];
+      show(reports.map(reportText).join("\n\n"), reports.some((report) => report.error));
     } catch (error) {
       show(error.message, true);
     } finally {
@@ -1046,6 +1052,25 @@ function musidSyncFields(providers) {
   const actions = el("div", "pref-row musid-sync-actions");
   actions.append(stopBtn, previewBtn, syncBtn);
   fragment.append(actions);
+  const interval = choose([["1", tr("Daily")], ["7", tr("Weekly")], ["30", tr("Every 30 days")]]);
+  const schedule = async (days) => {
+    const plan = plans[0];
+    if (days && (plans.length !== 1 || !plan.target.Existing || options().policy !== "Additive" || options().direction !== "SourceToTarget")) {
+      show(tr("Preview one-way additions to an existing playlist first."), true);
+      return;
+    }
+    await api("/sources/musid/sync/schedule", "POST", { days, plan: days ? plan : null });
+    await history();
+  };
+  const history = async () => {
+    const data = await api("/sources/musid/sync/history");
+    show(data.entries.join("\n") || tr("Nothing here yet"), false);
+  };
+  const repeat = el("div", "pref-row musid-sync-actions");
+  repeat.append(button(tr("Schedule additions"), () => schedule(Number(interval.value)), null, "text-button"),
+    button(tr("Stop schedule"), () => schedule(0), null, "text-button"),
+    button(tr("Sync history"), history, null, "text-button"));
+  fragment.append(row(tr("Automatic sync"), interval), repeat);
   redraw();
   return fragment;
 }

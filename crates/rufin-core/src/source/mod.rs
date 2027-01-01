@@ -7,6 +7,8 @@ pub mod feed;
 pub mod folders;
 mod integrations;
 mod mosaics;
+mod musid;
+pub use musid::MusidPick;
 mod offline;
 mod outbox;
 mod pins;
@@ -235,6 +237,7 @@ impl Shared {
 
     /// The configured sources, the selection or the folder mappings changed.
     pub(crate) fn configured(&self) {
+        self.service_found.lock().clear();
         self.configuration_changed.send_replace(());
     }
 
@@ -577,6 +580,23 @@ impl SourceOwner {
         let offline = self.shared.settings.load().ui.application.offline;
         sources::offline::set_offline(offline);
         self.shared.downloads.set_offline(offline);
+        let weak = Arc::downgrade(&self.shared);
+        self.shared.runtime.spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                let Some(shared) = weak.upgrade() else { break };
+                if shared
+                    .settings
+                    .load()
+                    .sources
+                    .configured
+                    .iter()
+                    .any(|s| s.configuration.kind == "musid")
+                {
+                    sources::musid_sync_due().await;
+                }
+            }
+        });
         crate::settings::follow(
             &self.shared.runtime,
             &self.shared.settings,
@@ -5237,6 +5257,20 @@ impl SourceOwner {
         sources::musid_providers()
     }
 
+    /// Discovery follows the same source as the detail and save operations.
+    pub fn musid_discovery_providers(&self) -> Vec<sources::MusidProviderInfo> {
+        let mut all = sources::musid_providers();
+        if let Some(id) = self.musid_source_id()
+            && let Some(config) = self.configuration(&id)
+        {
+            let Ok(settings) = sources::musid_settings(&config) else {
+                return Vec::new();
+            };
+            all.retain(|p| !settings.disabled_providers.contains(&p.id));
+        }
+        all
+    }
+
     pub async fn musid_provider_statuses(&self) -> Vec<sources::MusidProviderStatus> {
         let (sender, receiver) = async_channel::bounded(1);
         self.shared.runtime.spawn(async move {
@@ -5544,6 +5578,7 @@ impl SourceOwner {
         &self,
         provider_id: String,
     ) -> sources::SourceResult<Vec<sources::MusidChartSummary>> {
+        self.require_musid_provider(&provider_id)?;
         let (sender, receiver) = async_channel::bounded(1);
         self.shared.runtime.spawn(async move {
             let _ = sender.try_send(sources::musid_list_charts(&provider_id).await);
@@ -5558,6 +5593,7 @@ impl SourceOwner {
         &self,
         provider_id: String,
     ) -> sources::SourceResult<Vec<sources::MusidPlaylistCategoryInfo>> {
+        self.require_musid_provider(&provider_id)?;
         let (sender, receiver) = async_channel::bounded(1);
         self.shared.runtime.spawn(async move {
             let _ = sender.try_send(sources::musid_playlist_categories(&provider_id).await);
@@ -5576,6 +5612,7 @@ impl SourceOwner {
         page: u32,
         page_size: u32,
     ) -> sources::SourceResult<Vec<sources::MusidPlaylistSummary>> {
+        self.require_musid_provider(&provider_id)?;
         let (sender, receiver) = async_channel::bounded(1);
         self.shared.runtime.spawn(async move {
             let _ = sender.try_send(
@@ -5595,6 +5632,7 @@ impl SourceOwner {
         chart_id: String,
         save_title: Option<String>,
     ) -> sources::SourceResult<Vec<sources::MusidBrowseTrack>> {
+        self.require_musid_provider(&provider_id)?;
         sources::offline::check()?;
         let client = self.active_or_provisioned_musid_client().await?;
         let catalog = Arc::clone(&self.shared.catalog);
@@ -5619,6 +5657,7 @@ impl SourceOwner {
         save_title: Option<String>,
         save_artwork_url: Option<String>,
     ) -> sources::SourceResult<Vec<sources::MusidBrowseTrack>> {
+        self.require_musid_provider(&provider_id)?;
         sources::offline::check()?;
         let client = self.active_or_provisioned_musid_client().await?;
         let catalog = Arc::clone(&self.shared.catalog);
@@ -5707,7 +5746,24 @@ impl SourceOwner {
         sources::musid_sync_cancel();
     }
 
-    /// Where the sync that runs is.
+    /// The automatic link's next run, then the latest sync results, newest first.
+    pub fn musid_sync_history(&self) -> Vec<String> {
+        sources::musid_sync_history()
+    }
+
+    /// Sets the one automatic link from a one-way additive preview, to run every `days` of 1, 7
+    /// or 30 while the app runs; `days` of 0 stops it.
+    pub async fn musid_schedule(
+        &self,
+        plan: Option<sources::MusidSyncPlan>,
+        days: u32,
+    ) -> sources::SourceResult<()> {
+        self.shared
+            .runtime
+            .spawn_blocking(move || sources::musid_schedule(plan, days))
+            .await
+            .map_err(|e| SourceError::Other(e.to_string()))?
+    }
     pub fn musid_sync_progress(&self) -> sources::MusidSyncProgress {
         sources::musid_sync_progress()
     }
@@ -5735,29 +5791,39 @@ impl SourceOwner {
 impl SourceOwner {
     // Outside the block exported to Android: UniFFI exports every function of such a block,
     // and the client it returns is not a type that crosses the FFI.
+    fn musid_source_id(&self) -> Option<SourceId> {
+        let configured = self.list_sources();
+        configured
+            .selected_source_id
+            .as_ref()
+            .and_then(|sel| {
+                configured
+                    .sources
+                    .iter()
+                    .find(|s| &s.id == sel && s.kind == "musid")
+            })
+            .or_else(|| configured.sources.iter().find(|s| s.kind == "musid"))
+            .map(|s| s.id.clone())
+    }
+    fn require_musid_provider(&self, id: &str) -> sources::SourceResult<()> {
+        if self.musid_discovery_providers().iter().any(|p| p.id == id) {
+            Ok(())
+        } else {
+            Err(SourceError::InvalidRequest(
+                "Music service disabled or unavailable",
+            ))
+        }
+    }
+
     async fn active_or_provisioned_musid_client(
         &self,
     ) -> sources::SourceResult<Arc<sources::Source>> {
-        let find_musid_id = || {
-            let configured = self.list_sources();
-            configured
-                .selected_source_id
-                .as_ref()
-                .and_then(|sel| {
-                    configured
-                        .sources
-                        .iter()
-                        .find(|s| &s.id == sel && s.kind == "musid")
-                })
-                .or_else(|| configured.sources.iter().find(|s| s.kind == "musid"))
-                .map(|s| s.id.clone())
-        };
-        let source_id = match find_musid_id() {
+        let source_id = match self.musid_source_id() {
             Some(id) => id,
             None => {
                 self.save_musid(None, String::new(), sources::MusidSettingsInput::default())
                     .await?;
-                find_musid_id().ok_or_else(|| {
+                self.musid_source_id().ok_or_else(|| {
                     SourceError::InvalidConfig("Could not initialize musid source".into())
                 })?
             }

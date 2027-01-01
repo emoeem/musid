@@ -153,7 +153,7 @@ fn play_browse_tracks(shell: &Shell, tracks: &[MusidBrowseTrack], placement: Que
 }
 
 fn build_track_row_widget(
-    shell: &Shell,
+    shell: &Rc<Shell>,
     track: &MusidBrowseTrack,
     show_rank: bool,
 ) -> gtk::ListBoxRow {
@@ -243,6 +243,12 @@ fn build_track_row_widget(
     dur_label.add_css_class("dim-label");
     dur_label.add_css_class("tabular-numeric");
     hbox.append(&dur_label);
+    hbox.append(&super::musid_choices::button(
+        shell,
+        tr("Versions"),
+        "versions",
+        track.media_uri.clone(),
+    ));
 
     row.set_child(Some(&hbox));
     row
@@ -275,13 +281,25 @@ impl CatalogUi {
         page_title.add_css_class("title-2");
         let (lx_btn, refresh_lx) = build_lx_status_button(&shell);
         top_row.append(&page_title);
+        for (title, op) in [
+            (tr("Daily mix"), "daily"),
+            (tr("Favorites"), "favorites"),
+            (tr("Music services"), "status"),
+        ] {
+            top_row.append(&super::musid_choices::button(
+                &shell,
+                title,
+                op,
+                String::new(),
+            ));
+        }
         top_row.append(&lx_btn);
         root.append(&top_row);
 
         let providers: Vec<MusidProviderInfo> = shell
             .products
             .source
-            .musid_providers()
+            .musid_discovery_providers()
             .into_iter()
             .filter(|p| p.supports_charts)
             .collect();
@@ -865,13 +883,25 @@ impl CatalogUi {
 
         let (lx_btn, refresh_lx) = build_lx_status_button(&shell);
         top_row.append(&page_title);
+        for (title, op) in [
+            (tr("Daily mix"), "daily"),
+            (tr("Favorites"), "favorites"),
+            (tr("Music services"), "status"),
+        ] {
+            top_row.append(&super::musid_choices::button(
+                &shell,
+                title,
+                op,
+                String::new(),
+            ));
+        }
         top_row.append(&lx_btn);
         square_box.append(&top_row);
 
         let providers: Vec<MusidProviderInfo> = shell
             .products
             .source
-            .musid_providers()
+            .musid_discovery_providers()
             .into_iter()
             .filter(|p| p.supports_playlists)
             .collect();

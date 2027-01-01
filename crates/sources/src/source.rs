@@ -1957,47 +1957,191 @@ impl Source {
                     | Implementation::Files(_)
                     | Implementation::Peer(_) => unreachable!("only a server searches live"),
                 };
-                let tracks = batch
-                    .tracks
-                    .iter()
-                    .map(|v| v.object_id.clone())
-                    .collect::<Vec<_>>();
-                let albums = batch
-                    .albums
-                    .iter()
-                    .map(|v| v.object_id.clone())
-                    .collect::<Vec<_>>();
-                let artists = batch
-                    .artists
-                    .iter()
-                    .map(|v| v.object_id.clone())
-                    .collect::<Vec<_>>();
-                if self.is_retired() {
-                    return Err(SourceError::Cancelled);
-                }
-                let partial = self.unheld_collections(catalog, &batch);
-                changes.apply_catalog(&(batch), true).await?;
-                for shelf in &shelves {
-                    changes
-                        .write_source_playlist_page(&shelf.object_id, 0, &shelf.entries, true)
-                        .await?;
-                }
-                self.partial.lock().extend(partial);
-                let keys = catalog
-                    .search_keys_by_objects(
-                        changes.source,
-                        music_folder.map(|(key, _)| key),
-                        &tracks,
-                        &albums,
-                        &artists,
-                        &library::ReadCancellation::new(),
-                    )
-                    .await?;
-                Ok(SearchPage { keys, more })
+                self.admit_search(
+                    catalog,
+                    changes,
+                    music_folder.map(|(key, _)| key),
+                    batch,
+                    shelves,
+                    more,
+                )
+                .await
             })
             .await
         }));
         Some(searched.await)
+    }
+
+    async fn admit_search(
+        &self,
+        catalog: &Catalog,
+        changes: &mut library::Observation<'_>,
+        folder: Option<library::FolderKey>,
+        batch: library::CatalogBatch,
+        shelves: Vec<crate::musid::ChartShelf>,
+        more: [bool; 3],
+    ) -> SourceResult<SearchPage> {
+        let tracks = batch
+            .tracks
+            .iter()
+            .map(|v| v.object_id.clone())
+            .collect::<Vec<_>>();
+        let albums = batch
+            .albums
+            .iter()
+            .map(|v| v.object_id.clone())
+            .collect::<Vec<_>>();
+        let artists = batch
+            .artists
+            .iter()
+            .map(|v| v.object_id.clone())
+            .collect::<Vec<_>>();
+        if self.is_retired() {
+            return Err(SourceError::Cancelled);
+        }
+        let partial = self.unheld_collections(catalog, &batch);
+        changes.apply_catalog(&(batch), true).await?;
+        for shelf in &shelves {
+            changes
+                .write_source_playlist_page(&shelf.object_id, 0, &shelf.entries, true)
+                .await?;
+        }
+        self.partial.lock().extend(partial);
+        let keys = catalog
+            .search_keys_by_objects(
+                changes.source,
+                folder,
+                &tracks,
+                &albums,
+                &artists,
+                &library::ReadCancellation::new(),
+            )
+            .await?;
+        Ok(SearchPage { keys, more })
+    }
+
+    /// Admit only compatible versions, never their stream URLs or request headers.
+    pub async fn musid_versions(
+        &self,
+        catalog: &Catalog,
+        track: &library::Playable,
+    ) -> SourceResult<Vec<i64>> {
+        crate::offline::check()?;
+        let Implementation::Musid(source) = &self.implementation else {
+            return Err(SourceError::NotFound);
+        };
+        let original = source.tracks.lookup(
+            track.object_id.as_deref().ok_or(SourceError::NotFound)?,
+            Some(track),
+        )?;
+        let matches = source.cross_provider_alternatives(&original, 85).await;
+        self.admit_musid(catalog, matches).await
+    }
+
+    /// What the Musid source's last search asked, for showing a retry's answer with it.
+    pub fn musid_last_query(&self) -> Option<String> {
+        match &self.implementation {
+            Implementation::Musid(source) => source.last_query(),
+            _ => None,
+        }
+    }
+
+    pub fn musid_failed_search(&self) -> (bool, Vec<String>) {
+        match &self.implementation {
+            Implementation::Musid(source) => source.failed_search(),
+            _ => Default::default(),
+        }
+    }
+
+    pub async fn musid_retry(&self, catalog: &Catalog) -> SourceResult<Vec<i64>> {
+        crate::offline::check()?;
+        let Implementation::Musid(source) = &self.implementation else {
+            return Err(SourceError::NotFound);
+        };
+        self.admit_musid(catalog, source.retry_search().await?)
+            .await
+    }
+
+    pub async fn musid_radio(
+        &self,
+        catalog: &Catalog,
+        object_id: &str,
+        limit: usize,
+    ) -> SourceResult<Vec<i64>> {
+        crate::offline::check()?;
+        let Implementation::Musid(source) = &self.implementation else {
+            return Ok(Vec::new());
+        };
+        self.admit_musid(catalog, source.related(object_id, limit).await?)
+            .await
+    }
+
+    async fn admit_musid(
+        &self,
+        catalog: &Catalog,
+        matches: Vec<musid_dli::Track>,
+    ) -> SourceResult<Vec<i64>> {
+        if matches.is_empty() {
+            return Ok(Vec::new());
+        }
+        let batch = crate::musid::batch_of(self.source_id.as_str(), matches);
+        let page = self
+            .catalog_operation(catalog, async |changes| {
+                changes.start_observation().await?;
+                self.admit_search(catalog, changes, None, batch, Vec::new(), [false; 3])
+                    .await
+            })
+            .await?;
+        Ok(page.keys.into_iter().next().unwrap_or_default())
+    }
+
+    pub fn progressive_search(&self, query: &str) -> bool {
+        matches!(self.implementation, Implementation::Musid(_))
+            && crate::musid::keyword_search(query)
+    }
+
+    /// The search a page opens, its batches sent as the services answer them. A page that reads
+    /// once (`followed` false) shows the first only, and the search ends there.
+    pub async fn search_providers(
+        &self,
+        catalog: &Catalog,
+        query: &str,
+        offsets: [Option<usize>; 3],
+        folder: Option<library::FolderKey>,
+        followed: bool,
+        tx: async_channel::Sender<SearchPage>,
+    ) -> SourceResult<()> {
+        let Implementation::Musid(source) = &self.implementation else {
+            return Err(SourceError::NotFound);
+        };
+        self.reach(async {
+            let (send, receive) = async_channel::unbounded();
+            let search =
+                source.search_batches(self.source_id.as_str(), query, offsets, followed, send);
+            let admit = async {
+                while let Ok(found) = receive.recv().await {
+                    let page = self
+                        .catalog_operation(catalog, async |changes| {
+                            changes.start_observation().await?;
+                            self.admit_search(
+                                catalog,
+                                changes,
+                                folder,
+                                found.batch,
+                                found.shelves,
+                                found.more,
+                            )
+                            .await
+                        })
+                        .await?;
+                    tx.send(page).await.map_err(|_| SourceError::Cancelled)?;
+                }
+                Ok::<_, SourceError>(())
+            };
+            tokio::try_join!(search, admit)?;
+            Ok(())
+        })
+        .await
     }
 
     /// Loads all tracks of one musid leaderboard / chart and admits them into `catalog`

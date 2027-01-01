@@ -155,6 +155,7 @@ internal fun SourceSetupScreen(model: RufinConnection, onClose: () -> Unit, sour
                     "plex" -> item { PlexSourceForm(setup, sourceId != null, browser) }
                     "webdav", "smb" -> item { FileSourceForm(setup, sourceId != null, browser) }
                     "musid" -> if (setup.musidServices.isNotEmpty()) item {
+                        app.rufin.rufin.app.MusidAccountButton(model)
                         SettingsGroup {
                             setup.musidServices.forEach { service ->
                                 val enabled = service.id !in form.disabledMusidProviders

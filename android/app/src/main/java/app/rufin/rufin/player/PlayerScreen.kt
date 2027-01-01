@@ -891,8 +891,18 @@ private fun PlayerControls(player: PlayerConnection, modifier: Modifier, play: I
     }
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun PlayerSourceInfo(player: PlayerConnection) {
+    val uri = player.currentId?.mediaUri
+    var versions by remember(uri) { mutableStateOf(false) }
+    if (versions && uri != null) {
+        player.model.service?.runtime?.value?.getOrNull()?.let { runtime ->
+            val source = remember(runtime) { runtime.source() }
+            androidx.compose.runtime.DisposableEffect(source) { onDispose { source.destroy() } }
+            app.rufin.rufin.app.MusidChoices(player.model, source, uri, "versions") { versions = false }
+        }
+    }
     val labels by remember(player) { derivedStateOf { player.sourceLabels } }
     // One line, centered while it fits and scrolling sideways when it doesn't.
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -901,6 +911,13 @@ private fun PlayerSourceInfo(player: PlayerConnection) {
             // Filled like the player's other boxes, so a chip reads as one against any background.
             if (player.live) Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                 Box(Modifier.padding(horizontal = 10.dp, vertical = 2.dp)) { LiveMark(MaterialTheme.typography.bodySmall) }
+            }
+            if (!player.live && uri != null) {
+                Surface(onClick = { versions = true }, shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    Text(translate("Versions"), Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.bodySmall)
+                }
             }
             labels.forEach { label ->
                 Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {

@@ -8,6 +8,13 @@
 //! links, expands album and artist collections, and manages persistent QR /
 //! cookie sessions.
 
+mod accounts;
+pub use accounts::*;
+pub(crate) mod center;
+mod discovery;
+pub use discovery::*;
+mod resolve;
+mod track_store;
 use parking_lot::{Mutex, RwLock};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{Cursor, Write as _};
@@ -15,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+pub(crate) use track_store::{TrackStore, persist_tracks};
 
 use base64::Engine as _;
 use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -76,6 +84,8 @@ const YOUTUBE_PROBE_URL: &str = "https://www.youtube.com/";
 /// stays silent; what the last probe found stands for a while.
 async fn youtube_reachable() -> bool {
     static REACH: Mutex<Option<(bool, std::time::Instant)>> = Mutex::new(None);
+    static PROBE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = PROBE.lock().await;
     let now = std::time::Instant::now();
     if let Some((reachable, at)) = *REACH.lock() {
         let stands = if reachable {
@@ -409,10 +419,11 @@ fn provider_info(spec: &ProviderSpec) -> MusidProviderInfo {
 }
 
 fn provider_short_name(provider_id: &str) -> &str {
+    let id = service_id(provider_id);
     PROVIDERS
         .iter()
-        .find(|spec| spec.id == provider_id)
-        .map_or(provider_id, |spec| spec.short)
+        .find(|spec| spec.id == id)
+        .map_or(id, |spec| spec.short)
 }
 
 /// Process-wide shared musid runtime state: persistent sessions, auth registry,
@@ -444,6 +455,7 @@ impl SharedRuntime {
     /// so a resolve that is still in flight finishes into the set it started with, which no
     /// later lookup reads.
     fn replace_answers(&self) {
+        crate::musid_sync::clear_matches();
         self.answers.replace();
     }
 }
@@ -545,278 +557,6 @@ fn shared_runtime() -> &'static SharedRuntime {
             youtube_dir,
         }
     })
-}
-
-/// Login statuses for every compiled-in musid provider, from saved sessions while offline.
-pub async fn musid_provider_statuses() -> Vec<MusidProviderStatus> {
-    let runtime = shared_runtime();
-    let mut out = Vec::with_capacity(PROVIDERS.len());
-    for spec in PROVIDERS.iter().filter(|spec| built_in(spec)) {
-        let login = match runtime.auth_registry.authentication_provider(spec.id) {
-            Some(_) if crate::offline::is_offline() => {
-                saved_login_status(&runtime.sessions, spec.id)
-            }
-            Some(provider) => match provider.login_status().await {
-                Ok(LoginStatus::LoggedIn {
-                    user_id,
-                    display_name,
-                }) => MusidLoginState::LoggedIn {
-                    user_id,
-                    display_name,
-                },
-                Ok(LoginStatus::Expired) => MusidLoginState::Expired,
-                Ok(LoginStatus::LoggedOut) | Err(_) => MusidLoginState::LoggedOut,
-            },
-            None => MusidLoginState::LoggedOut,
-        };
-        out.push(MusidProviderStatus {
-            info: provider_info(spec),
-            login,
-        });
-    }
-    out
-}
-
-pub(crate) fn saved_login_status(sessions: &SessionStore, provider: &str) -> MusidLoginState {
-    let Some(session) = sessions.get(provider) else {
-        return MusidLoginState::LoggedOut;
-    };
-    if session
-        .expires_at
-        .is_some_and(|expires| expires <= crate::source::unix_now() as u64)
-        || session.tokens.contains_key("login_expired")
-    {
-        return MusidLoginState::Expired;
-    }
-    MusidLoginState::LoggedIn {
-        user_id: session.user_id,
-        display_name: session.display_name,
-    }
-}
-
-/// The compiled-in metadata of the provider `provider_id`.
-pub(crate) fn provider_info_by_id(provider_id: &str) -> Option<MusidProviderInfo> {
-    PROVIDERS
-        .iter()
-        .find(|spec| spec.id == provider_id && built_in(spec))
-        .map(provider_info)
-}
-
-/// What a sync between two signed-in services needs of the shared runtime.
-pub(crate) struct SyncRuntime {
-    pub(crate) sessions: SessionStore,
-    pub(crate) registry: Arc<ProviderRegistry>,
-}
-
-pub(crate) fn sync_runtime() -> SyncRuntime {
-    let runtime = shared_runtime();
-    SyncRuntime {
-        sessions: runtime.sessions.clone(),
-        registry: Arc::clone(&runtime.auth_registry),
-    }
-}
-
-/// Starts a QR login session for `provider_id`, returning PNG image bytes ready
-/// for display in GTK or mobile clients.
-pub async fn musid_start_qr_login(provider_id: &str) -> SourceResult<MusidQrSession> {
-    crate::offline::check()?;
-    let runtime = shared_runtime();
-    start_qr_login_in(&runtime.auth_registry, provider_id).await
-}
-
-/// Starts a WeChat QR login session for providers that offer a secondary WeChat
-/// OAuth scan channel (currently QQ Music).
-pub async fn musid_start_wechat_qr_login(provider_id: &str) -> SourceResult<MusidQrSession> {
-    if provider_id != "qqmusic" {
-        return Err(SourceError::InvalidRequest(
-            "Provider does not support WeChat QR login",
-        ));
-    }
-    crate::offline::check()?;
-    let runtime = shared_runtime();
-    let session = runtime
-        .qqmusic
-        .create_wechat_login()
-        .await
-        .map_err(|error| SourceError::Auth(error.to_string()))?;
-    let png_bytes = qr_image_bytes(session.image_png.as_deref(), &session.url)?;
-    Ok(MusidQrSession {
-        provider_id: provider_id.to_owned(),
-        key: session.key,
-        url: session.url,
-        png_bytes,
-        expires_in: session.expires_in,
-    })
-}
-
-async fn start_qr_login_in(
-    registry: &ProviderRegistry,
-    provider_id: &str,
-) -> SourceResult<MusidQrSession> {
-    let provider =
-        registry
-            .qr_authentication_provider(provider_id)
-            .ok_or(SourceError::InvalidRequest(
-                "Provider does not support QR login",
-            ))?;
-    let session = provider
-        .create_qr_login()
-        .await
-        .map_err(|error| SourceError::Auth(error.to_string()))?;
-    let png_bytes = qr_image_bytes(session.image_png.as_deref(), &session.url)?;
-    Ok(MusidQrSession {
-        provider_id: provider_id.to_owned(),
-        key: session.key,
-        url: session.url,
-        png_bytes,
-        expires_in: session.expires_in,
-    })
-}
-
-/// Polls an active QR login session and persists the resulting session when
-/// authentication succeeds.
-pub async fn musid_poll_qr_login(provider_id: &str, key: &str) -> SourceResult<MusidQrPoll> {
-    crate::offline::check()?;
-    let runtime = shared_runtime();
-    let poll = poll_qr_login_in(
-        &runtime.auth_registry,
-        &runtime.sessions,
-        runtime.file_sessions.clone(),
-        provider_id,
-        key,
-    )
-    .await?;
-    if poll.state == MusidQrPollState::Success {
-        runtime.invalidate_provider_caches(provider_id);
-    }
-    Ok(poll)
-}
-
-async fn poll_qr_login_in(
-    registry: &ProviderRegistry,
-    sessions: &SessionStore,
-    file_sessions: Option<Arc<FileSessionStore>>,
-    provider_id: &str,
-    key: &str,
-) -> SourceResult<MusidQrPoll> {
-    let provider =
-        registry
-            .qr_authentication_provider(provider_id)
-            .ok_or(SourceError::InvalidRequest(
-                "Provider does not support QR login",
-            ))?;
-    let poll = provider
-        .poll_qr_login(key)
-        .await
-        .map_err(|error| SourceError::Auth(error.to_string()))?;
-    let state = match poll.status {
-        QrLoginStatus::Waiting
-        | QrLoginStatus::NetworkError
-        | QrLoginStatus::ServerError
-        | QrLoginStatus::RiskControl => MusidQrPollState::Waiting,
-        QrLoginStatus::Scanned => MusidQrPollState::Scanned,
-        QrLoginStatus::Success => {
-            if let (Some(store), Some(session)) = (file_sessions, sessions.get(provider_id)) {
-                let id = provider_id.to_owned();
-                let saved = tokio::task::spawn_blocking(move || store.save(&id, &session)).await;
-                match saved {
-                    Ok(Err(error)) => tracing::warn!(
-                        provider = provider_id,
-                        %error,
-                        "could not persist musid QR session"
-                    ),
-                    Err(error) => tracing::warn!(
-                        provider = provider_id,
-                        %error,
-                        "musid QR session persistence worker panicked"
-                    ),
-                    Ok(Ok(())) => {}
-                }
-            }
-            MusidQrPollState::Success
-        }
-        QrLoginStatus::Expired | QrLoginStatus::InvalidSession => MusidQrPollState::Expired,
-        QrLoginStatus::Failed => MusidQrPollState::Failed,
-    };
-    let user_name = poll.user_name();
-    Ok(MusidQrPoll {
-        state,
-        message: poll.message,
-        user_name,
-    })
-}
-
-/// Imports a browser `Cookie` header string (or `key=value; ...` pairs) for
-/// `provider_id` and persists it to disk.
-pub fn musid_set_cookies(provider_id: &str, raw_cookies: &str) -> SourceResult<()> {
-    let runtime = shared_runtime();
-    let saved = set_cookies_in(
-        &runtime.sessions,
-        runtime.file_sessions.as_deref(),
-        provider_id,
-        raw_cookies,
-    );
-    // The session in memory or on disk may have changed whichever way saving went.
-    runtime.invalidate_provider_caches(provider_id);
-    saved
-}
-
-fn set_cookies_in(
-    sessions: &SessionStore,
-    file_sessions: Option<&FileSessionStore>,
-    provider_id: &str,
-    raw_cookies: &str,
-) -> SourceResult<()> {
-    if !PROVIDERS
-        .iter()
-        .any(|spec| spec.id == provider_id && spec.cookie_login)
-    {
-        return Err(SourceError::InvalidRequest(
-            "Provider does not accept cookie login",
-        ));
-    }
-    let mut cookies = parse_cookie_header(raw_cookies);
-    if cookies.is_empty() {
-        return Err(SourceError::Auth(
-            "Cookie string contains no key=value pairs".into(),
-        ));
-    }
-    if provider_id == "kugou" && !cookies.contains_key("KUGOU_API_MID") {
-        cookies.insert("KUGOU_API_MID".to_owned(), stable_id(raw_cookies));
-    }
-    let user_id = infer_cookie_user_id(provider_id, &cookies);
-    let session = ProviderSession {
-        cookies,
-        tokens: BTreeMap::new(),
-        user_id,
-        display_name: None,
-        ..Default::default()
-    };
-    // The file first: a session the disk refused is not one the next start can use.
-    if let Some(store) = file_sessions {
-        store
-            .save(provider_id, &session)
-            .map_err(|error| SourceError::Other(error.to_string()))?;
-    }
-    sessions
-        .set(provider_id, session)
-        .map_err(|error| SourceError::Auth(error.to_string()))?;
-    Ok(())
-}
-
-/// Signs out of `provider_id` and removes its persisted session file.
-pub async fn musid_logout(provider_id: &str) -> SourceResult<()> {
-    let runtime = shared_runtime();
-    let signed_out = logout_in(
-        &runtime.auth_registry,
-        &runtime.sessions,
-        runtime.file_sessions.clone(),
-        provider_id,
-    )
-    .await;
-    // The session in memory is cleared before its file is; what was cached under it is stale.
-    runtime.invalidate_provider_caches(provider_id);
-    signed_out
 }
 
 /// Snapshot of configured LX Music custom JS audio sources and runtime capabilities.
@@ -953,538 +693,6 @@ pub fn musid_lx_remove(script_id: &str) -> SourceResult<crate::musid_lx::MusidLx
     Ok(state)
 }
 
-/// Lists all leaderboards / charts published by `provider_id`.
-pub async fn musid_list_charts(provider_id: &str) -> SourceResult<Vec<MusidChartSummary>> {
-    crate::offline::check()?;
-    let runtime = shared_runtime();
-    let provider = runtime
-        .auth_registry
-        .chart_provider(provider_id)
-        .cloned()
-        .ok_or(SourceError::InvalidRequest(
-            "Provider does not publish charts",
-        ))?;
-    let charts = tokio::time::timeout(SEARCH_TIMEOUT, provider.charts())
-        .await
-        .map_err(|_| SourceError::Network("Chart listing timed out".into()))?
-        .map_err(|error| SourceError::Network(error.to_string()))?;
-    Ok(charts
-        .into_iter()
-        .map(|chart| MusidChartSummary {
-            provider_id: provider_id.to_owned(),
-            chart_id: chart.id.id,
-            title: chart.title,
-            description: chart.description,
-            updated_description: chart.updated_description,
-        })
-        .collect())
-}
-
-/// Lists playlist categories published by `provider_id`.
-pub async fn musid_playlist_categories(
-    provider_id: &str,
-) -> SourceResult<Vec<MusidPlaylistCategoryInfo>> {
-    crate::offline::check()?;
-    let runtime = shared_runtime();
-    let Some(provider) = runtime
-        .auth_registry
-        .playlist_provider(provider_id)
-        .cloned()
-    else {
-        return Ok(Vec::new());
-    };
-    let categories = match tokio::time::timeout(SEARCH_TIMEOUT, provider.categories()).await {
-        Ok(Ok(list)) => list,
-        Ok(Err(_)) | Err(_) => return Ok(Vec::new()),
-    };
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for cat in categories {
-        let name = cat.name.trim();
-        if name.is_empty() || !seen.insert(name.to_owned()) {
-            continue;
-        }
-        out.push(MusidPlaylistCategoryInfo {
-            id: if cat.id.trim().is_empty() {
-                name.to_owned()
-            } else {
-                cat.id
-            },
-            name: name.to_owned(),
-            group: cat.group,
-            hot: cat.hot,
-        });
-    }
-    Ok(out)
-}
-
-/// Browses hot/category playlists or searches playlists by keyword on `provider_id`.
-pub async fn musid_browse_playlists(
-    provider_id: &str,
-    category: &str,
-    keyword: &str,
-    page: u32,
-    page_size: u32,
-) -> SourceResult<Vec<MusidPlaylistSummary>> {
-    crate::offline::check()?;
-    let runtime = shared_runtime();
-    let provider = runtime
-        .auth_registry
-        .playlist_provider(provider_id)
-        .cloned()
-        .ok_or(SourceError::InvalidRequest(
-            "Provider does not publish playlists",
-        ))?;
-    let page = page.max(1);
-    let page_size = page_size.clamp(1, 60);
-    let kw = keyword.trim();
-    let cat = category.trim();
-
-    let playlists = if !kw.is_empty() {
-        match tokio::time::timeout(SEARCH_TIMEOUT, provider.search_playlists(kw, page)).await {
-            Ok(Ok(found)) => found,
-            Ok(Err(
-                musid_dli::Error::Unsupported(_) | musid_dli::Error::UnsupportedOperation { .. },
-            )) => {
-                let fallback =
-                    tokio::time::timeout(SEARCH_TIMEOUT, provider.playlists("", page, page_size))
-                        .await
-                        .map_err(|_| SourceError::Network("Playlist request timed out".into()))?
-                        .map_err(|e| SourceError::Network(e.to_string()))?;
-                let needle = kw.to_lowercase();
-                fallback
-                    .into_iter()
-                    .filter(|p| p.title.to_lowercase().contains(&needle))
-                    .collect()
-            }
-            Ok(Err(err)) => return Err(SourceError::Network(err.to_string())),
-            Err(_) => return Err(SourceError::Network("Playlist search timed out".into())),
-        }
-    } else {
-        tokio::time::timeout(SEARCH_TIMEOUT, provider.playlists(cat, page, page_size))
-            .await
-            .map_err(|_| SourceError::Network("Playlist listing timed out".into()))?
-            .map_err(|err| SourceError::Network(err.to_string()))?
-    };
-
-    Ok(playlists
-        .into_iter()
-        .map(|pl| {
-            let binding = artwork_binding(pl.artwork_url.as_deref());
-            MusidPlaylistSummary {
-                provider_id: provider_id.to_owned(),
-                playlist_id: pl.id.id,
-                title: pl.title,
-                description: pl.description.filter(|d| !d.trim().is_empty()),
-                artwork_url: pl.artwork_url,
-                artwork_binding: binding,
-                track_count: pl.track_count,
-                play_count: pl.play_count,
-                creator: pl.creator.filter(|c| !c.trim().is_empty()),
-            }
-        })
-        .collect())
-}
-
-async fn logout_in(
-    registry: &ProviderRegistry,
-    sessions: &SessionStore,
-    file_sessions: Option<Arc<FileSessionStore>>,
-    provider_id: &str,
-) -> SourceResult<()> {
-    // Signing out this device still clears the local session when the provider cannot be asked.
-    if !crate::offline::is_offline()
-        && let Some(provider) = registry.authentication_provider(provider_id)
-    {
-        let _ = provider.logout().await;
-    }
-    sessions.clear(provider_id);
-    if let Some(store) = file_sessions {
-        let id = provider_id.to_owned();
-        tokio::task::spawn_blocking(move || store.clear(&id))
-            .await
-            .map_err(|error| SourceError::Other(error.to_string()))?
-            .map_err(|error| SourceError::Other(error.to_string()))?;
-    }
-    Ok(())
-}
-
-fn parse_cookie_header(raw: &str) -> BTreeMap<String, String> {
-    let trimmed = raw.trim();
-    let body = trimmed
-        .strip_prefix("Cookie:")
-        .or_else(|| trimmed.strip_prefix("cookie:"))
-        .unwrap_or(trimmed);
-    let mut map = BTreeMap::new();
-    for segment in body.split([';', '\n', '\r']) {
-        let Some((name, value)) = segment.split_once('=') else {
-            continue;
-        };
-        let name = name.trim();
-        let value = value.trim().trim_matches('"');
-        if !name.is_empty() && !value.is_empty() {
-            map.insert(name.to_owned(), value.to_owned());
-        }
-    }
-    map
-}
-
-fn infer_cookie_user_id(provider_id: &str, cookies: &BTreeMap<String, String>) -> Option<String> {
-    let keys: &[&str] = match provider_id {
-        "kugou" => &["userid", "KugooID", "uid"],
-        "qqmusic" => &["uin", "wxuin", "p_uin"],
-        "bilibili" => &["DedeUserID"],
-        "netease" => &["__uid", "uid"],
-        _ => &[],
-    };
-    keys.iter()
-        .find_map(|key| cookies.get(*key))
-        .map(|value| value.trim_start_matches('o').trim().to_owned())
-        .filter(|value| !value.is_empty())
-}
-
-fn qr_image_bytes(image_base64: Option<&str>, content_url: &str) -> SourceResult<Vec<u8>> {
-    if let Some(encoded) = image_base64.map(str::trim).filter(|s| !s.is_empty()) {
-        return base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .map_err(|error| SourceError::Auth(format!("invalid QR image payload: {error}")));
-    }
-    if let Some(rest) = content_url.strip_prefix("data:image/")
-        && let Some((_, encoded)) = rest.split_once(";base64,")
-    {
-        return base64::engine::general_purpose::STANDARD
-            .decode(encoded.trim())
-            .map_err(|error| SourceError::Auth(format!("invalid QR data URI: {error}")));
-    }
-    render_qr_png(content_url)
-}
-
-fn render_qr_png(text: &str) -> SourceResult<Vec<u8>> {
-    const SCALE: u32 = 8;
-    const BORDER: u32 = 4;
-    let code = QrCode::new(text.as_bytes())
-        .map_err(|error| SourceError::Auth(format!("could not encode QR code: {error}")))?;
-    let width = code.width() as u32;
-    let colors = code.to_colors();
-    let side = (width + BORDER * 2) * SCALE;
-    let mut image = GrayImage::from_pixel(side, side, Luma([255u8]));
-    for (index, color) in colors.into_iter().enumerate() {
-        if color != Color::Dark {
-            continue;
-        }
-        let x = (index as u32 % width + BORDER) * SCALE;
-        let y = (index as u32 / width + BORDER) * SCALE;
-        for dy in 0..SCALE {
-            for dx in 0..SCALE {
-                image.put_pixel(x + dx, y + dy, Luma([0u8]));
-            }
-        }
-    }
-    let mut png = Vec::new();
-    DynamicImage::ImageLuma8(image)
-        .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
-        .map_err(|error| SourceError::Other(format!("could not encode QR PNG: {error}")))?;
-    Ok(png)
-}
-
-/// Bounded sidecar store preserving full `musid_dli::Track` records (notably
-/// `extra` hashes/resource IDs and `available_qualities`) across search, chart
-/// sync, collection expansion, and restarts.
-#[derive(Default)]
-struct TrackCache {
-    order: VecDeque<String>,
-    entries: HashMap<String, Track>,
-}
-
-impl TrackCache {
-    fn record(&mut self, tracks: impl DoubleEndedIterator<Item = Track>, capacity: usize) {
-        // Keep the latest observation of each track, filling fields a sparse duplicate did not
-        // carry from older observations. A playlist entry without `extra` must not hide the hash
-        // a search result stored. Refresh positions in one pass rather than scanning the whole
-        // eviction queue for every track.
-        let mut seen = HashSet::new();
-        let mut index: HashMap<String, usize> = HashMap::new();
-        let mut newest: Vec<(String, Track)> = Vec::new();
-        for track in tracks.rev() {
-            let key = object_id_of(&track.id);
-            if let Some(&position) = index.get(&key) {
-                let (_, current) = &mut newest[position];
-                merge_missing_track(current, track);
-                continue;
-            }
-            if newest.len() >= capacity {
-                break;
-            }
-            seen.insert(key.clone());
-            index.insert(key.clone(), newest.len());
-            newest.push((key, track));
-        }
-        self.order.retain(|key| !seen.contains(key));
-        while self.order.len() > capacity - newest.len() {
-            if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
-            }
-        }
-        for (key, mut track) in newest.into_iter().rev() {
-            if let Some(existing) = self.entries.remove(&key) {
-                merge_missing_track(&mut track, existing);
-            }
-            self.order.push_back(key.clone());
-            self.entries.insert(key, track);
-        }
-    }
-}
-
-/// Fills what `primary` lacks from `fallback` without replacing data `primary` carries. Used
-/// when the same track is observed twice in one result or across cache updates: one endpoint
-/// may omit `extra`, artwork, duration or qualities that the other has.
-fn merge_missing_track(primary: &mut Track, fallback: Track) {
-    let Track {
-        id: _,
-        title,
-        artists,
-        album,
-        album_id,
-        duration,
-        artwork_url,
-        isrc,
-        available_qualities,
-        audio,
-        extra,
-    } = fallback;
-    if primary.title.is_empty() {
-        primary.title = title;
-    }
-    if primary.artists.is_empty() {
-        primary.artists = artists;
-    }
-    if primary.album.is_none() {
-        primary.album = album;
-    }
-    if primary.album_id.is_none() {
-        primary.album_id = album_id;
-    }
-    if primary.duration.is_none() {
-        primary.duration = duration;
-    }
-    if primary.artwork_url.is_none() {
-        primary.artwork_url = artwork_url;
-    }
-    if primary.isrc.is_none() {
-        primary.isrc = isrc;
-    }
-    for quality in available_qualities {
-        if !primary.available_qualities.contains(&quality) {
-            primary.available_qualities.push(quality);
-        }
-    }
-    if primary.audio.is_none() {
-        primary.audio = audio;
-    }
-    for (key, value) in extra {
-        if primary
-            .extra
-            .get(&key)
-            .is_none_or(|existing| existing.is_empty())
-        {
-            primary.extra.insert(key, value);
-        }
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn track_cache_refreshes_recent_observations() {
-    let mut cache = TrackCache::default();
-    let a = track_of("example:a").expect("track a");
-    let b = track_of("example:b").expect("track b");
-    let c = track_of("example:c").expect("track c");
-    cache.record([a.clone(), b].into_iter(), 2);
-    cache.record([a, c].into_iter(), 2);
-    assert_eq!(
-        cache.order,
-        VecDeque::from(["example:a".to_owned(), "example:c".to_owned()])
-    );
-    assert_eq!(cache.entries.len(), 2);
-    assert!(!cache.entries.contains_key("example:b"));
-}
-
-#[cfg(test)]
-#[test]
-fn track_cache_keeps_fields_from_a_sparse_duplicate() {
-    let mut rich = track_of("example:rich").expect("track");
-    rich.title = "Song".to_owned();
-    rich.artists = vec!["Artist".to_owned()];
-    rich.album = Some("Album".to_owned());
-    rich.duration = Some(Duration::from_secs(180));
-    rich.available_qualities = vec![StreamQuality::Lossless];
-    rich.extra.insert("hash".into(), "abc123".into());
-    let mut sparse = track_of("example:rich").expect("track");
-    sparse.title = "Song".to_owned();
-
-    let mut cache = TrackCache::default();
-    cache.record([rich.clone()].into_iter(), 2);
-    cache.record([sparse.clone()].into_iter(), 2);
-    let cached = &cache.entries["example:rich"];
-    assert_eq!(cached.extra.get("hash").map(String::as_str), Some("abc123"));
-    assert_eq!(cached.artists, vec!["Artist".to_owned()]);
-    assert_eq!(cached.duration, Some(Duration::from_secs(180)));
-    assert_eq!(cached.available_qualities, vec![StreamQuality::Lossless]);
-
-    let mut batch = TrackCache::default();
-    batch.record([rich, sparse].into_iter(), 2);
-    let cached = &batch.entries["example:rich"];
-    assert_eq!(cached.extra.get("hash").map(String::as_str), Some("abc123"));
-    assert_eq!(cached.album.as_deref(), Some("Album"));
-}
-
-pub(crate) struct TrackStore {
-    cache: Mutex<TrackCache>,
-    path: Option<PathBuf>,
-    generation: AtomicU64,
-    flushed: AtomicU64,
-    flushing: AtomicBool,
-}
-
-impl TrackStore {
-    #[cfg(test)]
-    pub(crate) fn in_memory() -> Self {
-        Self {
-            cache: Mutex::new(TrackCache::default()),
-            path: None,
-            generation: AtomicU64::new(0),
-            flushed: AtomicU64::new(0),
-            flushing: AtomicBool::new(false),
-        }
-    }
-
-    fn open(path: Option<PathBuf>) -> Self {
-        let mut cache = TrackCache::default();
-        if let Some(ref file) = path
-            && let Ok(bytes) = std::fs::read(file)
-            && let Ok(stored) = serde_json::from_slice::<Vec<Track>>(&bytes)
-        {
-            cache.record(stored.into_iter(), MAX_CACHED_TRACKS);
-        }
-        Self {
-            cache: Mutex::new(cache),
-            path,
-            generation: AtomicU64::new(0),
-            flushed: AtomicU64::new(0),
-            flushing: AtomicBool::new(false),
-        }
-    }
-
-    /// Records `tracks` immediately in memory and schedules a single coalesced
-    /// background `spawn_blocking` disk flush so Tokio worker threads never
-    /// block on JSON serialization or atomic tempfile persistence.
-    fn record_many(self: &Arc<Self>, tracks: &[Track]) {
-        if tracks.is_empty() {
-            return;
-        }
-        {
-            self.cache
-                .lock()
-                .record(tracks.iter().cloned(), MAX_CACHED_TRACKS);
-        }
-        if self.path.is_none() {
-            return;
-        }
-        self.generation.fetch_add(1, Ordering::Release);
-        if self.flushing.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let store = Arc::clone(self);
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            drop(handle.spawn_blocking(move || store.flush_loop()));
-        } else {
-            store.flush_loop();
-        }
-    }
-
-    fn flush_loop(&self) {
-        let Some(ref path) = self.path else {
-            self.flushing.store(false, Ordering::Release);
-            return;
-        };
-        loop {
-            let target = self.generation.load(Ordering::Acquire);
-            if self.flushed.load(Ordering::Relaxed) >= target {
-                self.flushing.store(false, Ordering::Release);
-                if self.generation.load(Ordering::Acquire) > target
-                    && !self.flushing.swap(true, Ordering::AcqRel)
-                {
-                    continue;
-                }
-                break;
-            }
-            let snapshot = {
-                let guard = self.cache.lock();
-                guard
-                    .order
-                    .iter()
-                    .filter_map(|key| guard.entries.get(key).cloned())
-                    .collect::<Vec<_>>()
-            };
-            if let Err(error) = persist_tracks(path, &snapshot) {
-                tracing::warn!(
-                    %error,
-                    path = %path.display(),
-                    "could not write the musid track store"
-                );
-                // The next recorded tracks start a flush of their own.
-                self.flushing.store(false, Ordering::Release);
-                break;
-            }
-            self.flushed.store(target, Ordering::Release);
-        }
-    }
-
-    fn lookup(&self, object_id: &str, playable: Option<&library::Playable>) -> SourceResult<Track> {
-        if let Some(found) = self.cache.lock().entries.get(object_id).cloned() {
-            return Ok(found);
-        }
-        let mut track = track_of(object_id)?;
-        if let Some(playable) = playable {
-            if !playable.names.title.is_empty() {
-                track.title.clone_from(&playable.names.title);
-            }
-            if !playable.names.album_artist.is_empty() {
-                track.artists = playable
-                    .names
-                    .album_artist
-                    .split(" / ")
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-            }
-            if !playable.names.album.is_empty() {
-                track.album = Some(playable.names.album.clone());
-            }
-            if playable.duration_millis > 0 {
-                track.duration = Some(Duration::from_millis(playable.duration_millis));
-            }
-        }
-        Ok(track)
-    }
-}
-
-/// Writes the store next to itself and moves it into place, so a reader never sees half of it.
-fn persist_tracks(path: &Path, tracks: &[Track]) -> std::io::Result<()> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .ok_or_else(|| std::io::Error::other("the track store has no folder"))?;
-    std::fs::create_dir_all(parent)?;
-    let bytes =
-        serde_json::to_vec(tracks).map_err(|error| std::io::Error::other(error.to_string()))?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    temp.write_all(&bytes)?;
-    temp.persist(path).map_err(|persist| persist.error)?;
-    Ok(())
-}
-
 /// One chart, user playlist, or imported playlist as a shelf the Catalog can hold.
 pub(crate) struct ChartShelf {
     pub(crate) object_id: String,
@@ -1593,13 +801,101 @@ fn build_registry(
 
 /// A musid source: the provider registry, bounded track sidecar store, LX custom sources, and caches.
 pub(crate) struct MusidSource {
+    last_search: Mutex<SearchAttempt>,
     registry: Arc<ProviderRegistry>,
     /// The same registry without YouTube Music, when this one has it: what a search asks while
     /// YouTube cannot be reached (see [`Self::search_registry`]).
     registry_without_youtube: Option<Arc<ProviderRegistry>>,
-    tracks: Arc<TrackStore>,
+    pub(crate) tracks: Arc<TrackStore>,
     lx_sources: Option<Arc<crate::musid_lx::LxSourceManager>>,
     answers: Arc<AnswerCaches>,
+}
+
+/// What the last search remembers for "retry the services that failed": only the latest search's
+/// answers count, since an older one cannot add to what Search shows.
+#[derive(Default)]
+struct SearchAttempt {
+    generation: u64,
+    query: Option<SearchQuery>,
+    /// The services that were asked and answered nothing.
+    failed: HashSet<String>,
+    /// The services still asked. A verdict is not final while one of them may answer.
+    pending: HashSet<String>,
+    answered: usize,
+}
+
+/// How one service answered a search.
+enum Answer {
+    Found(musid_dli::provider::SearchPage),
+    /// Asked, and it errored or did not answer in time.
+    Failed,
+    /// Not asked: YouTube Music while YouTube cannot be reached. Its silence is known, not a
+    /// failure to offer retrying.
+    Unreachable,
+}
+
+pub(crate) fn keyword_search(query: &str) -> bool {
+    !query.trim().is_empty() && extract_http_url(query).is_none()
+}
+
+/// A music service's id as the rest of Musid names it: the id of its entry in [`PROVIDERS`].
+/// The services' own ids differ for Apple Music (`applemusic`), which Musid names `apple`.
+pub(crate) fn service_id(id: &str) -> &str {
+    PROVIDERS
+        .iter()
+        .find(|spec| {
+            spec.id == id || musid_dli::models::voicefox_source_to_provider(spec.id) == Some(id)
+        })
+        .map_or(id, |spec| spec.id)
+}
+
+async fn search_one(
+    provider: Arc<dyn musid_dli::TrackSearch>,
+    query: SearchQuery,
+) -> (String, Answer) {
+    let id = service_id(provider.id()).to_owned();
+    let start = std::time::Instant::now();
+    let (answer, state) = if id == YOUTUBE_MUSIC && !youtube_reachable().await {
+        (Answer::Unreachable, "unreachable")
+    } else {
+        match tokio::time::timeout(SEARCH_TIMEOUT, provider.search(&query)).await {
+            Ok(Ok(page)) => (Answer::Found(page), "ok"),
+            Ok(Err(_)) => (Answer::Failed, "error"),
+            Err(_) => (Answer::Failed, "timeout"),
+        }
+    };
+    tracing::debug!(
+        service = %id,
+        state,
+        items = match &answer {
+            Answer::Found(page) => page.items.len(),
+            _ => 0,
+        },
+        ms = start.elapsed().as_millis() as u64,
+        "a music service answered a search"
+    );
+    center::health(&id, state, start.elapsed());
+    (id, answer)
+}
+
+/// Takes the services a search asked out of the pending ones when it returns, however it returns,
+/// so a search that ends early leaves no verdict waiting for an answer that never comes. A
+/// search no page follows has none to take: the verdict stays the last followed search's.
+struct Settled<'a> {
+    source: &'a MusidSource,
+    verdict: Option<(u64, HashSet<String>)>,
+}
+
+impl Drop for Settled<'_> {
+    fn drop(&mut self) {
+        let Some((generation, asked)) = &self.verdict else {
+            return;
+        };
+        let mut recent = self.source.last_search.lock();
+        if recent.generation == *generation {
+            recent.pending.retain(|id| !asked.contains(id));
+        }
+    }
 }
 
 impl MusidSource {
@@ -1608,6 +904,7 @@ impl MusidSource {
         Self {
             registry,
             registry_without_youtube: None,
+            last_search: Mutex::default(),
             tracks: Arc::new(TrackStore::in_memory()),
             lx_sources: None,
             answers: Arc::new(AnswerCaches::new(Duration::from_secs(900), 256)),
@@ -1623,6 +920,7 @@ impl MusidSource {
         Self {
             registry,
             registry_without_youtube,
+            last_search: Mutex::default(),
             tracks,
             lx_sources: None,
             answers,
@@ -1672,43 +970,242 @@ impl MusidSource {
             page,
             page_size: SEARCH_PROVIDER_PAGE_SIZE,
         };
-        let options = AggregationOptions {
-            timeout: SEARCH_TIMEOUT,
-            deduplicate: true,
-            max_pages: 1,
-            ..Default::default()
+        let mut tracks = Vec::new();
+        let mut more = false;
+        self.search_answers(search_query, None, true, |items, has_more| {
+            tracks.extend(items);
+            more |= has_more;
+            Ok(())
+        })
+        .await?;
+        Ok(self.search_result(source_id, offsets, tracks, more))
+    }
+
+    /// Asks every service at once. What a retry (`retry`, the search it belongs to and the
+    /// services to ask again) answers counts for that search, which may still be running.
+    /// A search a page does not follow (`followed`) ends at its first answer, and its answers
+    /// are nobody's verdict: they may be cut before a service could answer.
+    async fn search_answers(
+        &self,
+        query: SearchQuery,
+        retry: Option<(u64, HashSet<String>)>,
+        followed: bool,
+        mut emit: impl FnMut(Vec<Track>, bool) -> SourceResult<()>,
+    ) -> SourceResult<()> {
+        let asked = self
+            .registry
+            .search_providers()
+            .filter(|provider| {
+                retry
+                    .as_ref()
+                    .is_none_or(|(_, ids)| ids.contains(service_id(provider.id())))
+            })
+            .map(|provider| (Arc::clone(provider), service_id(provider.id()).to_owned()))
+            .collect::<Vec<_>>();
+        let verdict = if !followed {
+            None
+        } else {
+            let mut recent = self.last_search.lock();
+            match &retry {
+                // Asked again, so no longer failed until it answers once more.
+                Some((version, ids)) => {
+                    if *version != recent.generation {
+                        return Err(SourceError::Cancelled);
+                    }
+                    recent.failed.retain(|id| !ids.contains(id));
+                }
+                None => {
+                    recent.query = Some(query.clone());
+                    recent.failed.clear();
+                    recent.pending.clear();
+                    recent.answered = 0;
+                    recent.generation = recent.generation.wrapping_add(1);
+                }
+            }
+            recent
+                .pending
+                .extend(asked.iter().map(|(_, id)| id.clone()));
+            Some((
+                recent.generation,
+                asked.iter().map(|(_, id)| id.clone()).collect(),
+            ))
         };
-        let registry = self.search_registry().await;
-        let found =
-            musid_dli::search::aggregate_search_typed(registry.as_ref(), &search_query, &options)
-                .await;
-        for failure in &found.failures {
-            tracing::debug!(
-                provider = %failure.provider,
-                message = %failure.message,
-                "a musid provider answered a search with an error"
-            );
+        let _settled = Settled {
+            source: self,
+            verdict: verdict.clone(),
+        };
+        let mut jobs = FuturesUnordered::new();
+        for (provider, _) in asked {
+            jobs.push(search_one(provider, query.clone()));
         }
-        self.tracks.record_many(&found.tracks);
-        let has_more_tracks = track_offset.is_some() && !found.tracks.is_empty();
-        let mut batch = batch_of(source_id, found.tracks);
+        let mut seen = Vec::new();
+        let mut answered = false;
+        while let Some((id, answer)) = jobs.next().await {
+            if let Some((generation, _)) = &verdict {
+                let mut recent = self.last_search.lock();
+                if recent.generation == *generation {
+                    recent.pending.remove(&id);
+                    match answer {
+                        Answer::Found(_) => {
+                            recent.answered += 1;
+                            recent.failed.remove(&id);
+                        }
+                        Answer::Failed => {
+                            recent.failed.insert(id.clone());
+                        }
+                        Answer::Unreachable => {}
+                    }
+                }
+            }
+            if let Answer::Found(page) = answer {
+                answered = true;
+                let more = page.has_more && !page.items.is_empty();
+                self.tracks.record_many(&page.items);
+                let before = seen.len();
+                seen.extend(page.items);
+                musid_dli::search::deduplicate_tracks(&mut seen);
+                if seen.len() > before || more {
+                    tracing::debug!(
+                        service = %id,
+                        fresh = seen.len() - before,
+                        more,
+                        "a search batch goes to the page"
+                    );
+                    emit(seen[before..].to_vec(), more)?;
+                }
+            }
+        }
+        if !answered {
+            return Err(SourceError::Network("No music service answered".into()));
+        }
+        Ok(())
+    }
+
+    /// The search a page opens, its batches sent as the services answer them. A page that
+    /// reads once (`followed` false) drops the receiver after the first: the search ends there.
+    pub(crate) async fn search_batches(
+        &self,
+        source_id: &str,
+        query: &str,
+        offsets: [Option<usize>; 3],
+        followed: bool,
+        send: async_channel::Sender<LiveSearchResult>,
+    ) -> SourceResult<()> {
+        let query = SearchQuery {
+            keyword: query.trim().to_owned(),
+            page: 1,
+            page_size: SEARCH_PROVIDER_PAGE_SIZE,
+        };
+        self.search_answers(query, None, followed, |tracks, more| {
+            send.try_send(self.search_result(source_id, offsets, tracks, more))
+                .map_err(|_| SourceError::Cancelled)
+        })
+        .await
+    }
+
+    /// Whether no service answered the last search a page follows, and the services that
+    /// answered nothing. Both are empty while a service is still asked: the verdict would change.
+    pub(crate) fn failed_search(&self) -> (bool, Vec<String>) {
+        let state = self.last_search.lock();
+        if !state.pending.is_empty() || state.failed.is_empty() {
+            return (false, Vec::new());
+        }
+        let mut failed = state.failed.iter().cloned().collect::<Vec<_>>();
+        failed.sort();
+        (state.answered == 0, failed)
+    }
+
+    /// The keyword of the latest search a page follows, trimmed as Search asked it.
+    pub(crate) fn last_query(&self) -> Option<String> {
+        self.last_search
+            .lock()
+            .query
+            .as_ref()
+            .map(|query| query.keyword.trim().to_owned())
+    }
+
+    pub(crate) async fn retry_search(&self) -> SourceResult<Vec<Track>> {
+        let (generation, query, failed) = {
+            let state = self.last_search.lock();
+            if state.failed.is_empty() {
+                return Ok(Vec::new());
+            }
+            (
+                state.generation,
+                state.query.clone().ok_or(SourceError::NotFound)?,
+                state.failed.clone(),
+            )
+        };
+        let mut rows = Vec::new();
+        self.search_answers(query, Some((generation, failed)), true, |items, _| {
+            rows.extend(items);
+            Ok(())
+        })
+        .await?;
+        Ok(rows)
+    }
+
+    pub(crate) async fn related(&self, object_id: &str, limit: usize) -> SourceResult<Vec<Track>> {
+        let seed = self.tracks.lookup(object_id, None)?;
+        let Some(artist) = seed.artists.first().filter(|name| !name.trim().is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let mut jobs = FuturesUnordered::new();
+        for provider in self.registry.search_providers() {
+            jobs.push(search_one(
+                provider.clone(),
+                SearchQuery::new(artist.clone()),
+            ));
+        }
+        let mut picks = Vec::new();
+        while let Some((_, answer)) = jobs.next().await {
+            if let Answer::Found(page) = answer {
+                picks.extend(page.items.into_iter().filter(|track| {
+                    track.id != seed.id
+                        && !track.title.eq_ignore_ascii_case(&seed.title)
+                        && track
+                            .artists
+                            .iter()
+                            .any(|name| name.eq_ignore_ascii_case(artist))
+                }));
+                musid_dli::search::deduplicate_tracks(&mut picks);
+                if picks.len() >= limit {
+                    break;
+                }
+            }
+        }
+        picks.truncate(limit);
+        self.tracks.record_many(&picks);
+        Ok(picks)
+    }
+
+    fn search_result(
+        &self,
+        source_id: &str,
+        offsets: [Option<usize>; 3],
+        tracks: Vec<Track>,
+        more: bool,
+    ) -> LiveSearchResult {
+        let mut batch = batch_of(source_id, tracks);
         if offsets[1].is_none() {
             batch.albums.clear();
         }
         if offsets[2].is_none() {
             batch.artists.clear();
         }
-        Ok(LiveSearchResult {
+        LiveSearchResult {
             batch,
             shelves: Vec::new(),
-            more: [has_more_tracks, false, false],
-        })
+            more: [more && offsets[0].is_some(), false, false],
+        }
     }
 
     /// The registry a search asks: this source's own, or the one without YouTube Music while
     /// YouTube cannot be reached from this machine (see [`youtube_reachable`]).
     async fn search_registry(&self) -> Arc<ProviderRegistry> {
-        self.registry_for_reach(youtube_reachable().await)
+        self.registry_for_reach(
+            self.registry_without_youtube.is_none() || youtube_reachable().await,
+        )
     }
 
     /// `search_registry` once it is known whether YouTube answers.
@@ -1722,7 +1219,8 @@ impl MusidSource {
     async fn resolve_shared_link(&self, source_id: &str, url: &str) -> Option<LiveSearchResult> {
         // A YouTube link is left alone while YouTube cannot be reached: resolving it would ask
         // the client that panics there.
-        let without_youtube = !youtube_reachable().await;
+        let without_youtube =
+            self.registry.link_provider(YOUTUBE_MUSIC).is_some() && !youtube_reachable().await;
         let resolvers: Vec<Arc<dyn LinkResolver>> = self
             .registry
             .provider_ids()
@@ -2388,198 +1886,6 @@ impl MusidSource {
         Ok((batch, shelf, rows))
     }
 
-    /// Searches enabled providers for clean studio equivalents of `target`
-    /// (`score >= min_score` and no asymmetric live/remix/cover/instrumental
-    /// version token) for cross-source stream unblock and lyrics fallback.
-    async fn cross_provider_alternatives(&self, target: &Track, min_score: u8) -> Vec<Track> {
-        let title = target.title.trim();
-        if title.is_empty() {
-            return Vec::new();
-        }
-        let keyword = match target
-            .artists
-            .first()
-            .map(|a| a.trim())
-            .filter(|a| !a.is_empty())
-        {
-            Some(artist) => format!("{title} {artist}"),
-            None => title.to_owned(),
-        };
-        let query = SearchQuery {
-            keyword,
-            page: 1,
-            page_size: 10,
-        };
-        let options = AggregationOptions {
-            timeout: SEARCH_TIMEOUT,
-            deduplicate: false,
-            max_pages: 1,
-            ..Default::default()
-        };
-        let registry = self.search_registry().await;
-        let found =
-            musid_dli::search::aggregate_search_typed(registry.as_ref(), &query, &options).await;
-        if found.tracks.is_empty() {
-            return Vec::new();
-        }
-        // Only the matches a stream or lyrics request may play are kept, for the request that
-        // plays one of them later; the rest of the page would push tracks a page still shows
-        // out of the bounded store.
-        let matches: Vec<Track> = rank_alternatives(target, &found.tracks, min_score)
-            .into_iter()
-            .filter(|candidate| !candidate.flags.version_token_mismatch)
-            .map(|candidate| candidate.track)
-            .collect();
-        self.tracks.record_many(&matches);
-        matches
-    }
-
-    /// Resolves a musid track into an HTTP stream with all required CDN headers,
-    /// using `StreamCache` + `NegativeCache` + `ProviderHealthMonitor` and
-    /// transparently falling back across matched cross-provider equivalents
-    /// when the primary track is VIP-locked, geo-blocked, or a 30s preview.
-    pub(crate) async fn resolve_stream(
-        &self,
-        track_object_id: &str,
-        playable: Option<&library::Playable>,
-        quality: crate::AudioQuality,
-    ) -> SourceResult<audio_processing::ResolvedStream> {
-        tokio::time::timeout(
-            RESOLVE_BUDGET,
-            self.resolve_stream_within(track_object_id, playable, quality),
-        )
-        .await
-        .map_err(|_| SourceError::Network("Stream resolution timed out".into()))?
-    }
-
-    async fn resolve_stream_within(
-        &self,
-        track_object_id: &str,
-        playable: Option<&library::Playable>,
-        quality: crate::AudioQuality,
-    ) -> SourceResult<audio_processing::ResolvedStream> {
-        let track = self.tracks.lookup(track_object_id, playable)?;
-        // A YouTube track has no stream where YouTube cannot be reached, and asking for one
-        // would take the app down (see `youtube_reachable`).
-        if track.id.provider == YOUTUBE_MUSIC && !youtube_reachable().await {
-            return Err(SourceError::Network(
-                "YouTube Music cannot be reached from this network".into(),
-            ));
-        }
-        let options = ResolveOptions {
-            quality: musid_quality(quality),
-        };
-        let answers = self.answers.current();
-        if let Some(cached) = answers.stream.get(&track.id, options.quality)
-            && !is_truncated_preview(&track, &cached)
-        {
-            return Ok(resolved_stream_of(cached));
-        }
-
-        let prefer_lx = self
-            .lx_sources
-            .as_ref()
-            .is_some_and(|lx| lx.prefer_lx() && lx.has_enabled_scripts_for(&track.id.provider));
-        if prefer_lx
-            && let Some(ref lx) = self.lx_sources
-            && let Some(lx_stream) = lx.resolve_stream(&track, lx_quality(quality)).await
-            && !is_truncated_preview(&track, &lx_stream)
-        {
-            answers
-                .stream
-                .insert(track.id.clone(), options.quality, lx_stream.clone());
-            return Ok(resolved_stream_of(lx_stream));
-        }
-
-        let pipeline = ResolvePipeline {
-            health: Some(self.registry.health_monitor()),
-            cache: Some(&answers.stream),
-            negative: Some(&answers.negative),
-        };
-        let primary = resolve_candidates_cached(
-            self.registry.as_ref(),
-            pipeline,
-            std::slice::from_ref(&track),
-            &options,
-            RESOLVE_TIMEOUT,
-        )
-        .await;
-
-        let stream = match primary {
-            Ok(stream) if !is_truncated_preview(&track, &stream) => stream,
-            Ok(preview_stream) => {
-                if !prefer_lx
-                    && let Some(ref lx) = self.lx_sources
-                    && let Some(lx_stream) = lx.resolve_stream(&track, lx_quality(quality)).await
-                    && !is_truncated_preview(&track, &lx_stream)
-                {
-                    answers
-                        .stream
-                        .insert(track.id.clone(), options.quality, lx_stream.clone());
-                    return Ok(resolved_stream_of(lx_stream));
-                }
-                let fallbacks: Vec<Track> = self
-                    .cross_provider_alternatives(&track, CROSS_PROVIDER_MIN_SCORE)
-                    .await
-                    .into_iter()
-                    .filter(|alt| alt.id.provider != "apple")
-                    .take(5)
-                    .collect();
-                if fallbacks.is_empty() {
-                    preview_stream
-                } else {
-                    match resolve_candidates_cached(
-                        self.registry.as_ref(),
-                        pipeline,
-                        &fallbacks,
-                        &options,
-                        FALLBACK_RESOLVE_TIMEOUT,
-                    )
-                    .await
-                    {
-                        Ok(full_stream) if !is_truncated_preview(&track, &full_stream) => {
-                            full_stream
-                        }
-                        _ => preview_stream,
-                    }
-                }
-            }
-            Err(primary_failures) => {
-                if !prefer_lx
-                    && let Some(ref lx) = self.lx_sources
-                    && let Some(lx_stream) = lx.resolve_stream(&track, lx_quality(quality)).await
-                    && !is_truncated_preview(&track, &lx_stream)
-                {
-                    answers
-                        .stream
-                        .insert(track.id.clone(), options.quality, lx_stream.clone());
-                    return Ok(resolved_stream_of(lx_stream));
-                }
-                let fallbacks: Vec<Track> = self
-                    .cross_provider_alternatives(&track, CROSS_PROVIDER_MIN_SCORE)
-                    .await
-                    .into_iter()
-                    .filter(|alt| alt.id.provider != "apple")
-                    .take(5)
-                    .collect();
-                if fallbacks.is_empty() {
-                    return Err(resolve_failure(&primary_failures));
-                }
-                resolve_candidates_cached(
-                    self.registry.as_ref(),
-                    pipeline,
-                    &fallbacks,
-                    &options,
-                    FALLBACK_RESOLVE_TIMEOUT,
-                )
-                .await
-                .map_err(|_| resolve_failure(&primary_failures))?
-            }
-        };
-
-        Ok(resolved_stream_of(stream))
-    }
-
     /// Fetches structured lyrics (word-by-word karaoke cues, translation, and
     /// romanization) for a musid track, with `LyricsCache` memoization and
     /// cross-provider karaoke fallback for lyric-less streams (e.g. Bilibili,
@@ -2605,7 +1911,18 @@ impl MusidSource {
         track_object_id: &str,
     ) -> SourceResult<Option<lyrics::LyricsBundle>> {
         let playable = catalog.playable_by_uri(media_uri).await?;
-        let track = self.tracks.lookup(track_object_id, playable.as_ref())?;
+        let mut track = self.tracks.lookup(track_object_id, playable.as_ref())?;
+        if let Some(pin) = center::musid_pin(media_uri, true)
+            && let Some((_, kind, id)) = library::source_entity_parts(&pin)
+            && kind == "track"
+            && let Ok(other) = self.tracks.lookup(&id, None)
+            && self
+                .registry
+                .search_providers()
+                .any(|p| p.id() == other.id.provider)
+        {
+            track = other;
+        }
         // The set the lookup starts with is the set the answers it fetches are put into: a
         // configuration change replaces the set instead of clearing it under this request.
         let answers = self.answers.current();
@@ -2699,13 +2016,13 @@ impl MusidSource {
     }
 }
 
+/// Whether a service served a clip of `track`: far shorter than the song, and short. A clip is
+/// 90 seconds at most and less than half the song, so a short song served whole is not one.
 fn is_truncated_preview(track: &Track, stream: &StreamInfo) -> bool {
     track
         .duration
-        .is_some_and(|full| full > Duration::from_secs(45))
-        && stream
-            .duration
-            .is_some_and(|served| served <= Duration::from_secs(35))
+        .zip(stream.duration)
+        .is_some_and(|(full, served)| served <= Duration::from_secs(90) && served * 2 < full)
 }
 
 fn has_nonempty_lyrics(document: &LyricDocument) -> bool {
@@ -3017,262 +2334,6 @@ pub(crate) fn detail_web_url(kind: &str, object_id: &str) -> Option<String> {
     }
 }
 
-/// One service's charts, each kept apart as its own shelf.
-async fn chart_shelves_of(provider: Arc<dyn ChartProvider>) -> (Vec<ChartChunk>, bool) {
-    let name = provider.id().to_owned();
-    let display = provider.name().to_owned();
-    let charts = match tokio::time::timeout(SEARCH_TIMEOUT, provider.charts()).await {
-        Ok(Ok(charts)) => charts,
-        Ok(Err(error)) => {
-            tracing::debug!(
-                provider = %name,
-                %error,
-                "a musid provider answered a chart list with an error"
-            );
-            return (Vec::new(), false);
-        }
-        Err(_) => {
-            tracing::debug!(
-                provider = %name,
-                "a musid provider did not answer a chart list in time"
-            );
-            return (Vec::new(), false);
-        }
-    };
-    let mut chunks = Vec::new();
-    let mut whole = true;
-    for chart in charts.into_iter().take(CHARTS_PER_PROVIDER) {
-        match tokio::time::timeout(SEARCH_TIMEOUT, provider.chart_tracks(&chart.id.id)).await {
-            Ok(Ok(entries)) => {
-                let entries = entries
-                    .into_iter()
-                    .take(TRACKS_PER_CHART)
-                    .collect::<Vec<_>>();
-                if entries.is_empty() {
-                    continue;
-                }
-                let object_id = format!("Chart:{name}:{}", chart.id.id);
-                let mut seen = HashSet::new();
-                let mut shelf_entries = Vec::with_capacity(entries.len());
-                let mut tracks = Vec::with_capacity(entries.len());
-                for entry in entries {
-                    let track_object_id = object_id_of(&entry.track.id);
-                    if !seen.insert(track_object_id.clone()) {
-                        continue;
-                    }
-                    shelf_entries.push(library::PlaylistEntryObservation {
-                        object_id: track_object_id.clone(),
-                        track_id: track_object_id,
-                    });
-                    tracks.push(entry.track);
-                }
-                if shelf_entries.is_empty() {
-                    continue;
-                }
-                let artwork = first_artwork_of(&tracks);
-                chunks.push(ChartChunk {
-                    tracks,
-                    shelf: ChartShelf {
-                        object_id,
-                        name: format!("{display} · {}", chart.title),
-                        entries: shelf_entries,
-                        artwork,
-                    },
-                });
-            }
-            Ok(Err(error)) => {
-                whole = false;
-                tracing::debug!(
-                    provider = %name,
-                    chart = %chart.title,
-                    %error,
-                    "a musid provider answered a chart with an error"
-                );
-            }
-            Err(_) => {
-                whole = false;
-                tracing::debug!(
-                    provider = %name,
-                    chart = %chart.title,
-                    "a musid provider did not answer a chart in time"
-                );
-            }
-        }
-    }
-    (chunks, whole)
-}
-
-/// Public hot/recommended playlists (`PlaylistProvider::playlists("", 1, N)`),
-/// synced as `HotPlaylist:{provider}:{id}` shelves with cover artwork alongside charts.
-/// Reports `whole = false` while the service fails, so the shelves it listed before stay
-/// listed until it answers again.
-async fn hot_playlist_shelves_of(
-    playlists: Arc<dyn PlaylistProvider>,
-    collections: Arc<dyn CollectionProvider>,
-) -> (Vec<ChartChunk>, bool) {
-    let provider_id = playlists.id().to_owned();
-    let short = provider_short_name(&provider_id).to_owned();
-    let list = match tokio::time::timeout(
-        SEARCH_TIMEOUT,
-        playlists.playlists("", 1, HOT_PLAYLISTS_PER_PROVIDER as u32),
-    )
-    .await
-    {
-        Ok(Ok(list)) => list,
-        Ok(Err(error)) if !error.is_retryable() => return (Vec::new(), true),
-        Ok(Err(error)) => {
-            tracing::debug!(
-                provider = %provider_id,
-                %error,
-                "a musid provider answered a hot playlist list with an error"
-            );
-            return (Vec::new(), false);
-        }
-        Err(_) => {
-            tracing::debug!(
-                provider = %provider_id,
-                "a musid provider did not answer a hot playlist list in time"
-            );
-            return (Vec::new(), false);
-        }
-    };
-    let mut chunks = Vec::new();
-    let mut whole = true;
-    for playlist in list.into_iter().take(HOT_PLAYLISTS_PER_PROVIDER) {
-        let fetched = if !playlist.tracks.is_empty() {
-            Ok(playlist.tracks)
-        } else {
-            match tokio::time::timeout(SEARCH_TIMEOUT, collections.playlist_tracks(&playlist.id.id))
-                .await
-            {
-                Ok(res) => res,
-                Err(_) => {
-                    whole = false;
-                    continue;
-                }
-            }
-        };
-        let raw_tracks = match fetched {
-            Ok(tracks) => tracks,
-            // A playlist the service no longer holds is left out; one it failed to read keeps
-            // the shelves the service listed before.
-            Err(error) => {
-                whole &= !error.is_retryable();
-                continue;
-            }
-        };
-        let mut seen = HashSet::new();
-        let mut entries = Vec::new();
-        let mut tracks = Vec::new();
-        for track in raw_tracks.into_iter().take(TRACKS_PER_HOT_PLAYLIST) {
-            let track_object_id = object_id_of(&track.id);
-            if seen.insert(track_object_id.clone()) {
-                entries.push(library::PlaylistEntryObservation {
-                    object_id: track_object_id.clone(),
-                    track_id: track_object_id,
-                });
-                tracks.push(track);
-            }
-        }
-        if entries.is_empty() {
-            continue;
-        }
-        let artwork =
-            artwork_binding(playlist.artwork_url.as_deref()).or_else(|| first_artwork_of(&tracks));
-        chunks.push(ChartChunk {
-            tracks,
-            shelf: ChartShelf {
-                object_id: format!("HotPlaylist:{provider_id}:{}", playlist.id.id),
-                name: format!("{short} · {}", playlist.title),
-                entries,
-                artwork,
-            },
-        });
-    }
-    (chunks, whole)
-}
-
-/// A saved playlist as its service holds it now.
-struct RefetchedPlaylist {
-    tracks: Vec<Track>,
-    title: String,
-    artwork_url: Option<String>,
-}
-
-/// The playlist `playlist_id` as `provider` holds it now; None when the service no longer
-/// has it. A failed or slow answer is an error, so that its shelf stays as it was.
-async fn saved_playlist_tracks(
-    provider: Arc<dyn CollectionProvider>,
-    playlist_id: &str,
-) -> SourceResult<Option<RefetchedPlaylist>> {
-    let playlist = match tokio::time::timeout(SEARCH_TIMEOUT, provider.playlist(playlist_id)).await
-    {
-        Ok(Ok(playlist)) => playlist,
-        Ok(Err(error)) if is_gone(&error) => return Ok(None),
-        Ok(Err(error)) => return Err(SourceError::Network(error.to_string())),
-        Err(_) => {
-            return Err(SourceError::Network(
-                "Playlist detail request timed out".into(),
-            ));
-        }
-    };
-    let mut tracks = playlist.tracks;
-    if tracks.is_empty() {
-        tracks = match tokio::time::timeout(SEARCH_TIMEOUT, provider.playlist_tracks(playlist_id))
-            .await
-        {
-            Ok(Ok(list)) => list,
-            Ok(Err(error)) if is_gone(&error) => return Ok(None),
-            Ok(Err(error)) => return Err(SourceError::Network(error.to_string())),
-            Err(_) => {
-                return Err(SourceError::Network(
-                    "Playlist tracks request timed out".into(),
-                ));
-            }
-        };
-    }
-    Ok(Some(RefetchedPlaylist {
-        tracks,
-        title: playlist.title,
-        artwork_url: playlist.artwork_url,
-    }))
-}
-
-/// The chart `chart_id` as `provider` lists it now, with its tracks; None when the chart is
-/// no longer among the service's charts.
-async fn saved_chart_tracks(
-    provider: Arc<dyn ChartProvider>,
-    chart_id: &str,
-) -> SourceResult<Option<RefetchedPlaylist>> {
-    let listed = match tokio::time::timeout(SEARCH_TIMEOUT, provider.charts()).await {
-        Ok(Ok(listed)) => listed,
-        Ok(Err(error)) if is_gone(&error) => return Ok(None),
-        Ok(Err(error)) => return Err(SourceError::Network(error.to_string())),
-        Err(_) => {
-            return Err(SourceError::Network("Charts request timed out".into()));
-        }
-    };
-    let Some(chart) = listed.into_iter().find(|chart| chart.id.id == chart_id) else {
-        return Ok(None);
-    };
-    let entries = match tokio::time::timeout(SEARCH_TIMEOUT, provider.chart_tracks(chart_id)).await
-    {
-        Ok(Ok(entries)) => entries,
-        Ok(Err(error)) if is_gone(&error) => return Ok(None),
-        Ok(Err(error)) => return Err(SourceError::Network(error.to_string())),
-        Err(_) => {
-            return Err(SourceError::Network(
-                "Chart tracks request timed out".into(),
-            ));
-        }
-    };
-    Ok(Some(RefetchedPlaylist {
-        tracks: entries.into_iter().map(|entry| entry.track).collect(),
-        title: chart.title,
-        artwork_url: None,
-    }))
-}
-
 /// Whether a service's answer means a saved playlist is gone for good, so that nothing lists
 /// it again; any other answer may change, and its shelf stays as it is.
 fn is_gone(error: &musid_dli::Error) -> bool {
@@ -3526,7 +2587,7 @@ fn album_batch_of(
 }
 
 /// One list of musid tracks as the Catalog takes it: tracks, albums, and artists.
-fn batch_of(source_id: &str, tracks: Vec<Track>) -> library::CatalogBatch {
+pub(crate) fn batch_of(source_id: &str, tracks: Vec<Track>) -> library::CatalogBatch {
     let source = library::SourceId::new(source_id);
     let mut batch = library::CatalogBatch::default();
     let mut seen = HashSet::new();
@@ -3581,9 +2642,9 @@ fn track_source_format(track: &Track) -> String {
         .find(|q| *q != StreamQuality::Unknown);
     let tier_label = match best_tier {
         Some(StreamQuality::HiRes) => Some("Hi-Res"),
-        Some(StreamQuality::Lossless) => Some("FLAC"),
+        Some(StreamQuality::Lossless) => Some("Lossless"),
         Some(StreamQuality::High) => Some("HQ"),
-        Some(StreamQuality::Standard) => Some("MP3"),
+        Some(StreamQuality::Standard) => Some("Standard"),
         Some(StreamQuality::Low) => Some("LQ"),
         Some(StreamQuality::Unknown) | None => {
             match track.extra.get("stream_format").map(String::as_str) {
@@ -3594,7 +2655,7 @@ fn track_source_format(track: &Track) -> String {
         }
     };
     match tier_label {
-        Some(tier) => format!("{provider} · {tier}"),
+        Some(tier) => format!("{provider} · ≤ {tier}"),
         None => provider.to_owned(),
     }
 }
@@ -3842,7 +2903,7 @@ impl MusidSourceConfig {
     }
 }
 
-pub(crate) fn settings_from_configuration(
+pub fn settings_from_configuration(
     stored: &crate::SourceConfiguration,
 ) -> SourceResult<MusidSettingsInput> {
     let config = MusidSourceConfig::from_configuration(stored)?;
@@ -3945,7 +3006,9 @@ fn build_runtime_source(disabled_providers: &[String]) -> MusidSource {
         disabled_providers,
     );
     // Only a registry that has YouTube Music needs one without it.
-    let keeps_youtube = !disabled_providers.iter().any(|id| id == YOUTUBE_MUSIC);
+    let keeps_youtube = registry
+        .search_providers()
+        .any(|provider| provider.id() == YOUTUBE_MUSIC);
     let registry_without_youtube = runtime
         .youtube_dir
         .as_ref()
@@ -4491,7 +3554,7 @@ mod charts {
 mod answer_caches {
     use super::*;
 
-    fn stream(url: &str) -> StreamInfo {
+    pub(super) fn stream(url: &str) -> StreamInfo {
         StreamInfo {
             url: url.to_owned(),
             quality: StreamQuality::Lossless,
@@ -4555,6 +3618,281 @@ mod integration_tests {
         StreamResolver, TrackSearch,
     };
     use playback::StreamRequest;
+
+    struct TestService(&'static str, u64);
+
+    impl MusicProvider for TestService {
+        fn id(&self) -> &str {
+            self.0
+        }
+        fn name(&self) -> &str {
+            self.0
+        }
+    }
+    fn sample(provider: &str, id: &str) -> Track {
+        let mut t = track_of(&format!("{provider}:{id}")).unwrap();
+        t.title = "Sunny".into();
+        t.artists = vec!["Jay Chou".into()];
+        t.album = Some("Fantasy".into());
+        t.duration = Some(Duration::from_secs(245));
+        t
+    }
+    #[async_trait::async_trait]
+    impl TrackSearch for TestService {
+        async fn search(&self, _: &SearchQuery) -> Result<SearchPage, musid_dli::Error> {
+            if self.1 == u64::MAX {
+                return Err(musid_dli::Error::NotFound);
+            }
+            tokio::time::sleep(Duration::from_millis(self.1)).await;
+            Ok(SearchPage {
+                items: vec![sample(self.0, "1"), sample(self.0, "2")],
+                ..Default::default()
+            })
+        }
+    }
+    #[async_trait::async_trait]
+    impl StreamResolver for TestService {
+        async fn resolve(
+            &self,
+            track: &Track,
+            _: &ResolveOptions,
+        ) -> Result<StreamInfo, musid_dli::Error> {
+            if track.id.id == "error" {
+                return Err(musid_dli::Error::NotFound);
+            }
+            let mut stream =
+                answer_caches::stream(&format!("https://test.example/{}", track.id.id));
+            stream.duration = Some(Duration::from_secs(if track.id.id == "2" {
+                245
+            } else {
+                30
+            }));
+            Ok(stream)
+        }
+    }
+    #[tokio::test]
+    async fn full_song_beats_two_previews_or_an_error_then_a_preview() {
+        let mut reg = ProviderRegistry::new();
+        reg.register_search(Arc::new(TestService("kugou", 0)));
+        for provider in ["qqmusic", "kugou"] {
+            reg.register_stream_resolver(Arc::new(TestService(provider, 0)));
+        }
+        let source = MusidSource::new(Arc::new(reg));
+        for id in ["error", "preview"] {
+            source.tracks.record_many(&[sample("qqmusic", id)]);
+            let stream = source
+                .resolve_stream(
+                    &format!("qqmusic:{id}"),
+                    None,
+                    crate::AudioQuality::Original,
+                )
+                .await
+                .unwrap();
+            assert_eq!(stream.uri(), "https://test.example/2");
+        }
+        let mut song = sample("qqmusic", "short");
+        let mut stream = answer_caches::stream("https://test.example/short");
+        assert!(!is_truncated_preview(&song, &stream));
+        stream.duration = Some(Duration::from_secs(30));
+        assert!(is_truncated_preview(&song, &stream));
+        stream.duration = Some(Duration::from_secs(60));
+        assert!(
+            is_truncated_preview(&song, &stream),
+            "a minute of a four-minute song"
+        );
+        stream.duration = Some(Duration::from_secs(150));
+        assert!(
+            !is_truncated_preview(&song, &stream),
+            "most of the song is no clip"
+        );
+        stream.duration = Some(Duration::from_secs(30));
+        song.duration = stream.duration;
+        assert!(!is_truncated_preview(&song, &stream));
+    }
+
+    #[tokio::test]
+    async fn only_failed_providers_are_retried() {
+        let mut registry = ProviderRegistry::new();
+        registry.register_search(Arc::new(TestService("kugou", 0)));
+        registry.register_search(Arc::new(TestService("qqmusic", u64::MAX)));
+        let source = MusidSource::new(Arc::new(registry));
+        source
+            .search_answers(SearchQuery::new("Sunny".to_owned()), None, true, |_, _| {
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(source.failed_search(), (false, vec!["qqmusic".into()]));
+        assert!(source.retry_search().await.is_err());
+        assert_eq!(source.last_search.lock().answered, 1);
+    }
+
+    #[tokio::test]
+    async fn a_search_no_page_follows_leaves_the_verdict_of_the_last_one() {
+        let mut registry = ProviderRegistry::new();
+        registry.register_search(Arc::new(TestService("kugou", 0)));
+        registry.register_search(Arc::new(TestService("qqmusic", u64::MAX)));
+        registry.register_search(Arc::new(TestService("migu", 60)));
+        let source = MusidSource::new(Arc::new(registry));
+        source
+            .search_answers(SearchQuery::new("Sunny".to_owned()), None, true, |_, _| {
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(source.failed_search(), (false, vec!["qqmusic".into()]));
+        let generation = source.last_search.lock().generation;
+        // Read once, as the command center's list is: it ends at its first answer, before migu
+        // could answer, and none of that is kept as a verdict.
+        source
+            .search_answers(SearchQuery::new("Rain".to_owned()), None, false, |_, _| {
+                Err(SourceError::Cancelled)
+            })
+            .await
+            .unwrap_err();
+        {
+            let state = source.last_search.lock();
+            assert_eq!(state.generation, generation);
+            assert!(state.pending.is_empty());
+        }
+        assert_eq!(source.failed_search(), (false, vec!["qqmusic".into()]));
+        assert_eq!(source.last_query().as_deref(), Some("Sunny"));
+    }
+
+    #[test]
+    fn services_are_named_as_their_provider_entries() {
+        // Apple Music's own id differs from the one Musid names it by; no other does.
+        assert_eq!(service_id("applemusic"), "apple");
+        for own in [
+            "netease",
+            "qqmusic",
+            "kugou",
+            "kuwo",
+            "youtube-music",
+            "lx-js",
+        ] {
+            assert_eq!(service_id(own), own);
+        }
+        assert_eq!(
+            provider_short_name("applemusic"),
+            provider_short_name("apple")
+        );
+    }
+
+    #[tokio::test]
+    async fn nothing_is_failed_while_a_service_is_still_asked() {
+        // A service that fails, but only after a while.
+        struct Silent(&'static str);
+        impl MusicProvider for Silent {
+            fn id(&self) -> &str {
+                self.0
+            }
+            fn name(&self) -> &str {
+                self.0
+            }
+        }
+        #[async_trait::async_trait]
+        impl TrackSearch for Silent {
+            async fn search(&self, _: &SearchQuery) -> Result<SearchPage, musid_dli::Error> {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                Err(musid_dli::Error::NotFound)
+            }
+        }
+        let mut registry = ProviderRegistry::new();
+        registry.register_search(Arc::new(TestService("kugou", u64::MAX)));
+        registry.register_search(Arc::new(Silent("qqmusic")));
+        let source = Arc::new(MusidSource::new(Arc::new(registry)));
+        let search = tokio::spawn({
+            let source = Arc::clone(&source);
+            async move {
+                source
+                    .search_answers(SearchQuery::new("Sunny".to_owned()), None, true, |_, _| {
+                        Ok(())
+                    })
+                    .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // kugou has failed already, but qqmusic may still answer.
+        assert_eq!(source.failed_search(), (false, vec![]));
+        assert!(search.await.unwrap().is_err());
+        assert_eq!(
+            source.failed_search(),
+            (true, vec!["kugou".to_owned(), "qqmusic".to_owned()])
+        );
+    }
+
+    #[tokio::test]
+    async fn first_batch_does_not_wait_for_a_slow_provider() {
+        let mut reg = ProviderRegistry::new();
+        reg.register_search(Arc::new(TestService("kugou", 100)));
+        reg.register_search(Arc::new(TestService("qqmusic", 15000)));
+        let source = MusidSource::new(Arc::new(reg));
+        let (tx, rx) = async_channel::unbounded();
+        let worker = tokio::spawn(async move {
+            source
+                .search_batches("musid:test", "Sunny", [Some(0); 3], true, tx)
+                .await
+        });
+        let first = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!first.batch.tracks.is_empty());
+        worker.abort();
+    }
+
+    #[tokio::test]
+    async fn a_page_read_once_shows_the_first_batch_and_ends_the_search() {
+        // Answers later, with a song of its own: not one the first batch already listed.
+        struct Later(&'static str);
+        impl MusicProvider for Later {
+            fn id(&self) -> &str {
+                self.0
+            }
+            fn name(&self) -> &str {
+                self.0
+            }
+        }
+        #[async_trait::async_trait]
+        impl TrackSearch for Later {
+            async fn search(&self, _: &SearchQuery) -> Result<SearchPage, musid_dli::Error> {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                Ok(SearchPage {
+                    items: vec![Track {
+                        title: "Rain".into(),
+                        ..sample(self.0, "1")
+                    }],
+                    ..Default::default()
+                })
+            }
+        }
+        let mut reg = ProviderRegistry::new();
+        reg.register_search(Arc::new(TestService("kugou", 0)));
+        reg.register_search(Arc::new(Later("qqmusic")));
+        let source = Arc::new(MusidSource::new(Arc::new(reg)));
+        let (tx, rx) = async_channel::unbounded();
+        let worker = tokio::spawn({
+            let source = Arc::clone(&source);
+            async move {
+                source
+                    .search_batches("musid:test", "Sunny", [Some(0); 3], false, tx)
+                    .await
+            }
+        });
+        let first = rx.recv().await.unwrap();
+        assert!(!first.batch.tracks.is_empty());
+        // The page lets the receiver go: the next answer has nowhere to go, which ends the
+        // search, and nothing of it stays as a verdict.
+        drop(rx);
+        let ended = tokio::time::timeout(Duration::from_secs(2), worker)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(ended.is_err());
+        assert_eq!(source.failed_search(), (false, vec![]));
+        assert_eq!(source.last_query(), None);
+    }
 
     struct FakeFullProvider;
 
@@ -4811,7 +4149,7 @@ mod integration_tests {
         // 3. TrackStore preserved `Track.extra` (`SQFileHash`, `songId`) for stream & karaoke lyrics!
         let track_uri = library::source_entity_uri(&source_id, "track", "kugou:song-1");
         let playable = crate::playable(&catalog, &track_uri).await;
-        assert_eq!(playable.format.as_deref(), Some("KuGou · FLAC"));
+        assert_eq!(playable.format.as_deref(), Some("KuGou · ≤ Lossless"));
         let stream = source
             .stream(&playable, StreamRequest::original(track_uri.clone()))
             .await

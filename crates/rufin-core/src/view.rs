@@ -67,6 +67,10 @@ pub struct OpenOptions {
     /// The read this open continues, which its plays carry: a web page's later windows and
     /// plays reopen it. A new read when `None`.
     pub read: Option<u64>,
+    /// A page read once, as the command center's list is: a search whose server answers as
+    /// it goes is not followed, so nothing asks to read the page again.
+    #[serde(skip)]
+    pub read_once: bool,
 }
 
 impl Default for OpenOptions {
@@ -83,7 +87,21 @@ impl Default for OpenOptions {
             smart_opened: None,
             layout: None,
             read: None,
+            read_once: false,
         }
+    }
+}
+
+impl OpenOptions {
+    /// Whether these options ask the page `other` asks: all but the read they continue, which
+    /// a web page's reread names and the options its view opened with do not.
+    fn same_page(&self, other: &OpenOptions) -> bool {
+        self.clone().without_read() == other.clone().without_read()
+    }
+
+    fn without_read(mut self) -> Self {
+        self.read = None;
+        self
     }
 }
 
@@ -918,6 +936,7 @@ impl SourceOwner {
                     selected,
                     options.search_mode,
                     &options.filter,
+                    options.read_once,
                     cancel,
                 )
                 .await?;
@@ -1291,6 +1310,11 @@ impl View {
             return Refresh::Reopen;
         }
         if !changed.items.is_empty() && self.states_reorder() {
+            return refresh.max(Refresh::Reread);
+        }
+        // A search its server answers as it goes reads again as one answers, as a search
+        // showing plugins does.
+        if changed.found && matches!(&self.body, Body::Search(search) if search.results().live()) {
             return refresh.max(Refresh::Reread);
         }
         // A download changes what a page shows while it shows only what plays here.
@@ -2137,8 +2161,9 @@ impl View {
             }
             // The results stay whose they are until the query changes: the ones its server
             // found keep the server's set and order, less what the Catalog no longer holds;
-            // the Catalog matches its own again.
-            (Body::Search(search), _) if options == self.options => {
+            // the Catalog matches its own again. A web page names the read it continues, which
+            // its view's options do not: no other page.
+            (Body::Search(search), _) if options.same_page(&self.options) => {
                 let results = search.results().clone();
                 let results = crate::source::search::again(
                     &self.owner,

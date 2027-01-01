@@ -1749,6 +1749,25 @@ pub fn present_output_popover(anchor: &gtk::Button, shell: &Rc<crate::player::Pl
     content.set_margin_start(2);
     content.set_margin_end(2);
     content.set_width_request(300);
+    if let Some(current) = shell
+        .selected_playback()
+        .as_deref()
+        .and_then(|p| p.transport.current.as_ref())
+    {
+        let versions = crate::library::musid_choices::button(
+            &app,
+            tr("Versions"),
+            "versions",
+            current.row.track.media_uri.clone(),
+        );
+        let weak = popover.downgrade();
+        versions.connect_clicked(move |_| {
+            if let Some(p) = weak.upgrade() {
+                p.popdown();
+            }
+        });
+        content.append(&versions);
+    }
 
     let outputs = adw::PreferencesGroup::new();
     outputs.set_title(&tr("Casting"));

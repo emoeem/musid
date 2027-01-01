@@ -576,7 +576,8 @@ function showState(uri, favorite) {
 }
 
 // Reads the page again as a committed change asks: where it is, or opened again in the
-// selected source and music folder.
+// selected source and music folder. A Search page reads again the search it holds, which
+// keeps answering as it is shown; searching anew would end those answers.
 async function refreshPage(verdict) {
   if (verdict === "reopen") {
     const configured = await api("/sources");
@@ -584,6 +585,7 @@ async function refreshPage(verdict) {
     updateSources(configured);
     return reopen();
   }
+  if (opened.route === "Search") return loadView(false, { continued: true, again: "true" }, listPosition());
   return loadView(false, {}, listPosition());
 }
 

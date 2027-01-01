@@ -925,6 +925,39 @@ impl PlaybackOwner {
                 Err(error) => return Err(playback::BackendFailure::new(error.to_string())),
             };
             let downloads = source_owner.downloads().clone();
+            // Keep the queue identity and listening history on the requested recording.
+            // A missing or unreachable linked copy falls through to normal resolution.
+            if !paired
+                && !picture
+                && request.failed_local.is_none()
+                && let Some(copy) = source_owner.preferred_copy(&playable).await
+            {
+                let mut alternate = request.clone();
+                alternate.media_uri.clone_from(&copy.media_uri);
+                let client = source_owner.clone();
+                if let Ok(stream) = prepare_stream(
+                    &copy,
+                    alternate,
+                    local.as_ref(),
+                    Some(&downloads),
+                    move |id| async move { client.open_client(id).await },
+                )
+                .await
+                {
+                    let mut info =
+                        sources::musid_resolution(&copy.media_uri).unwrap_or_else(|| {
+                            sources::MusidResolution {
+                                provider: copy.source_kind.clone().unwrap_or_default(),
+                                format: copy.format.clone().unwrap_or_default(),
+                                duration_known: copy.duration_millis > 0,
+                                ..Default::default()
+                            }
+                        });
+                    info.reason = "linked".into();
+                    sources::musid_note_resolution(playable.media_uri.clone(), info);
+                    return Ok((stream, Arc::new(copy), false));
+                }
+            }
             let stream = prepare_stream(
                 &playable,
                 request,

@@ -1,4 +1,5 @@
-import { tr } from "./ui.js";
+import { musicChoices } from "./discovery.js";
+import { tr, button } from "./ui.js";
 import { followOutput } from "./output.js";
 import {
   calm,
@@ -185,6 +186,13 @@ function showPlayback(value) {
   $("app").toggleAttribute("data-live", live);
   showModes();
   $("current-favorite").disabled = !track || live;
+  let versions = $("musid-versions");
+  if (!versions) {
+    versions = button(tr("Versions"), () => musicChoices(state.currentMediaUri), "rufin-view-more-symbolic", "flat");
+    versions.id = "musid-versions";
+    $("current-favorite").before(versions);
+  }
+  versions.hidden = !track || live;
   $("seek").max = Math.max(1, value?.duration_ms || 0);
   $("duration").textContent = time(value?.duration_ms);
   const mediaChanged = state.currentMediaUri !== (value?.current?.media_uri ?? null);

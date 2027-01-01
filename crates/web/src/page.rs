@@ -415,7 +415,7 @@ impl Opened {
     /// A Search page of `view`, which a read of it opened, at `limit` results from `offset`.
     pub async fn searched(
         token: PageToken,
-        view: Arc<View>,
+        view: Arc<rufin_core::view::View>,
         offset: usize,
         limit: usize,
     ) -> Result<Self, Error> {
@@ -433,6 +433,35 @@ impl Opened {
         };
         page.search(offset, limit).await?;
         Ok(page)
+    }
+
+    /// The Search page the stream holds, read again after a change as a client that holds
+    /// its page reads it: what its search answered meanwhile is in it. The read keeps its
+    /// identity, so the stream's other windows of the page still name it.
+    pub async fn again(
+        token: PageToken,
+        view: Arc<rufin_core::view::View>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Self, Error> {
+        let cancel = ReadCancellation::new();
+        let options = rufin_core::view::OpenOptions {
+            read: Some(view.read()),
+            ..view.options().clone()
+        };
+        let opened = view
+            .reread(
+                options,
+                library::RouteSeedWindow::rows(offset..offset.saturating_add(limit)),
+                &cancel,
+            )
+            .await
+            .map_err(read_error)?;
+        let token = PageToken {
+            options: opened.view.options().clone(),
+            ..token
+        };
+        Self::searched(token, opened.view, offset, limit).await
     }
 
     /// Reads the results of the section the Search page shows at `limit` from `offset`: the

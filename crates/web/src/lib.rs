@@ -433,11 +433,15 @@ async fn list_page(
     }
     let offset = number(parameters, "offset", 0)?;
     // A Search page's later windows and other tabs read the search the stream's page holds, so
-    // they list what it found and its server's next pages go on from there.
+    // they list what it found and its server's next pages go on from there. One read again
+    // after a change (`again`) reads into that page what its search answered meanwhile, as a
+    // client that holds its page reads it: searching anew would end the answers still coming.
     let held = read
         .filter(|_| token.route == rufin_core::route::Route::Search)
         .and_then(|read| pages.held(read.0, token.options.read?));
+    let again = boolean(parameters, "again")?;
     let mut opened = match held {
+        Some(view) if again => page::Opened::again(token, view, offset, limit).await?,
         Some(view) => page::Opened::searched(token, view, offset, limit).await?,
         None => page::open(products, token, offset, limit).await?,
     };
