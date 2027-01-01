@@ -136,7 +136,7 @@
           <li>Playlist sync matches recordings more strictly: a same-named song of another length is a conflict whatever its album, and a mirror that finds a conflicting recording writes nothing and asks for a review. A song whose search fails is reported on its own instead of failing the sync, which stops only after three failed searches in a row.</li>
           <li>Large playlists sync in parallel and are written in batches, and an automatic link that did not run or did not finish tries again an hour later, then on its 1, 7 or 30 day schedule; the desktop app's schedule choices map correctly.</li>
           <li>Daily mix and favorites sit beside the charts, and the new texts are in Simplified Chinese as well.</li>
-          <li>Rufin's changes since 0.23.0: updated translations, among them French and Polish.</li>
+          <li>Rufin's changes since Musid 0.2.0: updated translations, among them French and Polish.</li>
         </ul>
         <p xml:lang="zh_CN">Musid 0.2.1 把音乐发现带到 Android 和网页控制器，搜索按平台逐个显示结果，并说明正在播放的是哪个平台、哪个版本和什么音质。</p>
         <ul>
@@ -150,7 +150,7 @@
           <li xml:lang="zh_CN">歌单同步更严格地区分录音版本：同名但时长不同的歌曲无论专辑为何都算冲突，镜像同步遇到冲突时不写入并提示检查。单曲搜索失败只记在这一首上，不再让整次同步失败；连续三次搜索失败才会中止。</li>
           <li xml:lang="zh_CN">大歌单并行处理、分批写入；自动同步没有运行或没有完成时一小时后重试，之后按 1、7 或 30 天的周期进行；桌面应用里周期选项的取值已修正。</li>
           <li xml:lang="zh_CN">排行榜旁边新增每日混音和收藏；新增文字提供简体中文。</li>
-          <li xml:lang="zh_CN">合并了上游 Rufin 自 0.23.0 以来的改动：更新了法语、波兰语等翻译。</li>
+          <li xml:lang="zh_CN">合并了上游 Rufin 自 Musid 0.2.0 以来的改动：更新了法语、波兰语等翻译。</li>
         </ul>
       </description>
     </release>
